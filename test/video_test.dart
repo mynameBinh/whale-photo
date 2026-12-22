@@ -21,31 +21,56 @@ void main() {
       final used = {for (final s in tl.shots) ...s.items};
       expect(used, {0, 1, 2, 3, 4}, reason: '$layout');
     }
-    // Ít ảnh thì lặp lại cho đủ ~8 giây.
-    final short = buildTimeline(items.take(2).toList(), VideoLayout.single, 1, grid);
-    expect(short.duration, greaterThanOrEqualTo(2));
   });
 
-  test('nhận nhịp: nhạc trống 100 BPM ra gần 100 BPM', () {
-    const rate = 11025;
-    final n = rate * 20;
-    final pcm = Int16List(n);
-    final r = math.Random(1);
-    for (var b = 0.0; b < 20; b += .6) {
-      final s0 = (b * rate).round();
-      for (var i = 0; i < 1500 && s0 + i < n; i++) {
-        final t = i / rate;
-        pcm[s0 + i] = (12000 * math.sin(2 * math.pi * 60 * t) * math.exp(-t / .05) + r.nextInt(400) - 200).round();
+  test('cảnh đã đặt độ dài thì giữ đúng số giây, cảnh sau lại bắt vào phách', () {
+    final grid = BeatGrid.fromBpm(120, 60);
+    final items = [for (var i = 0; i < 3; i++) MediaItem('a$i.jpg')];
+    items[0].length = 1.23;
+    final tl = buildTimeline(items, VideoLayout.single, 2, grid);
+    expect(tl.shots[0].length, closeTo(1.23, 1e-9));
+    expect(tl.shots[1].end, closeTo(2, 1e-9));
+    expect(tl.shots[2].end, closeTo(3, 1e-9));
+  });
+
+  test('clip ngắn hơn một cảnh: không kéo dài quá clip', () {
+    final grid = BeatGrid.fromBpm(120, 60);
+    final m = MediaItem('a.mp4')..source.total = 1.7;
+    m.start = 1.2;
+    final tl = buildTimeline([m, MediaItem('b.jpg')], VideoLayout.single, 4, grid);
+    expect(tl.shots[0].length, lessThanOrEqualTo(.5 + 1e-9));
+    expect(tl.shots[0].length, greaterThanOrEqualTo(minShotSeconds));
+    expect(m.clipTime(9), lessThan(1.7));
+  });
+
+  test('phách theo chỗ nhạc bắt đầu', () {
+    final m = VideoMusic(path: '', name: '', seconds: 20, beats: [for (var i = 0; i < 40; i++) .1 + i * .5], peaks: const [], offset: 3);
+    expect(m.grid.at(0), closeTo(.1, 1e-9));
+    expect(m.grid.nearest(1.0), closeTo(1.1, 1e-9));
+    expect(m.span, 17);
+  });
+
+  for (final bpm in [84.0, 100.0, 117.3, 120.0, 128.0]) {
+    test('nhận nhịp $bpm: phách không trôi sau hơn một phút', () {
+      const rate = 11025, secs = 80;
+      final step = 60 / bpm;
+      const n = rate * secs;
+      final pcm = Int16List(n);
+      final r = math.Random(1);
+      for (var b = .21; b < secs; b += step) {
+        final s0 = (b * rate).round();
+        for (var i = 0; i < 1500 && s0 + i < n; i++) {
+          final t = i / rate;
+          pcm[s0 + i] = (12000 * math.sin(2 * math.pi * 60 * t) * math.exp(-t / .05) + r.nextInt(400) - 200).round();
+        }
       }
-    }
-    final (g, secs) = detectBeats(pcm, rate);
-    expect(secs, closeTo(20, .01));
-    expect(60 / g.interval, closeTo(100, 3));
-  });
-
-  test('mọi mẫu trỏ tới nhạc có thật', () {
-    for (final t in videoTemplates) {
-      expect(trackById(t.track), isNotNull, reason: t.id);
-    }
-  });
+      final (g, total) = detectBeats(pcm, rate);
+      expect(total, closeTo(secs, .01));
+      expect(60 / g.interval, closeTo(bpm, .6));
+      for (final b in g.beats.skip(2).where((b) => b < secs - 1)) {
+        final off = ((b - .21) / step - ((b - .21) / step).round()).abs() * step;
+        expect(off, lessThan(.04), reason: 'phách ở $b');
+      }
+    });
+  }
 }

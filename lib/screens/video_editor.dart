@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -17,10 +18,10 @@ import '../theme/tokens.dart';
 import '../video/composer.dart';
 import '../video/exporter.dart';
 import '../video/media.dart';
-import '../video/music.dart';
 import '../video/templates.dart';
 import '../video/video_state.dart';
 import '../widgets/common.dart';
+import '../widgets/video_timeline.dart';
 
 /// Chọn ảnh và clip từ máy (thư viện ảnh trên điện thoại, hộp chọn tệp trên máy tính).
 Future<List<String>> pickVideoMedia() async {
@@ -37,21 +38,42 @@ Future<List<String>> pickVideoMedia() async {
   return [for (final f in r?.files ?? <PlatformFile>[]) if (f.path != null) f.path!];
 }
 
-/// Mở trình làm video với [paths] và mẫu [templateId].
-Future<void> openVideoEditor(BuildContext context, {String templateId = 'cut'}) async {
-  final paths = await pickVideoMedia();
-  if (paths.isEmpty || !context.mounted) return;
-  await Navigator.of(context).push(MaterialPageRoute(builder: (_) => VideoEditorScreen(paths: paths, templateId: templateId)));
+/// Chọn một video để lấy nhạc. Trả về (đường dẫn, tên hiển thị).
+Future<(String, String)?> pickMusicVideo() async {
+  if (Platform.isIOS || Platform.isAndroid) {
+    final x = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    // Tên tệp trong thư viện điện thoại là mã vô nghĩa, không đem ra hiện.
+    return x == null ? null : (x.path, 'Nhạc từ video');
+  }
+  final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: [...videoExtensions]);
+  final f = r?.files.single;
+  return f?.path == null ? null : (f!.path!, f.name.replaceFirst(RegExp(r'\.[^.]+$'), ''));
 }
 
+/// Tạo dự án mới từ ảnh, clip người dùng chọn.
+Future<void> newVideoProject(BuildContext context) async {
+  final paths = await pickVideoMedia();
+  if (paths.isEmpty || !context.mounted) return;
+  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(paths: paths)));
+}
+
+/// Mở lại dự án đang làm.
+Future<void> openVideoProject(BuildContext context, String id) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(projectId: id)));
+
 class VideoEditorScreen extends StatelessWidget {
-  const VideoEditorScreen({super.key, required this.paths, required this.templateId});
+  const VideoEditorScreen({super.key, this.paths = const [], this.projectId, this.templateId = 'cut'});
   final List<String> paths;
+  final String? projectId;
   final String templateId;
 
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider(
-        create: (_) => VideoState(templateId: templateId)..addMedia(paths),
+        create: (_) {
+          final s = VideoState(templateId: templateId);
+          projectId == null ? s.addMedia(paths) : s.open(projectId!);
+          return s;
+        },
         child: const _VideoEditor(),
       );
 }
@@ -66,7 +88,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   late final Ticker _ticker;
   final _player = AudioPlayer();
   final _time = ValueNotifier<double>(0);
-  final _repaint = ValueNotifier<int>(0);
+  late final AppLifecycleListener _life;
   bool _playing = false;
   Duration _base = Duration.zero;
   double _from = 0;
@@ -78,13 +100,23 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     super.initState();
     _ticker = createTicker(_tick);
     _player.setReleaseMode(ReleaseMode.stop);
-    ensureComposerResources().then((_) => _repaint.value++);
+    final s = _s;
+    ensureComposerResources().then((_) {
+      if (mounted) s.repaint.value++;
+    });
+    // Rời app (có cuộc gọi, vuốt ra ngoài): dừng phát và ghi dự án ngay.
+    _life = AppLifecycleListener(onHide: () {
+      if (_playing) _pause();
+      s.save();
+    });
   }
 
   @override
   void dispose() {
     _ticker.dispose();
     _player.dispose();
+    _life.dispose();
+    _time.dispose();
     super.dispose();
   }
 
@@ -99,32 +131,28 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
       _base = d;
       t = 0;
       _startAudio(0);
+    } else if (_s.music case final m? when (t / m.span).floor() != (_time.value / m.span).floor()) {
+      // Nhạc ngắn hơn video: lặp lại từ chỗ bắt đầu.
+      _startAudio(t);
     }
     _time.value = t;
   }
 
-  Future<String?> _audioPath() async {
-    final s = _s;
-    if (s.musicOff) return null;
-    if (s.customMusicPath != null) return s.customMusicPath;
-    final t = s.track;
-    return t == null ? null : trackFile(t);
-  }
-
   Future<void> _startAudio(double at) async {
-    final path = await _audioPath();
     if (!_playing) return;
+    final m = _s.music;
     try {
-      if (path == null) {
+      if (m == null) {
         await _player.stop();
         return;
       }
-      if (_musicKey != path) {
-        _musicKey = path;
-        await _player.setSource(DeviceFileSource(path));
+      if (_musicKey != m.path) {
+        _musicKey = m.path;
+        await _player.setSource(DeviceFileSource(m.path));
       }
-      await _player.seek(Duration(milliseconds: (at * 1000).round()));
-      await _player.resume();
+      await _player.setVolume(m.volume);
+      await _player.seek(Duration(milliseconds: ((m.offset + at % m.span) * 1000).round()));
+      if (_playing) await _player.resume();
     } catch (_) {}
   }
 
@@ -139,6 +167,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   }
 
   void _pause() {
+    if (!_playing) return;
     setState(() => _playing = false);
     if (_ticker.isActive) _ticker.stop();
     _player.pause();
@@ -155,15 +184,10 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     }
   }
 
-  /// Gọi khi đổi nhạc / mẫu: phát lại từ đầu cho người dùng nghe ngay.
+  /// Gọi khi đổi nhạc / mẫu: phát từ đầu cho người dùng nghe, xem ngay.
   void _restart() {
-    _musicKey = null;
     _time.value = 0;
-    if (_playing) {
-      _play();
-    } else {
-      _player.stop();
-    }
+    _play();
   }
 
   Future<void> _export() async {
@@ -187,13 +211,12 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     String? out;
     Object? error;
     try {
-      final audio = await _audioPath();
       out = await exportVideo(
         composerFor: (f) => s.composer(frames: f.isEmpty ? null : f),
         duration: s.duration,
         width: w,
         height: h,
-        audioPath: audio,
+        music: s.music,
         onProgress: (p) => progress.value = p,
         isCancelled: () => cancelled,
       );
@@ -215,8 +238,11 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   Widget build(BuildContext context) {
     final s = context.watch<VideoState>();
     final tk = context.tk;
-    for (final m in s.items) {
-      m.onFrame ??= () => _repaint.value++;
+    // Cắt ngắn làm vạch phát nằm ngoài video: kéo về cuối.
+    if (_time.value > s.duration && s.duration > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _time.value = math.max(0, _time.value.clamp(0, s.duration - .001));
+      });
     }
     final msg = s.message;
     if (msg != null) {
@@ -228,8 +254,8 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     }
     final wide = MediaQuery.sizeOf(context).width >= 900;
 
-    final preview = _Preview(state: s, time: _time, repaint: _repaint, playing: _playing, onToggle: _playing ? _pause : _play, onSeek: _seek);
-    final panel = _Panel(tab: _tab, onTab: (i) => setState(() => _tab = i), onRestart: _restart);
+    final preview = _Preview(state: s, time: _time, repaint: s.repaint, playing: _playing, onToggle: _playing ? _pause : _play, onSeek: _seek);
+    final panel = _Panel(tab: _tab, onTab: (i) => setState(() => _tab = i), onRestart: _restart, time: _time, onSeek: _seek, onPause: _pause);
 
     return Scaffold(
       backgroundColor: tk.bg,
@@ -241,9 +267,9 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
               IconButton(tooltip: 'Quay lại', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.arrow_back_ios_new, size: 20)),
               Expanded(
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
-                  Text('Video', style: serifTitle(context, size: 16)),
+                  Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: serifTitle(context, size: 16)),
                   Text(
-                    s.preparing ? 'Đang chuẩn bị ảnh, clip…' : '${s.items.length} ảnh, clip · ${_fmt(s.duration)}',
+                    s.preparing ? 'Đang chuẩn bị ảnh, clip…' : '${s.items.length} cảnh · ${_fmt(s.duration)} · tự lưu',
                     style: TextStyle(fontSize: 11.5, color: tk.muted),
                   ),
                 ]),
@@ -275,6 +301,9 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     );
   }
 }
+
+/// Giờ có phần mười giây: 0:07.4
+String _fmt1(double s) => '${s ~/ 60}:${(s % 60).toStringAsFixed(1).padLeft(4, '0')}';
 
 String _fmt(double s) {
   final v = s.round();
@@ -309,7 +338,7 @@ class _Preview extends StatelessWidget {
                     RepaintBoundary(
                       child: CustomPaint(painter: _ComposerPainter(s.composer(), time, repaint, playing: playing)),
                     ),
-                    if (s.items.isEmpty || (s.preparing && s.items.every((m) => !m.ready)))
+                    if (s.preparing && s.items.every((m) => !m.ready))
                       Container(color: const Color(0x66000000), alignment: Alignment.center, child: const CircularProgressIndicator(color: Colors.white)),
                     if (!playing && s.items.isNotEmpty)
                       Center(
@@ -336,6 +365,7 @@ class _Preview extends StatelessWidget {
               valueListenable: time,
               builder: (context, t, _) => Row(children: [
                 Text(_fmt(t), style: TextStyle(fontSize: 12, color: tk.muted, fontFeatures: const [FontFeature.tabularFigures()])),
+                const SizedBox(width: 10),
                 Expanded(
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(trackHeight: 3, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7), overlayShape: SliderComponentShape.noOverlay),
@@ -380,18 +410,20 @@ class _ComposerPainter extends CustomPainter {
 // ---------------- Bảng điều khiển ----------------
 
 const _tabs = [
-  (Icons.auto_awesome_mosaic_outlined, 'Mẫu'),
-  (Icons.dashboard_customize_outlined, 'Kiểu ghép'),
+  (Icons.view_timeline_outlined, 'Timeline'),
   (Icons.music_note_outlined, 'Nhạc'),
   (Icons.title, 'Chữ'),
-  (Icons.video_library_outlined, 'Clip'),
+  (Icons.dashboard_customize_outlined, 'Kiểu ghép'),
+  (Icons.auto_awesome_mosaic_outlined, 'Mẫu'),
 ];
 
 class _Panel extends StatelessWidget {
-  const _Panel({required this.tab, required this.onTab, required this.onRestart});
+  const _Panel({required this.tab, required this.onTab, required this.onRestart, required this.time, required this.onSeek, required this.onPause});
   final int tab;
   final ValueChanged<int> onTab;
-  final VoidCallback onRestart;
+  final VoidCallback onRestart, onPause;
+  final ValueNotifier<double> time;
+  final ValueChanged<double> onSeek;
 
   @override
   Widget build(BuildContext context) {
@@ -407,11 +439,11 @@ class _Panel extends StatelessWidget {
           child: Material(
             type: MaterialType.transparency,
             child: switch (tab) {
-              0 => _TemplateTab(onRestart: onRestart),
-              1 => const _LayoutTab(),
-              2 => _MusicTab(onRestart: onRestart),
-              3 => const _TextTab(),
-              _ => const _ClipTab(),
+              0 => _TimelineTab(time: time, onSeek: onSeek, onPause: onPause),
+              1 => _MusicTab(onRestart: onRestart, onPause: onPause),
+              2 => const _TextTab(),
+              3 => const _LayoutTab(),
+              _ => _TemplateTab(onRestart: onRestart),
             },
           ),
         ),
@@ -631,7 +663,7 @@ class _LayoutTab extends StatelessWidget {
       ]),
       _Section('Nhịp đổi cảnh', [
         for (final (n, label) in const [(1, 'Mỗi phách'), (2, '2 phách'), (4, '1 ô nhịp'), (8, '2 ô nhịp')])
-          PickChip(label: label, selected: s.beatsPerShot == n, onTap: () => s.setBeats(n)),
+          PickChip(label: label, selected: s.effectiveBeats == n, onTap: () => s.setBeats(n)),
       ]),
       _Section('Khung', [
         for (final a in VideoAspect.values) PickChip(label: a.label, selected: s.aspect == a, onTap: () => s.setAspect(a)),
@@ -645,59 +677,94 @@ class _LayoutTab extends StatelessWidget {
 }
 
 class _MusicTab extends StatelessWidget {
-  const _MusicTab({required this.onRestart});
-  final VoidCallback onRestart;
+  const _MusicTab({required this.onRestart, required this.onPause});
+  final VoidCallback onRestart, onPause;
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<VideoState>();
     final tk = context.tk;
-    Widget row({required IconData icon, required String title, required String sub, required bool selected, required VoidCallback onTap}) => ListTile(
-          dense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-          leading: CircleAvatar(radius: 18, backgroundColor: selected ? tk.accent : tk.sunk, child: Icon(icon, size: 18, color: selected ? tk.onAccent : tk.muted)),
-          title: Text(title, style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.w500, color: tk.text)),
-          subtitle: Text(sub, style: TextStyle(fontSize: 11.5, color: tk.muted)),
-          trailing: selected ? Icon(Icons.check_circle, color: tk.accent, size: 20) : null,
-          onTap: onTap,
-        );
-    return ListView(padding: const EdgeInsets.only(top: 8, bottom: 8), children: [
-      SwitchListTile.adaptive(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-        title: const Text('Khớp nhịp', style: TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text('Đổi cảnh đúng phách nhạc', style: TextStyle(fontSize: 11.5, color: tk.muted)),
-        value: s.beatSync,
-        activeThumbColor: tk.onAccent, activeTrackColor: tk.accent,
-        onChanged: s.musicOff ? null : s.setBeatSync,
-      ),
-      for (final t in musicTracks)
-        row(
-          icon: Icons.music_note,
-          title: t.name,
-          sub: t.mood,
-          selected: !s.musicOff && s.customMusicPath == null && s.trackId == t.id,
-          onTap: () {
-            s.setTrack(t.id);
-            onRestart();
-          },
+    final m = s.music;
+    Future<void> choose() async {
+      onPause();
+      final v = await pickMusicVideo();
+      if (v == null) return;
+      final before = s.music;
+      await s.musicFrom(v.$1, v.$2);
+      if (context.mounted && s.music != before) onRestart();
+    }
+
+    if (s.loadingMusic) {
+      return Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: 14),
+          Text('Đang lấy nhạc và nghe nhịp…', style: TextStyle(color: tk.muted)),
+        ]),
+      );
+    }
+    if (m == null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Chọn một video có bài nhạc bạn thích. App lấy tiếng làm nhạc nền và cắt cảnh theo nhịp.', textAlign: TextAlign.center, style: TextStyle(height: 1.45, color: tk.muted)),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(220, 50), shape: const StadiumBorder()),
+              onPressed: choose,
+              icon: const Icon(Icons.video_library_outlined),
+              label: const Text('Chọn video có nhạc'),
+            ),
+          ]),
         ),
-      row(
-        icon: Icons.library_music_outlined,
-        title: s.customMusicName ?? 'Nhạc của bạn…',
-        sub: s.customMusicName == null ? 'Chọn tệp MP3, M4A, WAV; app tự nghe nhịp' : 'Đã nhận nhịp ${(60 / s.grid.interval).round()} BPM',
-        selected: s.customMusicPath != null,
-        onTap: () async {
-          final r = await FilePicker.platform.pickFiles(type: FileType.audio);
-          final f = r?.files.single;
-          if (f?.path == null) return;
-          await s.setCustomMusic(f!.path!, f.name);
-          onRestart();
-        },
+      );
+    }
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8), children: [
+      Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, color: tk.text)),
+            Text('${_fmt(m.seconds)} · khoảng ${m.bpm} nhịp mỗi phút', style: TextStyle(fontSize: 12, color: tk.muted)),
+          ]),
+        ),
+        TextButton(onPressed: choose, child: const Text('Đổi')),
+        IconButton(
+          tooltip: 'Bỏ nhạc',
+          onPressed: () {
+            onPause();
+            s.removeMusic();
+          },
+          icon: Icon(Icons.delete_outline, color: tk.muted),
+        ),
+      ]),
+      const SizedBox(height: 8),
+      MusicWave(state: s, onDone: onRestart),
+      const SizedBox(height: 6),
+      Text('Nhạc bắt đầu từ ${_fmt1(m.offset)}. Chạm hoặc kéo trên sóng nhạc để đổi.', style: TextStyle(fontSize: 12, color: tk.muted)),
+      Row(children: [
+        Icon(Icons.volume_up_outlined, size: 20, color: tk.muted),
+        Expanded(
+          child: Slider(
+            value: m.volume,
+            activeColor: tk.accent,
+            inactiveColor: tk.track,
+            semanticFormatterCallback: (v) => 'Âm lượng ${(v * 100).round()}%',
+            onChanged: s.setMusicVolume,
+            onChangeEnd: (_) => onRestart(),
+          ),
+        ),
+        SizedBox(width: 40, child: Text('${(m.volume * 100).round()}%', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: tk.muted))),
+      ]),
+      SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Khớp nhịp', style: TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text('Đổi cảnh đúng phách nhạc', style: TextStyle(fontSize: 12, color: tk.muted)),
+        value: s.beatSync,
+        activeThumbColor: tk.onAccent,
+        activeTrackColor: tk.accent,
+        onChanged: s.setBeatSync,
       ),
-      row(icon: Icons.music_off_outlined, title: 'Không nhạc', sub: 'Đổi cảnh đều tay', selected: s.musicOff, onTap: () {
-        s.setTrack(null);
-        onRestart();
-      }),
     ]);
   }
 }
@@ -785,7 +852,7 @@ class _TextTabState extends State<_TextTab> {
         ),
       ),
       const SizedBox(height: 8),
-      Text('Chú thích riêng cho từng ảnh, clip: vào mục Clip, chạm vào ảnh.', style: TextStyle(fontSize: 12, color: tk.muted)),
+      Text('Chú thích riêng cho từng ảnh, clip: vào Timeline, chọn cảnh rồi bấm Chỉnh.', style: TextStyle(fontSize: 12, color: tk.muted)),
     ]);
   }
 }
@@ -857,32 +924,130 @@ class _StyleParts extends StatelessWidget {
   }
 }
 
-class _ClipTab extends StatelessWidget {
-  const _ClipTab();
+void _editItem(BuildContext context, VideoState s, MediaItem m) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => ChangeNotifierProvider.value(value: s, child: _ItemSheet(item: m)),
+    );
+
+class _TimelineTab extends StatelessWidget {
+  const _TimelineTab({required this.time, required this.onSeek, required this.onPause});
+  final ValueNotifier<double> time;
+  final ValueChanged<double> onSeek;
+  final VoidCallback onPause;
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<VideoState>();
     final tk = context.tk;
+    final m = s.picked;
+    final free = s.layout == VideoLayout.single;
+    Future<void> add() async {
+      onPause();
+      final p = await pickVideoMedia();
+      if (p.isEmpty) return;
+      // Thêm ngay sau cảnh đang chọn, không chọn gì thì thêm vào cuối.
+      await s.addMedia(p, at: m == null ? null : s.items.indexOf(m) + 1);
+    }
+
     return Column(children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+        padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
         child: Row(children: [
-          Expanded(child: Text('Chạm để chỉnh, giữ và kéo để đổi thứ tự', style: TextStyle(fontSize: 12, color: tk.muted))),
-          TextButton.icon(
-            onPressed: () async {
-              final p = await pickVideoMedia();
-              if (p.isNotEmpty) await s.addMedia(p);
-            },
-            icon: const Icon(Icons.add),
-            label: const Text('Thêm'),
+          _Act(Icons.undo, 'Hoàn tác', s.canUndo ? s.undo : null),
+          _Act(Icons.redo, 'Làm lại', s.canRedo ? s.redo : null),
+          if (free)
+            _Act(Icons.content_cut, 'Tách', s.items.isEmpty ? null : () {
+              onPause();
+              if (!s.splitAt(time.value)) {
+                showSereneMessage(context, 'Đưa vạch phát vào giữa cảnh rồi bấm Tách.');
+              }
+            }),
+          _Act(Icons.copy_all_outlined, 'Nhân đôi', m == null ? null : () => s.duplicate(m)),
+          _Act(Icons.tune, 'Chỉnh', m == null ? null : () {
+            onPause();
+            _editItem(context, s, m);
+          }),
+          _Act(Icons.delete_outline, 'Xóa', m == null ? null : () => s.removeItem(m)),
+          _Act(Icons.add_circle, 'Thêm', add, strong: true),
+        ]),
+      ),
+      Expanded(
+        child: s.items.isEmpty
+            ? Center(child: Text(s.preparing ? 'Đang mở…' : 'Chưa có cảnh nào. Bấm Thêm để chọn ảnh, clip.', style: TextStyle(color: tk.muted)))
+            : free
+                ? Column(children: [
+                    Expanded(child: VideoTimeline(state: s, time: time, onSeek: onSeek, onPause: onPause)),
+                    SizedBox(
+                      height: 18,
+                      child: Text(
+                        m == null ? 'Chạm một cảnh để cắt, giữ và kéo để đổi chỗ' : 'Kéo hai mép để cắt · vạch giữa là chỗ sẽ tách',
+                        maxLines: 1,
+                        style: TextStyle(fontSize: 11, color: tk.muted),
+                      ),
+                    ),
+                  ])
+                : _GroupedItems(state: s),
+      ),
+    ]);
+  }
+}
+
+/// Nút trên thanh công cụ timeline.
+class _Act extends StatelessWidget {
+  const _Act(this.icon, this.label, this.onTap, {this.strong = false});
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final color = onTap == null ? tk.muted.withValues(alpha: .4) : (strong ? tk.accent : tk.text);
+    return Expanded(
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        child: InkResponse(
+          radius: 28,
+          onTap: onTap,
+          child: SizedBox(
+            height: 46,
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 21, color: color),
+              const SizedBox(height: 2),
+              FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: color))),
+            ]),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Kiểu ghép nhiều ảnh mỗi cảnh: xếp thứ tự ảnh, clip; muốn cắt từng cảnh thì chuyển sang "Từng cảnh".
+class _GroupedItems extends StatelessWidget {
+  const _GroupedItems({required this.state});
+  final VideoState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state;
+    final tk = context.tk;
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+        child: Row(children: [
+          Expanded(child: Text('Kiểu ${s.layout.label} ghép nhiều ảnh chung khung. Giữ và kéo để đổi thứ tự.', maxLines: 2, style: TextStyle(fontSize: 12, color: tk.muted))),
+          TextButton(onPressed: () => s.setLayout(VideoLayout.single), child: const Text('Cắt từng cảnh')),
         ]),
       ),
       Expanded(
         child: ReorderableListView.builder(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
           itemCount: s.items.length,
           onReorder: s.reorder,
           itemBuilder: (context, i) {
@@ -892,59 +1057,15 @@ class _ClipTab extends StatelessWidget {
               key: ObjectKey(m),
               padding: const EdgeInsets.only(right: 8),
               child: GestureDetector(
-                onTap: () => showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  showDragHandle: true,
-                  builder: (_) => ChangeNotifierProvider.value(value: s, child: _ItemSheet(item: m)),
+                onTap: () => s.pick(s.picked == m ? null : m),
+                child: Container(
+                  width: 84,
+                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), border: Border.all(color: s.picked == m ? tk.accent : Colors.transparent, width: 3)),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: cover == null ? ColoredBox(color: tk.sunk) : RawImage(image: cover, fit: BoxFit.cover),
+                  ),
                 ),
-                child: SizedBox(
-                width: 92,
-                child: Stack(children: [
-                  Positioned.fill(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: cover == null
-                          ? Container(color: tk.sunk, alignment: Alignment.center, child: const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
-                          : RawImage(image: cover, fit: BoxFit.cover),
-                    ),
-                  ),
-                  if (m.caption.isNotEmpty || m.beats != null || m.focusX != 0 || m.focusY != 0 || m.start > 0)
-                    Positioned(
-                      left: 6,
-                      top: 6,
-                      child: Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(color: tk.accent, shape: BoxShape.circle),
-                        child: Icon(Icons.edit, size: 12, color: tk.onAccent),
-                      ),
-                    ),
-                  if (m.isVideo)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(6)),
-                        child: Text('${m.seconds.toStringAsFixed(1)}s', style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700)),
-                      ),
-                    ),
-                  Positioned(
-                    right: 2,
-                    top: 2,
-                    child: GestureDetector(
-                      onTap: () => s.removeAt(i),
-                      child: Container(
-                        width: 24,
-                        height: 24,
-                        decoration: const BoxDecoration(color: Color(0x99000000), shape: BoxShape.circle),
-                        child: const Icon(Icons.close, size: 15, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ]),
-              ),
               ),
             );
           },
@@ -954,7 +1075,7 @@ class _ClipTab extends StatelessWidget {
   }
 }
 
-/// Chỉnh riêng một ảnh / clip: chú thích, độ dài cảnh, điểm lấy khung, đoạn bắt đầu.
+/// Chỉnh riêng một ảnh / clip: đoạn dùng, độ dài cảnh, điểm lấy khung, chú thích.
 class _ItemSheet extends StatefulWidget {
   const _ItemSheet({required this.item});
   final MediaItem item;
@@ -964,6 +1085,7 @@ class _ItemSheet extends StatefulWidget {
 
 class _ItemSheetState extends State<_ItemSheet> {
   late final TextEditingController _c = TextEditingController(text: widget.item.caption);
+  double? _show; // giây trong clip đang xem khi kéo mép
 
   @override
   void dispose() {
@@ -971,12 +1093,18 @@ class _ItemSheetState extends State<_ItemSheet> {
     super.dispose();
   }
 
+  void _byBeats(VideoState s, int? n) => s.editItem(widget.item, (x) {
+        x.beats = n;
+        x.length = null;
+      });
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<VideoState>();
     final tk = context.tk;
     final m = widget.item;
-    final cover = m.isVideo ? (m.previewFrame(m.start) ?? m.cover) : m.cover;
+    final cover = m.cover;
+    final len = s.secondsOf(m);
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
@@ -987,7 +1115,7 @@ class _ItemSheetState extends State<_ItemSheet> {
             if (cover != null)
               Center(
                 child: SizedBox(
-                  height: 220,
+                  height: 200,
                   child: AspectRatio(
                     aspectRatio: cover.width / cover.height,
                     child: LayoutBuilder(builder: (context, c) {
@@ -999,7 +1127,7 @@ class _ItemSheetState extends State<_ItemSheet> {
                         onTapDown: (d) => set(d.localPosition),
                         onPanUpdate: (d) => set(d.localPosition),
                         child: Stack(fit: StackFit.expand, children: [
-                          ClipRRect(borderRadius: BorderRadius.circular(12), child: RawImage(image: cover, fit: BoxFit.cover)),
+                          ClipRRect(borderRadius: BorderRadius.circular(12), child: ListenableBuilder(listenable: s.repaint, builder: (context, child) => RawImage(image: m.isVideo ? m.source.frame(_show ?? m.start) : cover, fit: BoxFit.cover))),
                           Positioned(
                             left: (m.focusX + 1) / 2 * c.maxWidth - 14,
                             top: (m.focusY + 1) / 2 * c.maxHeight - 14,
@@ -1018,6 +1146,21 @@ class _ItemSheetState extends State<_ItemSheet> {
             const SizedBox(height: 6),
             Text('Chạm hoặc kéo trên ảnh để chọn phần giữ trong khung', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: tk.muted)),
             const SizedBox(height: 14),
+            if (m.isVideo && m.source.total > 0) ...[
+              Text('Đoạn dùng: ${_fmt1(m.start)} đến ${_fmt1(m.start + len)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: tk.text)),
+              Text('Clip dài ${_fmt1(m.source.total)}, đang lấy ${len.toStringAsFixed(1)} giây. Kéo hai mép để chọn đoạn, kéo ở giữa để dời.', style: TextStyle(fontSize: 12, color: tk.muted)),
+              const SizedBox(height: 8),
+              RangeTrim(state: s, item: m, onShow: (t) => setState(() => _show = t)),
+              const SizedBox(height: 14),
+            ] else ...[
+              Text('Hiện trong ${len.toStringAsFixed(1)} giây', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: tk.text)),
+              Slider(value: len.clamp(minShotSeconds, 12), min: minShotSeconds, max: 12, activeColor: tk.accent, inactiveColor: tk.track, onChanged: (v) => s.setLength(m, v)),
+            ],
+            _Section('Hoặc theo nhịp nhạc', [
+              PickChip(label: 'Tự động', selected: m.beats == null && m.length == null, onTap: () => _byBeats(s, null)),
+              for (final (n, label) in const [(1, '1 phách'), (2, '2 phách'), (4, '4 phách'), (8, '8 phách')])
+                PickChip(label: label, selected: m.beats == n, onTap: () => _byBeats(s, n)),
+            ]),
             TextField(
               controller: _c,
               maxLength: 60,
@@ -1030,21 +1173,6 @@ class _ItemSheetState extends State<_ItemSheet> {
               ),
               onChanged: (v) => s.editItem(m, (x) => x.caption = v),
             ),
-            _Section('Độ dài cảnh', [
-              PickChip(label: 'Theo mẫu', selected: m.beats == null, onTap: () => s.editItem(m, (x) => x.beats = null)),
-              for (final (n, label) in const [(1, '1 phách'), (2, '2 phách'), (4, '4 phách'), (8, '8 phách')])
-                PickChip(label: label, selected: m.beats == n, onTap: () => s.editItem(m, (x) => x.beats = n)),
-            ]),
-            if (m.isVideo && m.seconds > .6) ...[
-              Text('Bắt đầu từ giây ${m.start.toStringAsFixed(1)} (clip dài ${m.seconds.toStringAsFixed(1)} s)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: tk.muted)),
-              Slider(
-                value: m.start.clamp(0, m.seconds - .5),
-                max: m.seconds - .5,
-                activeColor: tk.accent,
-                inactiveColor: tk.track,
-                onChanged: (v) => s.editItem(m, (x) => x.start = v),
-              ),
-            ],
             const SizedBox(height: 8),
             Row(children: [
               TextButton(
@@ -1053,6 +1181,7 @@ class _ItemSheetState extends State<_ItemSheet> {
                   s.editItem(m, (x) {
                     x.caption = '';
                     x.beats = null;
+                    x.length = null;
                     x.focusX = 0;
                     x.focusY = 0;
                     x.start = 0;

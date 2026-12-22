@@ -14,7 +14,7 @@ import 'mobile_editor.dart';
 import 'pick_photos.dart';
 import 'settings_screen.dart';
 import 'video_editor.dart';
-import '../video/templates.dart';
+import '../video/project_store.dart';
 
 const desktopBreakpoint = 1000.0;
 
@@ -340,14 +340,83 @@ class _ModeSwitch extends StatelessWidget {
   }
 }
 
-/// Trang Video: tạo video mới hoặc bắt đầu từ một mẫu daily.
-class _VideoHome extends StatelessWidget {
+/// Trang Video: tạo video mới hoặc làm tiếp một dự án.
+class _VideoHome extends StatefulWidget {
   const _VideoHome();
+  @override
+  State<_VideoHome> createState() => _VideoHomeState();
+}
+
+class _VideoHomeState extends State<_VideoHome> {
+  List<VideoProjectInfo>? _projects;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    List<VideoProjectInfo> list;
+    try {
+      list = await VideoProjects.list();
+    } catch (_) {
+      list = const [];
+    }
+    if (mounted) setState(() => _projects = list);
+  }
+
+  Future<void> _after(Future<void> f) async {
+    await f;
+    // Trình làm video ghi lần cuối khi màn của nó đóng hẳn.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await _load();
+  }
+
+  Future<void> _rename(VideoProjectInfo p) async {
+    final c = TextEditingController(text: p.name);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (x) => AlertDialog(
+        title: const Text('Đổi tên dự án'),
+        content: TextField(controller: c, autofocus: true, maxLength: 40, onSubmitted: (t) => Navigator.pop(x, t)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(x), child: const Text('Hủy')),
+          FilledButton(onPressed: () => Navigator.pop(x, c.text), child: const Text('Đổi tên')),
+        ],
+      ),
+    );
+    if (v == null || v.trim().isEmpty) return;
+    await VideoProjects.rename(p.id, v.trim());
+    await _load();
+  }
+
+  Future<void> _delete(VideoProjectInfo p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (x) => AlertDialog(
+        title: Text('Xóa "${p.name}"?'),
+        content: const Text('Dự án bị xóa hẳn. Ảnh, clip gốc và video đã xuất trong máy vẫn còn.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(x, false), child: const Text('Giữ lại')),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: context.tk.danger), onPressed: () => Navigator.pop(x, true), child: const Text('Xóa dự án')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await VideoProjects.delete(p.id);
+    } catch (_) {
+      if (mounted) showSereneMessage(context, 'Chưa xóa được dự án này.');
+    }
+    await _load();
+  }
 
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
     final wide = MediaQuery.sizeOf(context).width >= desktopBreakpoint;
+    final list = _projects;
     return CustomScrollView(slivers: [
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
@@ -358,13 +427,13 @@ class _VideoHome extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text('Ghép ảnh, clip thành video', style: serifTitle(context, size: 22)),
               const SizedBox(height: 4),
-              Text('Chọn ảnh và clip, chọn mẫu, app tự cắt cảnh theo nhịp nhạc.', style: TextStyle(fontSize: 13, height: 1.5, color: tk.muted)),
+              Text('Cắt từng đoạn trên timeline, lấy nhạc từ một video bất kỳ, app canh cảnh theo nhịp.', style: TextStyle(fontSize: 13, height: 1.5, color: tk.muted)),
               const SizedBox(height: 14),
               FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
-                onPressed: () => openVideoEditor(context),
+                onPressed: () => _after(newVideoProject(context)),
                 icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: const Text('Chọn ảnh, clip'),
+                label: const Text('Tạo video mới'),
               ),
             ]),
           ),
@@ -372,25 +441,91 @@ class _VideoHome extends StatelessWidget {
       ),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        sliver: SliverToBoxAdapter(child: Text('Mẫu daily', style: serifTitle(context, size: 18))),
+        sliver: SliverToBoxAdapter(child: Text('Dự án đang làm', style: serifTitle(context, size: 18))),
       ),
-      SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
-        sliver: SliverToBoxAdapter(child: Text('Chạm một mẫu rồi chọn ảnh, clip. Đổi mẫu, nhạc, chữ được trong lúc làm.', style: TextStyle(fontSize: 12.5, color: tk.muted))),
-      ),
-      SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-        sliver: SliverGrid.builder(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: wide ? 5 : 2, crossAxisSpacing: 12, mainAxisSpacing: 16, childAspectRatio: .52),
-          itemCount: videoTemplates.length,
-          itemBuilder: (context, i) => TemplateCard(
-            template: videoTemplates[i],
-            selected: false,
-            width: double.infinity,
-            onTap: () => openVideoEditor(context, templateId: videoTemplates[i].id),
+      if (list != null && list.isEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+          sliver: SliverToBoxAdapter(child: Text('Chưa có dự án nào. Video bạn đang làm sẽ tự lưu ở đây để mở lại lúc nào cũng được.', style: TextStyle(fontSize: 13, height: 1.5, color: tk.muted))),
+        ),
+      if (list != null && list.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: wide ? 5 : 2, crossAxisSpacing: 12, mainAxisSpacing: 16, childAspectRatio: .66),
+            itemCount: list.length,
+            itemBuilder: (context, i) => _ProjectCard(
+              project: list[i],
+              onOpen: () => _after(openVideoProject(context, list[i].id)),
+              onRename: () => _rename(list[i]),
+              onDelete: () => _delete(list[i]),
+            ),
           ),
         ),
-      ),
     ]);
+  }
+}
+
+class _ProjectCard extends StatelessWidget {
+  const _ProjectCard({required this.project, required this.onOpen, required this.onRename, required this.onDelete});
+  final VideoProjectInfo project;
+  final VoidCallback onOpen, onRename, onDelete;
+
+  String get _when {
+    final now = DateTime.now(), d = project.edited;
+    final days = DateTime(now.year, now.month, now.day).difference(DateTime(d.year, d.month, d.day)).inDays;
+    return switch (days) { 0 => 'hôm nay', 1 => 'hôm qua', _ => '${d.day}.${d.month}' };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final p = project;
+    final secs = p.seconds.round();
+    return GestureDetector(
+      onTap: onOpen,
+      onLongPress: onRename,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Stack(fit: StackFit.expand, children: [
+              ColoredBox(color: tk.sunk),
+              if (p.cover != null) Image.memory(p.cover!, fit: BoxFit.cover, gaplessPlayback: true) else Icon(Icons.movie_outlined, size: 34, color: tk.muted),
+              Positioned(
+                left: 8,
+                bottom: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(8)),
+                  child: Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ]),
+          ),
+        ),
+        SizedBox(
+          height: 46,
+          child: Row(children: [
+            Expanded(
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: tk.text)),
+                Text('${p.count} cảnh · $_when', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: tk.muted)),
+              ]),
+            ),
+            PopupMenuButton<int>(
+              tooltip: 'Tùy chọn dự án',
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.more_horiz, color: tk.muted),
+              onSelected: (v) => v == 0 ? onRename() : onDelete(),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 0, child: Text('Đổi tên')),
+                PopupMenuItem(value: 1, child: Text('Xóa')),
+              ],
+            ),
+          ]),
+        ),
+      ]),
+    );
   }
 }

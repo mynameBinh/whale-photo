@@ -5,6 +5,7 @@ import '../parallel.dart';
 import '../pipeline.dart';
 import 'inpaint.dart';
 import 'raster.dart';
+import 'skin.dart';
 import 'vision.dart';
 
 /// Các bước xử lý theo vùng (trước bước màu): xóa vật, da, khuyết điểm, trang điểm,
@@ -55,6 +56,8 @@ bool isGeometryKey(String k) => k.startsWith('crop.') || k.startsWith('transform
 /// Có bước nào phải chạy trên cả ảnh dạng số thực không (vá, mặt, xóa phông, nắn dáng)?
 bool needsRetouch(ParamMap p, List<ErasePatch> patches, Analysis? ai) {
   if (patches.isNotEmpty) return true;
+  // Da chỉnh được cả khi không thấy mặt (tìm theo màu da).
+  if (skinToneOn(p) || skinSmoothOn(p)) return true;
   bool on(List<String> keys) => keys.any((k) => _p(p, k) != 0);
   if ((ai?.hasFace ?? false) &&
       (_beautyOn(p) || on(const ['shape.face', 'shape.jaw', 'shape.eyes']))) {
@@ -83,6 +86,7 @@ RgbaImage applyRetouch(RgbaImage src, ParamMap p, List<ErasePatch> patches, Anal
       _beautyFace(im, f, p, aspect);
     }
   }
+  applySkin(im, p, faces, ai?.pose);
   _bokeh(im, p, ai?.pose);
   im = _reshape(im, p, faces, ai?.pose, aspect);
   return im.toImage();
@@ -329,11 +333,11 @@ void _beautyFace(Planes im, FaceInfo f, ParamMap p, double aspect) {
   // 2. Làm mịn và đều màu da.
   final smooth = _p(p, 'skin.smooth') / 100, pores = _p(p, 'skin.pores') / 100, even = _p(p, 'skin.even') / 100;
   // Kéo riêng Làm mịn / Làm đều màu (Cường độ = 0) vẫn có tác dụng.
-  final amount = math.max(_p(p, 'skin.amount') / 100, math.max(smooth, even) * .8), wrinkles = _p(p, 'blemish.wrinkles') / 100;
+  final amount = math.max(_p(p, 'skin.amount') / 100, math.max(smooth, even * .8)), wrinkles = _p(p, 'blemish.wrinkles') / 100;
   if (amount > 0 || wrinkles > 0) {
-    final rad = math.max(2, (fs * .018 * (.5 + smooth * .8 + wrinkles * .5)).round());
-    final eps = math.pow(.015 + .04 * smooth + .03 * wrinkles, 2).toDouble();
-    final keep = (.35 + pores * .35).clamp(0.0, 1.0);
+    final rad = math.max(2, (fs * .018 * (.5 + smooth * 1.3 + wrinkles * .5)).round());
+    final eps = math.pow(.015 + .1 * smooth + .03 * wrinkles, 2).toDouble();
+    final keep = (.35 - .15 * smooth + pores * .45).clamp(0.0, 1.0);
     final a = math.min(1.0, amount + wrinkles * .6);
     final alpha = Float32List(n);
     for (var i = 0; i < n; i++) {

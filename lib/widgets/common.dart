@@ -338,9 +338,9 @@ class ModeToggle extends StatelessWidget {
 
 /// Chip lựa chọn (tỉ lệ, kiểu trang điểm, loại khuyết điểm…).
 class PickChip extends StatelessWidget {
-  const PickChip({super.key, required this.label, required this.selected, required this.onTap, this.swatch, this.hue});
+  const PickChip({super.key, required this.label, required this.selected, required this.onTap, this.swatch, this.hue, this.enabled = true});
   final String label;
-  final bool selected;
+  final bool selected, enabled;
   final VoidCallback onTap;
   final Color? swatch, hue;
 
@@ -352,12 +352,12 @@ class PickChip extends StatelessWidget {
       shape: StadiumBorder(side: BorderSide(color: selected ? (hue ?? tk.text) : tk.border, width: 1.5)),
       child: InkWell(
         customBorder: const StadiumBorder(),
-        onTap: onTap,
+        onTap: enabled ? onTap : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             if (swatch != null) ...[Container(width: 12, height: 12, decoration: BoxDecoration(color: swatch, shape: BoxShape.circle)), const SizedBox(width: 6)],
-            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: enabled ? null : tk.muted.withValues(alpha: .5), fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
           ]),
         ),
       ),

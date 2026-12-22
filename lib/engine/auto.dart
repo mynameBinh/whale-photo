@@ -198,6 +198,18 @@ Map<String, double> autoNormalize(RgbaImage img, {double keep = 100}) {
   };
 }
 
+/// Nút "Tự động" chung: chỉ cân bằng trắng (nhiệt độ, tint), không đụng sáng tối hay da.
+/// Ít tin cậy thì sửa ít, và luôn để lại một chút không khí ánh sáng (hoàng hôn vẫn ấm).
+Map<String, double> autoWhiteBalance(RgbaImage img) {
+  final ill = estimateIlluminant(img);
+  final wb = neutralizeLinear(ill.r, ill.g, ill.b);
+  final k = .88 * (.4 + .6 * ill.confidence);
+  return {
+    'temp': (wb['temp']! * k).clamp(-1600.0, 1600.0).roundToDouble(),
+    'tint': (wb['tint']! * k).clamp(-45.0, 45.0).roundToDouble(),
+  };
+}
+
 /// "Tự động" của Cơ bản: chỉ chỉnh ánh sáng, không đụng cân bằng trắng.
 Map<String, double> autoBasic(RgbaImage img) {
   final n = autoNormalize(img);

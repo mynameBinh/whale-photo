@@ -214,7 +214,7 @@ class _DesktopEditorState extends State<DesktopEditor> {
         IconButton(tooltip: 'Hoàn tác (Ctrl+Z)', onPressed: s.photo?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Icons.undo)),
         IconButton(tooltip: 'Làm lại (Ctrl+Y)', onPressed: s.photo?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Icons.redo)),
         const SizedBox(width: 6),
-        FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Icons.auto_awesome, size: 17), label: const Text('Tự động')),
+        Tooltip(message: 'Tự cân bằng trắng', child: FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Icons.auto_awesome, size: 17), label: const Text('Tự động'))),
         const Spacer(),
         OutlinedButton(
           style: ghost().copyWith(backgroundColor: WidgetStatePropertyAll(_compare ? tk.sunk : null), side: WidgetStatePropertyAll(BorderSide(color: _compare ? tk.accent : tk.border))),

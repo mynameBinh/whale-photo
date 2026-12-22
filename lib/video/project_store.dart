@@ -1,0 +1,122 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// Một dự án video đang làm, như hiện ở trang Video.
+class VideoProjectInfo {
+  const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover);
+  final String id, name;
+  final DateTime edited;
+  final double seconds;
+  final int count;
+  final Uint8List? cover;
+}
+
+/// Kho dự án video: mỗi dự án một thư mục gồm project.json, cover.png, nhạc và (trên điện thoại) bản chép ảnh, clip.
+abstract final class VideoProjects {
+  static Future<void> _tail = Future.value();
+
+  /// Bài thử dùng đồng hồ giả có thể bỏ dở một lần ghi: bắt đầu lại hàng đợi.
+  @visibleForTesting
+  static void reset() => _tail = Future.value();
+
+  /// Việc ghi chạy lần lượt, để đọc danh sách ngay sau khi đóng dự án vẫn thấy bản mới nhất.
+  static Future<T> _run<T>(Future<T> Function() f) {
+    final next = _tail.then((_) => f());
+    _tail = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  static Future<Directory> _root() async {
+    final d = Directory('${(await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}SERENE${Platform.pathSeparator}video_projects');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  static String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+
+  static Future<Directory> folder(String id) async {
+    final d = Directory('${(await _root()).path}${Platform.pathSeparator}$id');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  static Future<List<VideoProjectInfo>> list() => _run(() async {
+        final out = <VideoProjectInfo>[];
+        for (final d in (await _root()).listSync().whereType<Directory>()) {
+          try {
+            final m = jsonDecode(await File('${d.path}/project.json').readAsString()) as Map<String, dynamic>;
+            final cover = File('${d.path}/cover.png');
+            out.add(VideoProjectInfo(
+              d.path.split(RegExp(r'[/\\]')).last,
+              m['name'] as String? ?? 'Video',
+              DateTime.fromMillisecondsSinceEpoch(m['edited'] as int? ?? 0),
+              (m['seconds'] as num?)?.toDouble() ?? 0,
+              (m['items'] as List?)?.length ?? 0,
+              cover.existsSync() ? await cover.readAsBytes() : null,
+            ));
+          } catch (_) {
+            // Thư mục dở dang hoặc hỏng: bỏ qua, không chặn các dự án khác.
+          }
+        }
+        return out..sort((a, b) => b.edited.compareTo(a.edited));
+      });
+
+  static Future<Map<String, dynamic>> read(String id) =>
+      _run(() async => jsonDecode(await File('${(await folder(id)).path}/project.json').readAsString()) as Map<String, dynamic>);
+
+  static Future<void> write(String id, Map<String, dynamic> json, {Future<Uint8List?>? cover}) => _run(() async {
+        final dir = await folder(id);
+        await _safely('${dir.path}/project.json', utf8.encode(jsonEncode(json)));
+        final png = await cover;
+        if (png != null) await _safely('${dir.path}/cover.png', png);
+      });
+
+  /// Ghi ra tệp tạm rồi đổi tên: app bị tắt giữa chừng không làm hỏng bản đang có.
+  static Future<void> _safely(String path, List<int> bytes) async {
+    final tmp = File('$path.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(path);
+  }
+
+  static Future<void> rename(String id, String name) async {
+    final m = await read(id);
+    await write(id, {...m, 'name': name, 'named': true});
+  }
+
+  static Future<void> delete(String id) => _run(() async => (await folder(id)).delete(recursive: true));
+
+  /// Điện thoại chỉ đưa bản chép tạm của ảnh, clip: giữ lại trong thư mục dự án. Máy tính dùng thẳng tệp gốc.
+  static Future<String> keep(String id, String path) async {
+    if (!(Platform.isIOS || Platform.isAndroid)) return path;
+    final dir = Directory('${(await folder(id)).path}/media')..createSync();
+    final name = path.split(RegExp(r'[/\\]')).last;
+    final to = '${dir.path}/${newId()}_$name';
+    final tmp = (await getTemporaryDirectory()).path;
+    if (path.startsWith(tmp)) {
+      try {
+        return (await File(path).rename(to)).path;
+      } catch (_) {}
+    }
+    return (await File(path).copy(to)).path;
+  }
+
+  /// iOS đổi đường dẫn app sau mỗi lần cài: lưu đường dẫn tương đối với thư mục dự án.
+  static String relative(Directory dir, String path) {
+    final p = path.replaceAll('\\', '/'), d = '${dir.path.replaceAll('\\', '/')}/';
+    return p.startsWith(d) ? p.substring(d.length) : path;
+  }
+
+  static String absolute(Directory dir, String path) => path.startsWith('/') || path.contains(':') ? path : '${dir.path}/$path';
+
+  /// Bỏ các bản chép không còn cảnh nào dùng.
+  static void clean(Directory dir, Set<String> used) {
+    final media = Directory('${dir.path}/media');
+    if (!media.existsSync()) return;
+    for (final f in media.listSync().whereType<File>()) {
+      if (!used.contains(relative(dir, f.path))) f.deleteSync();
+    }
+  }
+}

@@ -1,0 +1,5 @@
+sam_encoder.onnx and sam_decoder.onnx are MobileSAM converted to ONNX
+(https://huggingface.co/Acly/MobileSAM), released under the MIT License.
+Original project: https://github.com/ChaoningZhang/MobileSAM
+(Segment Anything mask decoder: https://github.com/facebookresearch/segment-anything,
+Apache License 2.0).

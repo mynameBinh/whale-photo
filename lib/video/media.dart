@@ -9,63 +9,60 @@ import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
 import '../widgets/text_layer.dart';
 import 'ffmpeg.dart';
+import 'frames.dart';
+
+export 'frames.dart' show videoFps;
 
 const videoExtensions = {'mp4', 'mov', 'm4v', '3gp', 'webm', 'mkv', 'avi'};
 bool isVideoPath(String p) => videoExtensions.contains(p.split('.').last.toLowerCase());
 
-/// Thời lượng tối đa lấy từ mỗi clip.
-const maxClipSeconds = 8.0;
-const videoFps = 30;
+/// Cảnh ngắn nhất trên dòng thời gian (giây).
+const minShotSeconds = .2;
 
-/// Một ảnh hoặc clip trong video, đã chuẩn bị sẵn theo bộ lọc của mẫu.
-class MediaItem {
-  MediaItem(this.path) : isVideo = isVideoPath(path);
+/// Tệp ảnh / clip gốc cùng những gì đã giải mã. Nhiều cảnh cắt từ một clip dùng chung một nguồn.
+class MediaSource {
+  MediaSource(this.path) : isVideo = isVideoPath(path);
   final String path;
   final bool isVideo;
-
-  // Người dùng chỉnh cho riêng ảnh / clip này.
-  String caption = '';
-  int? beats; // độ dài cảnh (số phách); null = theo mẫu
-  double focusX = 0, focusY = 0; // điểm lấy khung, -1..1
-  double start = 0; // giây bắt đầu trong clip
-
-  /// Độ dài dùng được của clip sau khi bỏ đoạn đầu.
-  double get usable => isVideo ? math.max(0, seconds - start) : 0;
 
   int filter = -1;
   bool ready = false;
   String? error;
 
-  // Ảnh tĩnh.
-  ui.Image? image;
+  /// Thời lượng của clip (giây), 0 khi chưa đọc hoặc là ảnh.
+  double total = 0;
 
-  // Clip: các khung đã tách ra JPEG.
-  String? framesDir;
-  int frameCount = 0;
-  ui.Image? poster;
+  ui.Image? _image; // ảnh tĩnh, hoặc khung đầu của clip
+  ui.Image? get cover => _image;
+
+  FrameStore? frames;
   final _cache = <int, ui.Image>{};
   final _loading = <int>{};
+  bool _closed = false;
+  Future<void> _tail = Future.value();
+
+  /// Gọi khi có thêm khung để vẽ lại.
   void Function()? onFrame;
 
-  double get seconds => isVideo ? frameCount / videoFps : 0;
-  ui.Image? get cover => isVideo ? poster : image;
+  /// Ảnh nhỏ rải đều suốt clip, cho dải phim trên timeline.
+  List<ui.Image?> thumbs = const [];
 
-  int get width => cover?.width ?? 1;
-  int get height => cover?.height ?? 1;
+  bool readyFor(int filterIndex) => ready && filter == filterIndex;
 
-  /// Khung xem trước gần nhất với thời điểm [t] (giây tính từ đầu clip). Tự nạp trước vài khung kế tiếp.
-  ui.Image? previewFrame(double t) {
-    if (!isVideo) return image;
-    if (frameCount == 0) return poster;
-    final i = (t * videoFps).floor().clamp(0, frameCount - 1);
+  /// Khung xem trước gần nhất với thời điểm [t] của clip. Tự nạp trước vài khung kế tiếp.
+  ui.Image? frame(double t) {
+    final fs = frames;
+    if (!isVideo || fs == null) return _image;
+    final i = FrameStore.indexOf(math.min(t, math.max(0, total - 1 / videoFps)));
+    if (!fs.has(i / videoFps)) return thumbAt(t);
     for (var k = 0; k < 4; k++) {
-      _request(math.min(frameCount - 1, i + k));
+      if (fs.has((i + k) / videoFps)) _request(fs, i + k);
     }
     final hit = _cache[i];
     if (hit != null) return hit;
     // Lấy khung gần nhất đã có, tránh nháy.
     ui.Image? best;
-    var bestD = 1 << 30;
+    var bestD = videoFps; // xa hơn 1 giây thì thà dùng ảnh nhỏ đúng chỗ
     for (final e in _cache.entries) {
       final d = (e.key - i).abs();
       if (d < bestD) {
@@ -73,18 +70,20 @@ class MediaItem {
         best = e.value;
       }
     }
-    return best ?? poster;
+    return best ?? thumbAt(t);
   }
 
-  void _request(int i) {
-    if (_cache.containsKey(i) || _loading.contains(i) || framesDir == null) return;
+  void _request(FrameStore fs, int i) {
+    if (_cache.containsKey(i) || _loading.contains(i)) return;
+    final p = fs.file(i);
+    if (p == null) return;
     _loading.add(i);
-    _decode(_framePath(i), 640).then((im) {
+    decodeFrame(p).then((im) {
       _loading.remove(i);
+      if (_closed || frames != fs) return im.dispose();
       _cache[i] = im;
-      while (_cache.length > 24) {
-        final k = _cache.keys.first;
-        _cache.remove(k)?.dispose();
+      while (_cache.length > 16) {
+        _cache.remove(_cache.keys.first)?.dispose();
       }
       onFrame?.call();
     }).catchError((_) {
@@ -92,37 +91,61 @@ class MediaItem {
     });
   }
 
-  /// Khung đủ nét cho xuất video.
-  Future<ui.Image> exactFrame(double t) {
-    final i = (t * videoFps).floor().clamp(0, math.max(0, frameCount - 1)).toInt();
-    return _decode(_framePath(i), null);
-  }
-
-  String _framePath(int i) => '$framesDir/f_${(i + 1).toString().padLeft(5, '0')}.jpg';
-
-  void dispose() {
-    image?.dispose();
-    poster?.dispose();
-    for (final im in _cache.values) {
-      im.dispose();
+  ui.Image? thumbAt(double t) {
+    if (thumbs.isEmpty || total <= 0) return _image;
+    final i = (t / total * thumbs.length).floor().clamp(0, thumbs.length - 1);
+    for (var d = 0; d < thumbs.length; d++) {
+      if (i - d >= 0 && thumbs[i - d] != null) return thumbs[i - d];
+      if (i + d < thumbs.length && thumbs[i + d] != null) return thumbs[i + d];
     }
-    _cache.clear();
-    final d = framesDir;
-    if (d != null) Directory(d).delete(recursive: true).ignore();
+    return _image;
   }
 
-  /// Chuẩn bị theo bộ lọc [filterIndex]: ảnh thì giải mã + áp lọc; clip thì tách khung bằng FFmpeg (lọc bằng lut3d).
-  Future<void> prepare(int filterIndex) async {
-    if (ready && filter == filterIndex) return;
+  /// Lấy ảnh nhỏ cho dải phim: mỗi ảnh nhảy thẳng tới khung chính gần đó nên nhanh cả với clip dài.
+  Future<void> loadThumbs({bool Function()? stop}) async {
+    if (!isVideo || total <= 0) return;
+    if (thumbs.isEmpty) thumbs = List.filled(total.ceil().clamp(4, 24), null);
+    final tmp = await videoTempDir();
+    for (var i = 0; i < thumbs.length; i++) {
+      if (_closed || (stop?.call() ?? false)) return;
+      if (thumbs[i] != null) continue;
+      final im = await _still(tmp, (i + .5) * total / thumbs.length, 120, null, exact: false);
+      if (im == null) continue;
+      if (_closed) return im.dispose();
+      thumbs[i] = im;
+      onFrame?.call();
+    }
+  }
+
+  Future<ui.Image?> _still(Directory tmp, double t, int short, String? cube, {bool exact = true}) async {
+    final f = File('${tmp.path}/whale_still_${DateTime.now().microsecondsSinceEpoch}.jpg');
+    final (ok, _) = await runFFmpeg([
+      '-y', if (!exact) '-noaccurate_seek', '-ss', t.toStringAsFixed(3), '-i', path, '-an', //
+      '-frames:v', '1', '-vf', lookFilter(short, cube).replaceFirst('fps=$videoFps,', ''), '-q:v', '4', f.path,
+    ]);
+    if (!ok || !f.existsSync()) return null;
+    try {
+      return await decodeFrame(f.path);
+    } finally {
+      f.delete().ignore();
+    }
+  }
+
+  /// Chuẩn bị theo bộ lọc [filterIndex]: ảnh thì giải mã + áp lọc; clip thì đọc thời lượng và khung đầu.
+  Future<void> prepare(int filterIndex) {
+    final next = _tail.catchError((_) {}).then((_) => _prepare(filterIndex));
+    _tail = next;
+    return next;
+  }
+
+  Future<void> _prepare(int filterIndex) async {
+    if (readyFor(filterIndex) || _closed) return;
     error = null;
     try {
-      if (isVideo) {
-        await _prepareVideo(filterIndex);
-      } else {
-        final im = await _loadPhoto(path, filterIndex);
-        image?.dispose();
-        image = im;
-      }
+      final im = isVideo ? await _openVideo(filterIndex) : await _loadPhoto(path, filterIndex);
+      if (_closed) return im.dispose();
+      _image?.dispose();
+      _image = im;
       filter = filterIndex;
       ready = true;
     } catch (e) {
@@ -131,45 +154,118 @@ class MediaItem {
     }
   }
 
-  Future<void> _prepareVideo(int filterIndex) async {
+  Future<ui.Image> _openVideo(int filterIndex) async {
+    if (total <= 0) {
+      final info = await probeMedia(path);
+      if (info == null || !info.hasVideo || info.seconds <= 0) throw const FormatException('Không đọc được clip này.');
+      total = info.seconds;
+    }
     final tmp = await videoTempDir();
     final dir = Directory('${tmp.path}/whale_clip_${DateTime.now().microsecondsSinceEpoch}');
     await dir.create(recursive: true);
-    final vf = ['fps=$videoFps', 'scale=1080:1080:force_original_aspect_ratio=increase:force_divisible_by=2'];
-    if (filterIndex > 0) {
-      final f = filters[filterIndex];
-      final cube = File('${dir.path}/look.cube');
-      await cube.writeAsString(ColorPipeline(f.params, f.extras).toCube(size: 25));
-      final p = cube.path.replaceAll('\\', '/').replaceAll(':', r'\:');
-      vf.add("lut3d=file='$p'");
-    }
-    final (ok, _) = await runFFmpeg([
-      '-y', '-t', '$maxClipSeconds', '-i', path, '-an', //
-      '-vf', vf.join(','), '-q:v', '3', '${dir.path}/f_%05d.jpg',
-    ]);
-    if (!ok) {
-      await dir.delete(recursive: true);
+    final cube = await writeLook(dir, filterIndex);
+    final first = await _still(tmp, 0, 640, cube);
+    if (first == null) {
+      dir.delete(recursive: true).ignore();
       throw const FormatException('Không đọc được clip này.');
     }
-    final n = dir.listSync().where((e) => e.path.endsWith('.jpg')).length;
-    if (n == 0) throw const FormatException('Clip không có hình.');
-    // Bỏ khung cũ.
+    _clearFrames();
+    frames = FrameStore(path, dir, short: 640, quality: 4, cube: cube);
+    return first;
+  }
+
+  void _clearFrames() {
     for (final im in _cache.values) {
       im.dispose();
     }
     _cache.clear();
-    final old = framesDir;
-    if (old != null) Directory(old).delete(recursive: true).ignore();
-    framesDir = dir.path;
-    frameCount = n;
-    poster?.dispose();
-    poster = await _decode(_framePath(0), 640);
+    _loading.clear();
+    frames?.close();
+    frames = null;
+  }
+
+  void dispose() {
+    _closed = true;
+    _image?.dispose();
+    for (final im in thumbs) {
+      im?.dispose();
+    }
+    thumbs = const [];
+    _clearFrames();
   }
 }
 
-Future<ui.Image> _decode(String path, int? targetWidth) async {
-  final bytes = await File(path).readAsBytes();
-  final codec = await ui.instantiateImageCodec(bytes, targetWidth: targetWidth);
+/// Một cảnh trong video: ảnh hoặc một đoạn của clip, kèm chỉnh riêng của người dùng.
+class MediaItem {
+  MediaItem(String path, {MediaSource? source}) : source = source ?? MediaSource(path);
+  final MediaSource source;
+
+  String caption = '';
+  int? beats; // độ dài cảnh theo phách; null = theo mẫu
+  double focusX = 0, focusY = 0; // điểm lấy khung, -1..1
+  double start = 0; // giây bắt đầu trong clip
+
+  /// Độ dài cảnh người dùng tự đặt (giây). Null = tự khớp theo nhịp.
+  double? length;
+
+  String get path => source.path;
+  bool get isVideo => source.isVideo;
+  bool get ready => source.ready;
+  ui.Image? get cover => source.cover;
+  int get width => cover?.width ?? 1;
+  int get height => cover?.height ?? 1;
+
+  /// Độ dài còn dùng được của clip kể từ [start].
+  double get usable => isVideo ? math.max(0, source.total - start) : double.infinity;
+
+  bool get edited => caption.isNotEmpty || beats != null || length != null || focusX != 0 || focusY != 0 || start > 0;
+
+  /// Thời điểm trong clip khi cảnh đã chạy [local] giây; hết đoạn chọn thì đứng ở khung cuối.
+  double clipTime(double local) {
+    final end = length == null ? source.total : math.min(source.total, start + length!);
+    return math.max(0, math.min(start + math.max(0, local), end - 1 / videoFps));
+  }
+
+  ui.Image? previewFrame(double local) => source.frame(clipTime(local));
+
+  MediaItem copy() => MediaItem(path, source: source)
+    ..caption = caption
+    ..beats = beats
+    ..focusX = focusX
+    ..focusY = focusY
+    ..start = start
+    ..length = length;
+
+  Map<String, dynamic> toJson() => {
+        if (caption.isNotEmpty) 'caption': caption,
+        if (beats != null) 'beats': beats,
+        if (focusX != 0) 'focusX': focusX,
+        if (focusY != 0) 'focusY': focusY,
+        if (start != 0) 'start': start,
+        if (length != null) 'length': length,
+      };
+
+  void readJson(Map<String, dynamic> m) {
+    caption = m['caption'] as String? ?? '';
+    beats = m['beats'] as int?;
+    focusX = (m['focusX'] as num?)?.toDouble() ?? 0;
+    focusY = (m['focusY'] as num?)?.toDouble() ?? 0;
+    start = (m['start'] as num?)?.toDouble() ?? 0;
+    length = (m['length'] as num?)?.toDouble();
+  }
+}
+
+/// Ghi bộ lọc màu thành tệp .cube cho FFmpeg. Null khi không lọc.
+Future<String?> writeLook(Directory dir, int filterIndex) async {
+  if (filterIndex <= 0) return null;
+  final f = filters[filterIndex];
+  final cube = File('${dir.path}/look.cube');
+  await cube.writeAsString(ColorPipeline(f.params, f.extras).toCube(size: 25));
+  return cube.path;
+}
+
+Future<ui.Image> decodeFrame(String path) async {
+  final codec = await ui.instantiateImageCodec(await File(path).readAsBytes());
   final f = await codec.getNextFrame();
   codec.dispose();
   return f.image;

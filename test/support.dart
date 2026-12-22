@@ -8,11 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/src/google_fonts_base.dart' as gf;
 import 'package:image/image.dart' as img;
 import 'package:serene/state/editor_state.dart';
+import 'package:serene/video/ffmpeg.dart';
+import 'package:serene/video/project_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Giả lập máy: thư mục app nằm trong [dir], phông chữ lấy từ bản kèm app (không ra mạng).
 Future<void> fakeDevice(Directory dir) async {
   SharedPreferences.setMockInitialValues({});
+  VideoProjects.reset();
   final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   m.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => dir.path);
   // Máy thử không có bộ chạy mô hình: báo lỗi sau một lúc, như khi nạp thật bị hỏng.
@@ -80,3 +83,40 @@ Future<void> closeState(EditorState s) async {
 }
 
 Future<void> settled(EditorState s) => until(() => s.photo?.rendered != null && (!s.photo!.stale || (s.cropping && s.photo!.wholeFrame)), what: 'vẽ ảnh');
+
+bool _has(String exe) {
+  try {
+    return Process.runSync(exe, ['-version']).exitCode == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+final hasFFmpeg = _has('ffmpeg') && _has('ffprobe');
+
+/// Dùng FFmpeg của máy thay cho bản nằm trong app.
+void useLocalFFmpeg(Directory dir) {
+  videoTempDir = () async => dir;
+  runFFmpeg = (a) async {
+    final r = await Process.run('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...a]);
+    return (r.exitCode == 0, '${r.stderr}');
+  };
+  probeMedia = (p) async {
+    final r = await Process.run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'default=nw=1', p]);
+    final s = '${r.stdout}';
+    if (r.exitCode != 0) return null;
+    return MediaInfo(double.tryParse(RegExp(r'duration=([\d.]+)').firstMatch(s)?.group(1) ?? '') ?? 0, hasVideo: s.contains('codec_type=video'), hasAudio: s.contains('codec_type=audio'));
+  };
+}
+
+/// Clip 6 giây: 3 giây đầu đỏ, 3 giây sau xanh; tiếng gõ 120 lần mỗi phút nếu [sound].
+Future<String> sampleClip(Directory dir, String name, {bool sound = true}) async {
+  final p = '${dir.path}/$name';
+  final (ok, log) = await runFFmpeg([
+    '-y', '-f', 'lavfi', '-i', 'color=c=red:s=320x568:r=30:d=3', '-f', 'lavfi', '-i', 'color=c=blue:s=320x568:r=30:d=3', //
+    if (sound) ...['-f', 'lavfi', '-i', r"aevalsrc='0.8*sin(2*PI*90*t)*exp(-30*mod(t\,0.5))':d=6:s=44100"],
+    '-filter_complex', '[0:v][1:v]concat=n=2:v=1[v]', '-map', '[v]', if (sound) ...['-map', '2:a'], '-pix_fmt', 'yuv420p', p,
+  ]);
+  expect(ok, isTrue, reason: log);
+  return p;
+}

@@ -17,6 +17,8 @@ import 'package:serene/screens/video_editor.dart';
 import 'package:serene/state/editor_state.dart';
 import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
+import 'package:serene/video/video_state.dart';
+import 'package:serene/widgets/video_timeline.dart';
 
 import 'support.dart';
 
@@ -73,6 +75,15 @@ void main() {
       Directory(shots).createSync(recursive: true);
       File('$shots/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
     });
+  }
+
+  /// Việc nền (đọc tệp, FFmpeg) chạy ở giờ thật còn màn hình ở giờ giả: xen kẽ hai bên tới khi xong.
+  Future<void> waitFor(WidgetTester t, bool Function() ok) async {
+    for (var i = 0; i < 400 && !ok(); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(ok(), isTrue);
   }
 
   Future<void> close(WidgetTester t, EditorState s) async {
@@ -172,7 +183,7 @@ void main() {
     await close(t, s);
   });
 
-  testWidgets('màn làm video: các thẻ, đủ cỡ máy', (t) async {
+  void quietPlayer(WidgetTester t) {
     final m = t.binding.defaultBinaryMessenger;
     for (final c in ['xyz.luan/audioplayers', 'xyz.luan/audioplayers.global']) {
       m.setMockMethodCallHandler(MethodChannel(c), (_) async => null);
@@ -181,15 +192,109 @@ void main() {
     final report = FlutterError.onError!;
     FlutterError.onError = (d) => d.exception is MissingPluginException ? null : report(d);
     addTearDown(() => FlutterError.onError = report);
+  }
+
+  testWidgets('màn làm video: các thẻ, đủ cỡ máy', (t) async {
+    final report = FlutterError.onError!;
+    quietPlayer(t);
     final s = await state(t);
     for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
       await show(t, s, VideoEditorScreen(key: UniqueKey(), paths: [for (final p in s.photos) p.path], templateId: 'cut'), size);
       await shoot(t, 'video$tag');
-      for (final tab in ['Kiểu ghép', 'Nhạc', 'Chữ', 'Mẫu']) {
+      for (final tab in ['Nhạc', 'Chữ', 'Kiểu ghép', 'Mẫu', 'Timeline']) {
         await t.tap(find.text(tab).last);
         await shoot(t, 'video_$tab$tag');
       }
     }
+    await close(t, s);
+    FlutterError.onError = report;
+  });
+
+  testWidgets('timeline: chọn, cắt mép, tách, đổi chỗ, lấy nhạc, mở lại từ danh sách', skip: !hasFFmpeg, (t) async {
+    final report = FlutterError.onError!;
+    quietPlayer(t);
+    final s = await state(t);
+    late String clip;
+    await t.runAsync(() async {
+      useLocalFFmpeg(dir);
+      clip = await sampleClip(dir, 'quay.mp4');
+    });
+    final screen = GlobalKey();
+    await show(t, s, VideoEditorScreen(key: screen, paths: [s.photos[0].path, clip, s.photos[1].path]), phone);
+    await shoot(t, 'tl_mo');
+    await waitFor(t, () => t.any(find.textContaining('tự lưu')));
+    final v = Provider.of<VideoState>(t.element(find.byType(VideoTimeline)), listen: false);
+    await t.runAsync(() async {
+      await v.musicFrom(clip, 'Bài trong clip');
+    });
+    expect(v.music, isNotNull);
+    await shoot(t, 'tl_nhac');
+    final box = t.getRect(find.byType(VideoTimeline));
+    final y = box.top + 50;
+
+    // Vạch phát ở 0, nằm giữa màn: chạm ngay bên phải vạch là chạm cảnh đầu.
+    await t.tapAt(Offset(box.center.dx + 20, y));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(v.picked, v.items[0]);
+    final len = v.secondsOf(v.items[0]);
+    await t.dragFrom(Offset(box.center.dx + len * 56 + 6, y), const Offset(-40, 0));
+    await t.pump();
+    expect(v.items[0].length, isNotNull);
+    expect(v.items[0].length!, lessThan(len));
+    await t.tap(find.text('Hoàn tác'));
+    await t.pump();
+    expect(v.items[0].length, isNull);
+
+    // Kéo nền để tua rồi tách.
+    await t.drag(find.byType(VideoTimeline), const Offset(300, 0));
+    await t.pumpAndSettle(const Duration(milliseconds: 100));
+    await t.drag(find.byType(VideoTimeline), const Offset(-60, 0));
+    await t.pumpAndSettle(const Duration(milliseconds: 100));
+    await t.tap(find.text('Tách'));
+    await t.pump();
+    expect(v.items.length, 4);
+    await shoot(t, 'tl_tach');
+
+    // Giữ cảnh rồi kéo sang phải để đổi chỗ.
+    final first = v.items.first, at = v.shotOf(0)!;
+    final time = t.widget<VideoTimeline>(find.byType(VideoTimeline)).time;
+    final x = box.center.dx + ((at.start + at.end) / 2 - time.value) * 56;
+    final g = await t.startGesture(Offset(x, y));
+    await t.pump(const Duration(milliseconds: 700));
+    await g.moveBy(const Offset(200, 0));
+    await t.pump();
+    await shoot(t, 'tl_keo');
+    await g.up();
+    await t.pump();
+    expect(v.items.first, isNot(first));
+
+    v.pick(v.items.firstWhere((m) => m.isVideo));
+    await t.pump();
+    await t.tap(find.text('Chỉnh'));
+    await shoot(t, 'tl_chinh');
+    final trim = t.getRect(find.byType(RangeTrim));
+    await t.dragFrom(trim.centerLeft + const Offset(10, 0), const Offset(90, 0));
+    await t.pump();
+    expect(v.picked!.start, greaterThan(.5));
+    await shoot(t, 'tl_doan');
+    await t.tap(find.text('Xong'));
+    await shoot(t, 'tl_sau');
+    await t.tap(find.text('Nhạc').last);
+    await shoot(t, 'tl_tabnhac');
+    final n = v.items.length;
+    await t.pumpWidget(const SizedBox());
+    await waitFor(t, () => Directory('${dir.path}/SERENE/video_projects').listSync(recursive: true).any((f) => f.path.endsWith('cover.png')));
+
+    for (final (size, tag) in [(phone, ''), (small, '_nho'), (pc, '_pc')]) {
+      await show(t, s, HomeScreen(key: UniqueKey()), size);
+      await t.tap(find.text('Video'));
+      await waitFor(t, () => t.any(find.textContaining('$n cảnh')));
+      await shoot(t, 'duan$tag');
+    }
+    await t.tap(find.textContaining('$n cảnh'));
+    await waitFor(t, () => t.any(find.byType(VideoTimeline)));
+    await waitFor(t, () => t.any(find.textContaining('tự lưu')));
+    await shoot(t, 'molai_pc');
     await close(t, s);
     FlutterError.onError = report;
   });

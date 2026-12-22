@@ -12,14 +12,13 @@ import 'templates.dart';
 
 /// Một cảnh trên dòng thời gian: các ảnh/clip hiện trong cảnh và lúc mỗi cái xuất hiện.
 class Shot {
-  Shot(this.index, this.start, this.end, this.items, this.appear, this.beat0, this.beats);
+  Shot(this.index, this.start, this.end, this.items, this.appear);
   final int index;
   final double start, end;
   final List<int> items;
 
   /// Giây (tính từ đầu cảnh) mỗi item xuất hiện.
   final List<double> appear;
-  final int beat0, beats;
   double get length => end - start;
 }
 
@@ -38,54 +37,69 @@ class Timeline {
   }
 }
 
-/// Dựng dòng thời gian: mỗi cảnh bắt đầu và kết thúc đúng trên phách.
+/// Dựng dòng thời gian. Cảnh để tự động thì kết thúc đúng phách; cảnh người dùng đã đặt độ dài thì giữ đúng số giây.
 Timeline buildTimeline(List<MediaItem> items, VideoLayout layout, int beatsPerShot, BeatGrid grid) {
   final shots = <Shot>[];
   if (items.isEmpty) return Timeline(shots, grid);
   final bps = math.max(1, beatsPerShot);
+
+  if (layout == VideoLayout.single) {
+    var t = 0.0;
+    for (var i = 0; i < items.length; i++) {
+      final end = t + _shotSeconds(items[i], t, bps, grid);
+      shots.add(Shot(i, t, end, [i], const [0]));
+      t = end;
+    }
+    return Timeline(shots, grid);
+  }
+
   var b = 0;
   void add(List<int> idx, int n, List<int> appearBeats) {
-    final start = grid.at(b), end = grid.at(b + n);
-    shots.add(Shot(shots.length, start, end, idx, [for (final a in appearBeats) grid.at(b + a) - start], b, n));
+    final start = shots.isEmpty ? 0.0 : shots.last.end, end = grid.at(b + n);
+    shots.add(Shot(shots.length, start, end, idx, [for (final a in appearBeats) a == 0 ? 0 : math.max(0, grid.at(b + a) - start)]));
     b += n;
   }
 
-  int clipBeats(MediaItem m, int base) {
-    if (m.beats != null) return m.beats!;
-    if (!m.isVideo || m.usable <= 0) return base;
-    final fit = (m.usable / grid.interval).floor();
-    return fit.clamp(math.min(base, math.max(1, fit)), math.max(base, 4 * base)).toInt();
-  }
+  List<int> group(int from, int most) => [for (var k = from; k < math.min(from + most, items.length); k++) k];
 
   switch (layout) {
     case VideoLayout.single:
-      // Ít ảnh hoặc nhịp rất nhanh thì lặp lại cả lượt cho video đủ dài (tối đa 4 lượt).
-      for (var pass = 0; pass < 4; pass++) {
-        if (pass > 0 && grid.at(b) >= 8) break;
-        for (var i = 0; i < items.length; i++) {
-          add([i], clipBeats(items[i], bps), [0]);
-        }
-      }
+      break;
     case VideoLayout.split:
       for (var i = 0; i < items.length; i += 2) {
-        final idx = [i, if (i + 1 < items.length) i + 1];
+        final idx = group(i, 2);
         final n = math.max(2, bps * 2);
         add(idx, n, [0, if (idx.length > 1) math.max(1, n ~/ 2)]);
       }
-    case VideoLayout.grid:
-      for (var i = 0; i < items.length; i += 4) {
-        final idx = [for (var k = i; k < math.min(i + 4, items.length); k++) k];
-        add(idx, idx.length * bps + 2, [for (var k = 0; k < idx.length; k++) k * bps]);
-      }
-    case VideoLayout.polaroid:
-      for (var i = 0; i < items.length; i += 5) {
-        final idx = [for (var k = i; k < math.min(i + 5, items.length); k++) k];
+    case VideoLayout.grid || VideoLayout.polaroid:
+      final most = layout == VideoLayout.grid ? 4 : 5;
+      for (var i = 0; i < items.length; i += most) {
+        final idx = group(i, most);
         add(idx, idx.length * bps + 2, [for (var k = 0; k < idx.length; k++) k * bps]);
       }
     case VideoLayout.strip:
-      add([for (var i = 0; i < items.length; i++) i], items.length * bps + 2, [for (var k = 0; k < items.length; k++) k * bps]);
+      add(group(0, items.length), items.length * bps + 2, [for (var k = 0; k < items.length; k++) k * bps]);
   }
   return Timeline(shots, grid);
+}
+
+double _shotSeconds(MediaItem m, double t, int bps, BeatGrid grid) {
+  // Clip chưa đọc xong thì coi như đủ dài.
+  final most = m.isVideo && m.source.total > 0 ? math.max(minShotSeconds, m.usable) : double.infinity;
+  if (m.length != null) return m.length!.clamp(minShotSeconds, most).toDouble();
+  final step = grid.interval;
+  var n = m.beats ?? bps;
+  // Clip dài hơn một cảnh thì để chạy lâu hơn (tối đa 4 lần).
+  if (m.beats == null && most.isFinite) n = (most / step).floor().clamp(bps, 4 * bps);
+  var len = grid.nearest(t + n * step) - t;
+  if (len < step * .5) len += step;
+  // Clip ngắn hơn: lùi về phách trước, không được nữa thì chạy hết clip.
+  while (len > most + 1e-6) {
+    final back = grid.nearest(t + len - step) - t;
+    if (back < math.max(minShotSeconds, step * .5) || back >= len) return most;
+    len = back;
+  }
+  return math.max(minShotSeconds, len);
 }
 
 /// Chữ ngày kiểu Việt: "THỨ HAI · 21.12.2026".
@@ -181,7 +195,7 @@ class VideoComposer {
       for (var k = 0; k < sh.items.length; k++) {
         final m = items[sh.items[k]];
         if (!m.isVideo) continue;
-        out[sh.items[k]] = m.start + math.max(0, t - sh.start - sh.appear[k]);
+        out[sh.items[k]] = m.clipTime(t - sh.start - sh.appear[k]);
       }
     }
 
@@ -190,7 +204,7 @@ class VideoComposer {
     return out;
   }
 
-  ui.Image? _imageFor(int i, double local) => frames?[i] ?? items[i].previewFrame(items[i].start + local);
+  ui.Image? _imageFor(int i, double local) => frames?[i] ?? items[i].previewFrame(local);
 
   Offset _focus(int i, Offset kb) => Offset((items[i].focusX + kb.dx).clamp(-1.0, 1.0), (items[i].focusY + kb.dy).clamp(-1.0, 1.0));
 

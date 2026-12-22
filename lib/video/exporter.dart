@@ -6,7 +6,9 @@ import 'dart:ui' as ui;
 
 import 'composer.dart';
 import 'ffmpeg.dart';
+import 'frames.dart';
 import 'media.dart';
+import 'music.dart';
 
 class ExportCancelled implements Exception {}
 
@@ -17,7 +19,7 @@ Future<String> exportVideo({
   required double duration,
   required int width,
   required int height,
-  required String? audioPath,
+  required VideoMusic? music,
   required void Function(double progress) onProgress,
   bool Function()? isCancelled,
 }) async {
@@ -28,6 +30,20 @@ Future<String> exportVideo({
   final total = math.max(1, (duration * videoFps).ceil());
   const seg = videoFps;
   final segments = <String>[];
+  // Khung đủ nét của từng clip, tách dần theo chỗ đang vẽ và xóa khi qua rồi.
+  final stores = <MediaSource, FrameStore>{};
+  Future<ui.Image> exact(MediaSource s, double t) async {
+    var fs = stores[s];
+    if (fs == null) {
+      final dir = await Directory('${work.path}/c${stores.length}').create();
+      fs = stores[s] = FrameStore(s.path, dir, short: math.min(1080, math.min(width, height)), quality: 2, cube: await writeLook(dir, s.filter), maxChunks: 4);
+    }
+    await fs.ensure(t, t);
+    final p = fs.file(FrameStore.indexOf(t));
+    if (p == null) throw const FormatException('Không đọc được một đoạn clip.');
+    return decodeFrame(p);
+  }
+
   Future<void>? encoding;
   String? failure;
 
@@ -52,7 +68,7 @@ Future<String> exportVideo({
         final base = composerFor(const {});
         final frames = <int, ui.Image>{};
         for (final e in base.needed(t).entries) {
-          frames[e.key] = await base.items[e.key].exactFrame(e.value);
+          frames[e.key] = await exact(base.items[e.key].source, e.value);
         }
         final comp = frames.isEmpty ? base : composerFor(frames);
         final rec = ui.PictureRecorder();
@@ -87,19 +103,26 @@ Future<String> exportVideo({
     final out = '${work.path}/$name';
     final d = duration.toStringAsFixed(3);
     final args = ['-y', '-f', 'concat', '-safe', '0', '-i', list.path];
-    if (audioPath != null) {
-      args.addAll(['-stream_loop', '-1', '-i', audioPath]);
+    if (music != null) {
+      // Cắt lấy phần nhạc từ chỗ người dùng chọn, video dài hơn thì lặp lại đúng phần đó.
+      final cut = '${work.path}/music.m4a';
+      final (ok, log) = await runFFmpeg(['-y', '-ss', music.offset.toStringAsFixed(3), '-i', music.path, '-vn', '-t', math.min(duration, music.span).toStringAsFixed(3), '-c:a', 'aac', '-b:a', '192k', cut]);
+      if (!ok) throw Exception('Cắt nhạc lỗi: $log');
+      args.addAll(['-stream_loop', '-1', '-i', cut]);
     }
     args.addAll(['-t', d, '-map', '0:v:0']);
-    if (audioPath != null) {
+    if (music != null) {
       final fadeAt = math.max(0, duration - 1.2).toStringAsFixed(3);
-      args.addAll(['-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-af', 'afade=t=in:d=0.05,afade=t=out:st=$fadeAt:d=1.2']);
+      args.addAll(['-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-af', 'volume=${music.volume.toStringAsFixed(2)},afade=t=in:d=0.05,afade=t=out:st=$fadeAt:d=1.2']);
     }
     args.addAll(['-c:v', 'copy', '-movflags', '+faststart', out]);
     final (ok, log) = await runFFmpeg(args);
     if (!ok) throw Exception('Ghép nhạc lỗi: $log');
     for (final p in segments) {
       File(p).delete().ignore();
+    }
+    for (final s in stores.values) {
+      s.close();
     }
     onProgress(1);
     return out;

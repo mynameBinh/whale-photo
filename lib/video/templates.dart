@@ -41,7 +41,7 @@ enum VideoAspect {
   double get ratio => width / height;
 }
 
-/// Mẫu video dựng sẵn: kiểu ghép, chuyển cảnh, nhịp, bộ lọc, nhạc và chữ.
+/// Mẫu video dựng sẵn: kiểu ghép, chuyển cảnh, nhịp, bộ lọc và chữ.
 class VideoTemplate {
   const VideoTemplate({
     required this.id,
@@ -50,7 +50,6 @@ class VideoTemplate {
     required this.layout,
     required this.transition,
     required this.beatsPerShot,
-    required this.track,
     required this.overlay,
     this.filter = 0,
     this.kenBurns = .5,
@@ -63,7 +62,7 @@ class VideoTemplate {
     this.thumbColors = const [Color(0xFF6E8FB5), Color(0xFF1E2A3A)],
   });
 
-  final String id, name, tagline, track, title;
+  final String id, name, tagline, title;
   final VideoLayout layout;
   final VideoTransition transition;
   final int beatsPerShot, filter;
@@ -84,7 +83,6 @@ const videoTemplates = [
     layout: VideoLayout.single,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
-    track: 'pop',
     overlay: VideoOverlay.none,
     kenBurns: 0,
     thumbColors: [Color(0xFF2C2C2E), Color(0xFF0A0A0B)],
@@ -96,7 +94,6 @@ const videoTemplates = [
     layout: VideoLayout.single,
     transition: VideoTransition.zoom,
     beatsPerShot: 2,
-    track: 'lofi',
     overlay: VideoOverlay.vlog,
     filter: 1,
     kenBurns: .6,
@@ -110,7 +107,6 @@ const videoTemplates = [
     layout: VideoLayout.single,
     transition: VideoTransition.flash,
     beatsPerShot: 4,
-    track: 'acoustic',
     overlay: VideoOverlay.film,
     filter: 5,
     kenBurns: .35,
@@ -124,7 +120,6 @@ const videoTemplates = [
     layout: VideoLayout.polaroid,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
-    track: 'summer',
     overlay: VideoOverlay.polaroid,
     filter: 12,
     kenBurns: 0,
@@ -140,7 +135,6 @@ const videoTemplates = [
     layout: VideoLayout.single,
     transition: VideoTransition.cut,
     beatsPerShot: 1,
-    track: 'edm',
     overlay: VideoOverlay.beat,
     filter: 14,
     kenBurns: .3,
@@ -156,7 +150,6 @@ const videoTemplates = [
     layout: VideoLayout.grid,
     transition: VideoTransition.slide,
     beatsPerShot: 1,
-    track: 'pop',
     overlay: VideoOverlay.grid,
     filter: 9,
     kenBurns: .2,
@@ -172,7 +165,6 @@ const videoTemplates = [
     layout: VideoLayout.single,
     transition: VideoTransition.fade,
     beatsPerShot: 4,
-    track: 'piano',
     overlay: VideoOverlay.soft,
     filter: 12,
     kenBurns: .5,
@@ -188,7 +180,6 @@ const videoTemplates = [
     layout: VideoLayout.split,
     transition: VideoTransition.slide,
     beatsPerShot: 2,
-    track: 'summer',
     overlay: VideoOverlay.vlog,
     filter: 2,
     kenBurns: .4,
@@ -202,7 +193,6 @@ const videoTemplates = [
     layout: VideoLayout.strip,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
-    track: 'acoustic',
     overlay: VideoOverlay.film,
     filter: 7,
     kenBurns: 0,
@@ -285,4 +275,36 @@ class VideoStyle {
   double kenBurns, grain;
   bool flash, punch;
   Color background, ink;
+
+  Map<String, dynamic> toJson() => {
+        'showTitle': showTitle,
+        if (font != null) 'font': font,
+        if (titleColor != null) 'titleColor': titleColor!.toARGB32(),
+        'titleScale': titleScale,
+        'titlePos': titlePos.name,
+        'showRec': showRec,
+        'showFrame': showFrame,
+        'showStamp': showStamp,
+        'kenBurns': kenBurns,
+        'grain': grain,
+        'flash': flash,
+        'punch': punch,
+        'background': background.toARGB32(),
+      };
+
+  void readJson(Map<String, dynamic> m) {
+    showTitle = m['showTitle'] as bool? ?? showTitle;
+    font = (m['font'] as int?)?.clamp(0, videoFonts.length - 1);
+    titleColor = switch (m['titleColor']) { final int v => Color(v), _ => null };
+    titleScale = (m['titleScale'] as num?)?.toDouble() ?? titleScale;
+    titlePos = TitlePos.values.asNameMap()[m['titlePos']] ?? titlePos;
+    showRec = m['showRec'] as bool? ?? showRec;
+    showFrame = m['showFrame'] as bool? ?? showFrame;
+    showStamp = m['showStamp'] as bool? ?? showStamp;
+    kenBurns = (m['kenBurns'] as num?)?.toDouble() ?? kenBurns;
+    grain = (m['grain'] as num?)?.toDouble() ?? grain;
+    flash = m['flash'] as bool? ?? flash;
+    punch = m['punch'] as bool? ?? punch;
+    if (m['background'] case final int v) background = Color(v);
+  }
 }

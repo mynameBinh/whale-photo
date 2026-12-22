@@ -68,7 +68,9 @@ const paramIcons = <String, IconData>{
   'strength': Icons.tune,
   'keepSkin': Icons.face,
   'angle': Icons.straighten,
-  'amount': Icons.auto_awesome,
+  'light': Icons.wb_sunny_outlined,
+  'rosy': Icons.favorite_border,
+  'warm': Icons.thermostat,
   'smooth': Icons.blur_on,
   'pores': Icons.grain,
   'even': Icons.gradient,
@@ -328,7 +330,7 @@ class _ToolPicker extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               children: [
-                // Một chạm cho người vội: cân sáng, cân màu, làm da nhẹ.
+                // Một chạm: cân bằng trắng. Sáng tối, da có công cụ riêng.
                 if (s.group == ToolGroup.adjust) ...[
                   _ActionPill(icon: Icons.auto_awesome, label: 'Tự động', filled: true, busy: s.busy, onTap: s.autoAll),
                   Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 6), color: tk.border)),

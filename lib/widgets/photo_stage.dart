@@ -217,6 +217,9 @@ class _PhotoStageState extends State<PhotoStage> {
         if (mounted) s.eraseView();
       });
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) s.warmErase();
+    });
     final mode = s.modeFor('erase');
     final brush = mode == 2 ? (ph.params['erase.eraser'] ?? 40) : (ph.params['erase.brush'] ?? 40);
     return Center(
@@ -240,13 +243,17 @@ class _PhotoStageState extends State<PhotoStage> {
                   paint(d.localPosition);
                 }
               },
-              onPanStart: mode == 0 ? null : (d) => paint(d.localPosition),
-              onPanUpdate: mode == 0
-                  ? null
-                  : (d) {
-                      _cursor = d.localPosition;
-                      paint(d.localPosition);
-                    },
+              onPanStart: (d) => mode == 0 ? s.strokeTo(d.localPosition.dx / c.maxWidth, d.localPosition.dy / c.maxHeight, start: true) : paint(d.localPosition),
+              onPanUpdate: (d) {
+                if (mode == 0) {
+                  s.strokeTo((d.localPosition.dx / c.maxWidth).clamp(0.0, 1.0), (d.localPosition.dy / c.maxHeight).clamp(0.0, 1.0));
+                  return;
+                }
+                _cursor = d.localPosition;
+                paint(d.localPosition);
+              },
+              onPanEnd: (_) => mode == 0 ? s.endStroke() : null,
+              onPanCancel: () => mode == 0 ? s.endStroke() : null,
               child: Stack(fit: StackFit.expand, children: [
                 if (base == null) const Center(child: CircularProgressIndicator()) else RgbaImageView(image: base, fit: BoxFit.fill),
                 if (s.eraseOverlay != null) RgbaImageView(key: ValueKey(s.maskVersion), image: s.eraseOverlay, fit: BoxFit.fill),
@@ -262,6 +269,7 @@ class _PhotoStageState extends State<PhotoStage> {
                       ),
                     ),
                   ),
+                if (s.selecting) const Align(alignment: Alignment.topCenter, child: LinearProgressIndicator(minHeight: 3)),
                 if (s.busy) const ColoredBox(color: Color(0x55000000), child: Center(child: CircularProgressIndicator())),
               ]),
             ),

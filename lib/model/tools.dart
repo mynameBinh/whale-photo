@@ -136,12 +136,14 @@ const tools = <ToolDef>[
   // ── Trang điểm ──
   ToolDef(
     id: 'skin', name: 'Màu da & làm mịn', short: 'Màu da', group: ToolGroup.beauty, hue: hueSkin, isAI: true, shortcut: '3',
-    desc: 'Tìm vùng da trên mặt (bỏ mắt, mày, môi), làm đều màu và mịn da nhưng giữ lỗ chân lông.',
+    desc: 'Tìm da trên mặt, cổ, tay (bỏ mắt, mày, môi) rồi chỉnh sáng, hồng hào, ấm lạnh, làm mịn và đều màu.',
     sliders: [
-      SliderDef('amount', 'Cường độ', min: 0, max: 100, fmt: _p),
+      SliderDef('light', 'Sáng da'),
+      SliderDef('rosy', 'Hồng hào', min: 0, max: 100, fmt: _p),
+      SliderDef('warm', 'Lạnh – Ấm'),
       SliderDef('smooth', 'Làm mịn', min: 0, max: 100, fmt: _p),
-      SliderDef('pores', 'Chi tiết mịn – lỗ chân lông'),
       SliderDef('even', 'Làm đều màu da', min: 0, max: 100, fmt: _p),
+      SliderDef('pores', 'Giữ lỗ chân lông'),
     ],
   ),
   ToolDef(
@@ -194,9 +196,9 @@ const tools = <ToolDef>[
   ToolDef(
     id: 'erase', name: 'Xóa vật thể', short: 'Xóa vật', group: ToolGroup.erase, hue: hueErase, isAI: true, shortcut: '7',
     primary: 'Xóa vùng đã chọn', secondary: 'Bỏ chọn',
-    desc: 'Chấm vào vật hoặc tô lên vật (người lạ, biển báo, dây điện…), rồi bấm Xóa: app vẽ lại nền.',
+    desc: 'Chạm vào vật (người lạ, biển báo…) hoặc khoanh quanh vật, app tự chọn trọn vật. Dây điện, vết bẩn thì tô tay. Rồi bấm Xóa.',
     modes: [
-      ToolMode('Chấm chọn', [SliderDef('grow', 'Mở rộng vùng chọn', min: 0, max: 40, def: 8, fmt: ValueFormat.pixels)]),
+      ToolMode('Thông minh', [SliderDef('grow', 'Mở rộng vùng chọn', min: 0, max: 40, def: 8, fmt: ValueFormat.pixels)]),
       ToolMode('Tô tay', [SliderDef('brush', 'Cỡ cọ', min: 4, max: 200, def: 40, fmt: ValueFormat.pixels)]),
       ToolMode('Tẩy', [SliderDef('eraser', 'Cỡ tẩy', min: 4, max: 200, def: 40, fmt: ValueFormat.pixels)]),
     ],

@@ -1,10 +1,9 @@
 // Chạy thử xuất video trên máy tính: flutter run -d windows -t tool/video_smoke.dart
-// (FX = thư mục ảnh PNG/JPG thử; CLIP = một clip MP4/MOV tùy chọn).
+// (FX = thư mục ảnh PNG/JPG thử; CLIP = một clip MP4/MOV; MUSIC = một video có nhạc, đều tùy chọn).
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:serene/video/exporter.dart';
-import 'package:serene/video/music.dart';
 import 'package:serene/video/video_state.dart';
 
 Future<void> main() async {
@@ -19,13 +18,13 @@ Future<void> main() async {
     final s = VideoState(templateId: tpl);
     await s.addMedia([...paths.take(5), if (clip != null) clip]);
     final sw = Stopwatch()..start();
-    final audio = s.track == null ? null : await trackFile(s.track!);
+    if (Platform.environment['MUSIC'] case final m?) await s.musicFrom(m, 'nhạc');
     final out = await exportVideo(
       composerFor: (f) => s.composer(frames: f.isEmpty ? null : f),
       duration: s.duration,
       width: 720,
       height: 1280,
-      audioPath: audio,
+      music: s.music,
       onProgress: (_) {},
     );
     stdout.writeln('SMOKE $tpl ${s.items.length} items ${s.duration.toStringAsFixed(1)}s -> $out in ${sw.elapsed.inSeconds}s');

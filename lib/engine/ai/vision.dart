@@ -5,9 +5,12 @@ import '../pipeline.dart';
 
 /// Kết quả AI cho một ảnh (tọa độ chuẩn hóa 0..1 theo ảnh, nên dùng được cho mọi độ phân giải).
 class Analysis {
-  Analysis({this.faces = const [], this.pose});
+  Analysis({this.faces = const [], this.pose, this.problem});
   final List<FaceInfo> faces;
   final PoseInfo? pose;
+
+  /// Lỗi khi chạy bộ nhận diện (khác với việc ảnh không có người). Lần dùng sau sẽ thử lại.
+  final String? problem;
 
   bool get hasFace => faces.isNotEmpty;
 }

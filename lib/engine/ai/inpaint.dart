@@ -2,7 +2,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../pipeline.dart';
+import 'patch_fill.dart';
 import 'raster.dart';
+import 'select.dart';
 
 /// Miếng vá sau khi xóa vật: ảnh RGBA (alpha = độ phủ) đặt tại khung chuẩn hóa (x, y, w, h).
 class ErasePatch {
@@ -41,72 +43,279 @@ class ErasePatch {
   }
 }
 
-/// Chuẩn bị đầu vào MI-GAN 512 và ghép kết quả.
+/// Một lượt vẽ lại: khung vuông (x0, y0, side) của ảnh đưa vào ô 512×512.
 class InpaintJob {
-  InpaintJob(this.cx, this.cy, this.side, this.input, this.soft, this.bx0, this.by0, this.bx1, this.by1);
-  final double cx, cy, side;
-  final Float32List input, soft;
-  final int bx0, by0, bx1, by1;
+  InpaintJob(this.x0, this.y0, this.side, this.input);
+  final double x0, y0, side;
+  final Float32List input;
+}
 
-  static InpaintJob? prepare(RgbaImage img, Float32List mask) {
-    final w = img.width, h = img.height;
-    // Nới vùng xóa vài pixel để không còn viền vật.
-    final grown = boxBlur(mask, w, h, 3);
-    for (var i = 0; i < grown.length; i++) {
-      grown[i] = grown[i] > .04 ? 1 : 0;
+/// Một phần việc: các điểm có nhãn [labels] nằm trong khung [box] (x0, y0, x1, y1, tính cả mép).
+class _Task {
+  _Task(this.labels, this.box);
+  final Set<int> labels;
+  final (int, int, int, int) box;
+}
+
+const _n = 512;
+
+/// Xóa vật nhiều bước: mỗi vật rời nhau một khung riêng (nét hơn), vật dài mảnh (dây điện, cột)
+/// chia thành nhiều đoạn ở đúng độ nét gốc. Bước sau nhìn thấy kết quả của bước trước.
+class InpaintWork {
+  InpaintWork._(this.img, this.lab, this.hole, this.pending);
+
+  final RgbaImage img;
+  final Int32List lab;
+
+  /// 1 = còn phải vẽ lại.
+  final Uint8List hole;
+  final List<_Task> pending;
+
+  static InpaintWork plan(RgbaImage src, Float32List mask) {
+    final w = src.width, h = src.height;
+    // Nới vùng xóa vài điểm ảnh để không còn viền vật.
+    final grown = boxBlur(mask, w, h, math.max(2, (math.max(w, h) / 500).round()));
+    final hole = Uint8List(w * h);
+    for (var i = 0; i < hole.length; i++) {
+      hole[i] = grown[i] > .04 ? 1 : 0;
     }
-    var x0 = w, y0 = h, x1 = -1, y1 = -1;
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        if (grown[y * w + x] > .5) {
-          if (x < x0) x0 = x;
-          if (x > x1) x1 = x;
-          if (y < y0) y0 = y;
-          if (y > y1) y1 = y;
+    final (lab, sizes) = components(w, h, (i) => hole[i] > 0);
+    final boxes = List.generate(sizes.length, (_) => [w, h, -1, -1]);
+    for (var i = 0; i < lab.length; i++) {
+      if (lab[i] == 0) continue;
+      final b = boxes[lab[i] - 1], x = i % w, y = i ~/ w;
+      if (x < b[0]) b[0] = x;
+      if (y < b[1]) b[1] = y;
+      if (x > b[2]) b[2] = x;
+      if (y > b[3]) b[3] = y;
+    }
+    var groups = [for (var i = 0; i < sizes.length; i++) _Task({i + 1}, (boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3]))];
+    // Các mảnh nằm sát nhau thì xóa chung một lượt.
+    for (var again = true; again;) {
+      again = false;
+      outer:
+      for (var i = 0; i < groups.length; i++) {
+        for (var j = i + 1; j < groups.length; j++) {
+          final a = groups[i].box, b = groups[j].box;
+          final u = (math.min(a.$1, b.$1), math.min(a.$2, b.$2), math.max(a.$3, b.$3), math.max(a.$4, b.$4));
+          if (_side(u) > math.max(math.max(_side(a), _side(b)) * 1.15, 300)) continue;
+          groups[i] = _Task({...groups[i].labels, ...groups[j].labels}, u);
+          groups.removeAt(j);
+          again = true;
+          break outer;
         }
       }
     }
-    if (x1 < 0) return null;
-    final side = math.max(256.0, math.max(x1 - x0 + 1, y1 - y0 + 1) * 2.2);
-    final cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    final input = Float32List(4 * 512 * 512);
-    const plane = 512 * 512;
-    final px = img.pixels;
-    for (var y = 0; y < 512; y++) {
-      for (var x = 0; x < 512; x++) {
-        final sx = (cx - side / 2 + (x + .5) * side / 512).floor(), sy = (cy - side / 2 + (y + .5) * side / 512).floor();
-        final inside = sx >= 0 && sy >= 0 && sx < w && sy < h;
-        final ix = sx.clamp(0, w - 1), iy = sy.clamp(0, h - 1);
-        final keep = inside && grown[iy * w + ix] > .5 ? 0.0 : 1.0;
-        final i = y * 512 + x;
-        input[i] = keep - .5;
-        final o = (iy * w + ix) * 4;
-        input[plane + i] = (px[o] / 127.5 - 1) * keep;
-        input[2 * plane + i] = (px[o + 1] / 127.5 - 1) * keep;
-        input[3 * plane + i] = (px[o + 2] / 127.5 - 1) * keep;
+    // Vật nhỏ trước: khung của vật lớn sẽ có thêm nền sạch để nhìn.
+    groups.sort((a, b) => _side(a.box).compareTo(_side(b.box)));
+
+    final tasks = <_Task>[];
+    for (final g in groups) {
+      if (_side(g.box) <= 700 || !_thin(lab, g, w, h)) {
+        tasks.add(g);
+        continue;
+      }
+      const step = 300;
+      final (x0, y0, x1, y1) = g.box;
+      for (var y = y0; y <= y1; y += step) {
+        for (var x = x0; x <= x1; x += step) {
+          final b = [w, h, -1, -1];
+          for (var yy = y; yy < math.min(y + step, y1 + 1); yy++) {
+            for (var xx = x; xx < math.min(x + step, x1 + 1); xx++) {
+              if (!g.labels.contains(lab[yy * w + xx])) continue;
+              if (xx < b[0]) b[0] = xx;
+              if (yy < b[1]) b[1] = yy;
+              if (xx > b[2]) b[2] = xx;
+              if (yy > b[3]) b[3] = yy;
+            }
+          }
+          if (b[2] >= 0) tasks.add(_Task(g.labels, (b[0], b[1], b[2], b[3])));
+        }
       }
     }
-    final soft = gaussBlur(grown, w, h, 2);
-    return InpaintJob(cx, cy, side, input, soft, math.max(0, x0 - 8), math.max(0, y0 - 8), math.min(w - 1, x1 + 8), math.min(h - 1, y1 + 8));
+    return InpaintWork._(RgbaImage(w, h, Uint8List.fromList(src.pixels)), lab, hole, tasks);
   }
 
-  ErasePatch finish(RgbaImage img, Float32List mask, Float32List out) {
-    final w = img.width, h = img.height;
-    const plane = 512 * 512;
-    final pw = bx1 - bx0 + 1, ph = by1 - by0 + 1;
-    final rgba = Uint8List(pw * ph * 4);
-    for (var y = 0; y < ph; y++) {
-      for (var x = 0; x < pw; x++) {
-        final gx = bx0 + x, gy = by0 + y;
-        final u = ((gx + .5) - (cx - side / 2)) * 512 / side - .5, v = ((gy + .5) - (cy - side / 2)) * 512 / side - .5;
-        final o = (y * pw + x) * 4;
-        for (var k = 0; k < 3; k++) {
-          final val = sampleBilinear(Float32List.sublistView(out, (k * plane), (k + 1) * plane), 512, 512, u, v);
-          rgba[o + k] = ((val + 1) * 127.5).round().clamp(0, 255);
-        }
-        rgba[o + 3] = (soft[gy * w + gx] * 255).round().clamp(0, 255);
+  static double _side((int, int, int, int) b) => math.max(256.0, math.max(b.$3 - b.$1 + 1, b.$4 - b.$2 + 1) * 2.2);
+
+  /// Vật không có chỗ nào dày quá ~90 điểm ảnh.
+  static bool _thin(Int32List lab, _Task t, int w, int h) {
+    final (x0, y0, x1, y1) = t.box;
+    final bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    final m = Float32List(bw * bh);
+    for (var y = 0; y < bh; y++) {
+      for (var x = 0; x < bw; x++) {
+        if (t.labels.contains(lab[(y0 + y) * w + x0 + x])) m[y * bw + x] = 1;
       }
     }
-    return ErasePatch(bx0 / w, by0 / h, pw / w, ph / h, pw, ph, rgba);
+    final b = boxBlur(m, bw, bh, 45);
+    return !b.any((v) => v > .8);
+  }
+
+  /// Phần kế tiếp lớn tới mức mô hình 512 px sẽ nhòe: nên lấp bằng chất liệu thật quanh đó.
+  bool get nextIsLarge => _side(pending.first.box) > 512 * 1.35;
+
+  /// Lấp phần kế tiếp bằng chất liệu của ảnh. Null khi quanh đó không đủ nền để lấy mẫu.
+  (ErasePatch, InpaintWork)? copyNext({int seed = 1}) {
+    final w = img.width, h = img.height, px = img.pixels;
+    final b = pending.first.box;
+    final m = math.max(60, (math.max(b.$3 - b.$1, b.$4 - b.$2) * .75).round());
+    final x0 = math.max(0, b.$1 - m), y0 = math.max(0, b.$2 - m);
+    final rw = math.min(w, b.$3 + m + 1) - x0, rh = math.min(h, b.$4 + m + 1) - y0;
+    final rgb = Float32List(rw * rh * 3), hl = Uint8List(rw * rh);
+    for (var y = 0; y < rh; y++) {
+      for (var x = 0; x < rw; x++) {
+        final i = (y0 + y) * w + x0 + x, k = y * rw + x;
+        hl[k] = hole[i];
+        rgb[k * 3] = px[i * 4].toDouble();
+        rgb[k * 3 + 1] = px[i * 4 + 1].toDouble();
+        rgb[k * 3 + 2] = px[i * 4 + 2].toDouble();
+      }
+    }
+    final r = patchFill(rgb, hl, rw, rh, seed: seed);
+    if (r == null) return null;
+    return _place((c, gx, gy) => r[((gy - y0) * rw + gx - x0) * 3 + c] / 255, grain: false);
+  }
+
+  InpaintJob next() {
+    final w = img.width, h = img.height, px = img.pixels;
+    final b = pending.first.box;
+    final side = _side(b);
+    // Đẩy khung vào trong ảnh nếu được: nền thật tốt hơn phần lặp ngoài mép.
+    double place(double c, int size) => side >= size ? (size - side) / 2 : (c - side / 2).clamp(0.0, size - side);
+    final x0 = place((b.$1 + b.$3 + 1) / 2, w), y0 = place((b.$2 + b.$4 + 1) / 2, h);
+    final input = Float32List(4 * _n * _n);
+    const plane = _n * _n;
+    final s = side / _n;
+    int refl(int i, int n) {
+      while (i < 0 || i >= n) {
+        i = i < 0 ? -i - 1 : 2 * n - i - 1;
+      }
+      return i;
+    }
+
+    for (var y = 0; y < _n; y++) {
+      final ya = (y0 + y * s).floor(), yb = math.max(ya + 1, (y0 + (y + 1) * s).floor());
+      for (var x = 0; x < _n; x++) {
+        final xa = (x0 + x * s).floor(), xb = math.max(xa + 1, (x0 + (x + 1) * s).floor());
+        // Trung bình các điểm nền trong ô (không lẫn màu của vật).
+        var r = 0, g = 0, bl = 0, c = 0, holes = 0;
+        for (var yy = ya; yy < yb; yy++) {
+          for (var xx = xa; xx < xb; xx++) {
+            final i = refl(yy, h) * w + refl(xx, w);
+            if (hole[i] > 0) {
+              holes++;
+              continue;
+            }
+            r += px[i * 4];
+            g += px[i * 4 + 1];
+            bl += px[i * 4 + 2];
+            c++;
+          }
+        }
+        final i = y * _n + x;
+        if (holes > 0 || c == 0) {
+          input[i] = -.5;
+          continue;
+        }
+        input[i] = .5;
+        input[plane + i] = r / c / 127.5 - 1;
+        input[2 * plane + i] = g / c / 127.5 - 1;
+        input[3 * plane + i] = bl / c / 127.5 - 1;
+      }
+    }
+    return InpaintJob(x0, y0, side, input);
+  }
+
+  (ErasePatch, InpaintWork) finish(InpaintJob job, Float32List out) {
+    const plane = _n * _n;
+    // Mô hình chỉ đáng tin bên trong vùng xóa; ngoài vùng đó lấy lại nền thật để mép không lẫn màu lạ.
+    final o = [
+      for (var c = 0; c < 3; c++)
+        Float32List.fromList([for (var i = 0; i < plane; i++) job.input[i] < 0 ? out[c * plane + i] : job.input[(c + 1) * plane + i]]),
+    ];
+    final k = _n / job.side;
+    return _place((c, gx, gy) => (sampleBilinear(o[c], _n, _n, (gx + .5 - job.x0) * k - .5, (gy + .5 - job.y0) * k - .5) + 1) / 2, grain: true);
+  }
+
+  /// Dán màu mới (theo tọa độ ảnh) vào phần đang làm, mép mềm; trả về miếng vá và phần việc còn lại.
+  (ErasePatch, InpaintWork) _place(double Function(int c, int gx, int gy) color, {required bool grain}) {
+    final w = img.width, h = img.height, px = img.pixels;
+    final t = pending.first;
+    const pad = 40;
+    final x0 = math.max(0, t.box.$1 - pad), y0 = math.max(0, t.box.$2 - pad);
+    final x1 = math.min(w - 1, t.box.$3 + pad), y1 = math.min(h - 1, t.box.$4 + pad);
+    final pw = x1 - x0 + 1, ph = y1 - y0 + 1, n = pw * ph;
+
+    final own = Float32List(n), known = Float32List(n);
+    for (var y = 0; y < ph; y++) {
+      for (var x = 0; x < pw; x++) {
+        final gx = x0 + x, gy = y0 + y, i = gy * w + gx;
+        known[y * pw + x] = hole[i] > 0 ? 0 : 1;
+        // Lấn sang đoạn kế vài điểm để chỗ nối không lộ.
+        if (t.labels.contains(lab[i]) && gx >= t.box.$1 - 10 && gx <= t.box.$3 + 10 && gy >= t.box.$2 - 10 && gy <= t.box.$4 + 10) own[y * pw + x] = 1;
+      }
+    }
+    final soft = gaussBlur(own, pw, ph, 1.6);
+    final fill = [for (var c = 0; c < 3; c++) Float32List(n)];
+    for (var y = 0; y < ph; y++) {
+      for (var x = 0; x < pw; x++) {
+        final k = y * pw + x;
+        // Xa vùng xóa thì khỏi tính (miếng vá trong suốt ở đó).
+        if (soft[k] <= 0) continue;
+        for (var c = 0; c < 3; c++) {
+          fill[c][k] = color(c, x0 + x, y0 + y).clamp(0.0, 1.0);
+        }
+      }
+    }
+    if (grain) _addGrain(fill, known, own, x0, y0, pw, ph);
+
+    final rgba = Uint8List(n * 4);
+    for (var y = 0; y < ph; y++) {
+      for (var x = 0; x < pw; x++) {
+        final k = y * pw + x, gx = x0 + x, gy = y0 + y, i = gy * w + gx;
+        final a = soft[k].clamp(0.0, 1.0);
+        for (var c = 0; c < 3; c++) {
+          final v = a > 0 ? (fill[c][k] * 255).round().clamp(0, 255) : px[i * 4 + c];
+          rgba[k * 4 + c] = v;
+          px[i * 4 + c] = (px[i * 4 + c] + (v - px[i * 4 + c]) * a).round();
+        }
+        rgba[k * 4 + 3] = (a * 255).round();
+        if (own[k] > 0 && gx >= t.box.$1 && gx <= t.box.$3 && gy >= t.box.$2 && gy <= t.box.$4) hole[i] = 0;
+      }
+    }
+    return (ErasePatch(x0 / w, y0 / h, pw / w, ph / h, pw, ph, rgba), InpaintWork._(img, lab, hole, pending.sublist(1)));
+  }
+
+  /// Thêm hạt nhiễu bằng đúng mức của nền quanh đó (phần vẽ lại vốn quá trơn).
+  void _addGrain(List<Float32List> fill, Float32List known, Float32List own, int x0, int y0, int pw, int ph) {
+    final n = pw * ph, w = img.width, px = img.pixels;
+    final a = Float32List(n), f = Float32List(n);
+    for (var y = 0; y < ph; y++) {
+      for (var x = 0; x < pw; x++) {
+        final k = y * pw + x, o = ((y0 + y) * w + x0 + x) * 4;
+        a[k] = (.299 * px[o] + .587 * px[o + 1] + .114 * px[o + 2]) / 255;
+        f[k] = .299 * fill[0][k] + .587 * fill[1][k] + .114 * fill[2][k];
+      }
+    }
+    final ab = boxBlur(a, pw, ph, 1), fb = boxBlur(f, pw, ph, 1), near = boxBlur(known, pw, ph, 2);
+    final da = <double>[], df = <double>[];
+    for (var i = 0; i < n; i++) {
+      if (near[i] > .999) da.add((a[i] - ab[i]).abs());
+      if (own[i] > 0) df.add((f[i] - fb[i]).abs());
+    }
+    if (da.length < 50 || df.length < 50) return;
+    // Lấy phần tư thấp: mức nhiễu của vùng phẳng, không tính chi tiết thật.
+    double q(List<double> v) => (v..sort())[v.length ~/ 4] / .3186 * 1.06;
+    final sn = q(da), sf = q(df);
+    final s = math.sqrt(math.max(0, sn * sn - sf * sf)).clamp(0.0, .03);
+    if (s < .0015) return;
+    final r = math.Random(7);
+    for (var i = 0; i < n; i++) {
+      final g = math.sqrt(-2 * math.log(1 - r.nextDouble())) * math.cos(2 * math.pi * r.nextDouble()) * s;
+      for (var c = 0; c < 3; c++) {
+        fill[c][i] = (fill[c][i] + g).clamp(0.0, 1.0);
+      }
+    }
   }
 }

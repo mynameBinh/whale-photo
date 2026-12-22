@@ -129,10 +129,12 @@ class _ToolBodyState extends State<ToolBody> {
       text = 'Mở ảnh để tìm khuôn mặt.';
     } else if (ph.analyzing || a == null) {
       text = 'Đang tìm khuôn mặt và dáng người…';
+    } else if (a.problem != null && !a.hasFace) {
+      text = t.id == 'skin' ? 'Chưa dò được mặt, app tìm da theo màu. (${a.problem})' : 'Bộ tìm khuôn mặt chưa chạy được: ${a.problem}. Bấm Tự động để thử lại.';
     } else {
       final f = a.faces.length;
       text = f == 0 && a.pose == null
-          ? 'Không thấy khuôn mặt nhìn rõ trong ảnh.'
+          ? (t.id == 'skin' ? 'Không thấy khuôn mặt, app tìm da theo màu.' : 'Không thấy khuôn mặt nhìn rõ trong ảnh nên mục này không có tác dụng.')
           : [if (f > 0) 'Thấy $f khuôn mặt', if (a.pose != null) 'thấy dáng người'].join(', ');
     }
     return Row(children: [
@@ -314,14 +316,21 @@ class _ToolBodyState extends State<ToolBody> {
         ];
       case 'erase':
         final hint = switch (mode) {
-          0 => 'Chấm vào vật trên ảnh: app chọn người hoặc vùng cùng màu quanh chỗ chấm. Chấm nhiều lần để chọn thêm.',
-          1 => 'Kéo cọ tô lên vật cần xóa.',
+          _ when s.selecting => 'Đang tìm vật…',
+          0 => 'Chạm vào vật, hoặc khoanh quanh vật. Chạm lại để bỏ chọn; chọn được nhiều vật.',
+          1 => 'Kéo cọ tô lên vật cần xóa (hợp với dây điện, vết bẩn).',
           _ => 'Kéo để tẩy bớt phần đã tô.',
         };
         return [
           Text(hint, style: TextStyle(fontSize: 12.5, height: 1.45, color: tk.muted)),
-          if ((s.photo?.extras.patches.length ?? 0) > 0)
-            Text('Đã xóa ${s.photo!.extras.patches.length} vùng. Hoàn tác (Ctrl+Z) để lấy lại.', style: TextStyle(fontSize: 12, color: tk.muted)),
+          if (mode == 0 && s.hasPick)
+            _wrap([
+              PickChip(label: 'Hẹp hơn', selected: false, enabled: s.canPickNarrower, onTap: s.pickNarrower),
+              PickChip(label: 'Rộng hơn', selected: false, enabled: s.canPickWider, onTap: s.pickWider),
+              PickChip(label: 'Bỏ lần chọn này', selected: false, onTap: s.dropPick),
+            ]),
+          if (s.canEraseAgain && !s.hasPick)
+            _wrap([PickChip(label: 'Chưa ưng? Vẽ lại kiểu khác', selected: false, onTap: s.eraseAgain)]),
         ];
       case 'blemish':
         return [

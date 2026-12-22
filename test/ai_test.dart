@@ -134,11 +134,15 @@ void main() {
         mask[y * 300 + x] = 1;
       }
     }
-    final job = InpaintJob.prepare(img, mask)!;
+    var work = InpaintWork.plan(img, mask);
+    expect(work.pending.length, 1);
+    final job = work.next();
     expect(job.input.length, 4 * 512 * 512);
     expect(job.input[256 * 512 + 256], -.5); // giữa vùng xóa: mask giữ = 0
+    expect(job.input[10 * 512 + 10], .5); // nền: giữ lại
     final out = Float32List(3 * 512 * 512)..fillRange(0, 3 * 512 * 512, 1);
-    final patch = job.finish(img, mask, out);
+    final (patch, rest) = work.finish(job, out);
+    expect(rest.pending, isEmpty);
     final pl = Planes.of(img);
     patch.applyTo(pl);
     expect(pl.r[100 * 300 + 150], closeTo(1, .02));

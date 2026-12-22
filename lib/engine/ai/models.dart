@@ -6,9 +6,17 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
 import '../pipeline.dart';
 import 'inpaint.dart';
+import 'select.dart';
 import 'vision.dart';
 
-/// Chạy các mô hình AI (ONNX) trên ảnh xem trước. Mô hình nạp một lần, lúc cần.
+/// Đầu vào của mô hình: tên → (dữ liệu, kích thước).
+typedef ModelInputs = Map<String, (Float32List, List<int>)>;
+
+/// Chạy một mô hình, trả về các đầu ra dạng phẳng. Bài thử có thể thay bằng bộ chạy khác.
+typedef ModelRunner = Future<Map<String, Float32List>> Function(String model, ModelInputs inputs, Set<String>? want);
+ModelRunner? modelRunner;
+
+/// Chạy các mô hình nhận diện (ONNX) trên ảnh xem trước. Mô hình nạp một lần, lúc cần.
 class AiModels {
   AiModels._();
   static final AiModels instance = AiModels._();
@@ -27,27 +35,48 @@ class AiModels {
     }
   }
 
-  Future<Map<String, List<double>>> _run(String model, String input, Float32List data, List<int> shape) async {
+  /// Trả lại bộ nhớ của mô hình lớn khi không còn cần.
+  Future<void> _unload(String name) async {
+    final s = _sessions.remove(name);
+    if (s == null) return;
+    try {
+      await (await s).close();
+    } catch (_) {}
+  }
+
+  Future<Map<String, Float32List>> _run(String model, ModelInputs inputs, {Set<String>? want}) async {
+    if (modelRunner case final run?) return run(model, inputs, want);
     final s = await _session(model);
-    final t = await OrtValue.fromList(data, shape);
-    final out = await s.run({input: t});
-    final res = <String, List<double>>{};
-    for (final e in out.entries) {
-      res[e.key] = [for (final v in await e.value.asFlattenedList()) (v as num).toDouble()];
-      await e.value.dispose();
+    final feed = <String, OrtValue>{};
+    Map<String, OrtValue> out = const {};
+    try {
+      for (final e in inputs.entries) {
+        feed[e.key] = await OrtValue.fromList(e.value.$1, e.value.$2);
+      }
+      out = await s.run(feed);
+      final res = <String, Float32List>{};
+      for (final e in out.entries) {
+        if (want != null && !want.contains(e.key)) continue;
+        final v = await e.value.asFlattenedList();
+        res[e.key] = v is Float32List ? v : Float32List.fromList([for (final x in v) (x as num).toDouble()]);
+      }
+      return res;
+    } finally {
+      for (final t in [...feed.values, ...out.values]) {
+        await t.dispose();
+      }
     }
-    await t.dispose();
-    return res;
   }
 
   /// Tìm mặt (kể cả mặt nhỏ ở xa), lấy 478 điểm mỗi mặt, và khung người.
   Future<Analysis> analyze(RgbaImage img) async {
     final faces = <FaceInfo>[];
+    String? problem;
     try {
       final dets = <Detection>[];
       for (final (x, y, tw, th) in scanTiles(img.width, img.height)) {
         final m = Affine(1, 0, 0, 1, -x.toDouble(), -y.toDouble()).then(Affine.letterbox(tw, th, 128));
-        final o = await _run('face_detector', 'input', cropTensor(img, m, 128, signed: true), [1, 128, 128, 3]);
+        final o = await _run('face_detector', {'input': (cropTensor(img, m, 128, signed: true), const [1, 128, 128, 3])});
         final back = m.inverse();
         dets.addAll(decodeSsd(o['regressors']!, o['classificators']!, _faceAnchors, 128, 6).map((d) => d.map(back)));
       }
@@ -55,14 +84,21 @@ class AiModels {
         final f = await _landmarks(img, d);
         if (f != null) faces.add(f);
       }
-    } catch (_) {
-      // Không có mô hình / lỗi nền tảng: coi như không thấy mặt.
+    } catch (e) {
+      problem = _short(e);
     }
     PoseInfo? pose;
     try {
       pose = await _pose(img);
-    } catch (_) {}
-    return Analysis(faces: faces, pose: pose);
+    } catch (e) {
+      problem ??= _short(e);
+    }
+    return Analysis(faces: faces, pose: pose, problem: problem);
+  }
+
+  static String _short(Object e) {
+    final t = '$e'.replaceAll('\n', ' ');
+    return t.length > 140 ? '${t.substring(0, 140)}…' : t;
   }
 
   Future<FaceInfo?> _landmarks(RgbaImage img, Detection d) async {
@@ -71,7 +107,7 @@ class AiModels {
     FaceInfo? best;
     for (final angle in [math.atan2(ly - ry, lx - rx), 0.0]) {
       final m = Affine.roi(d.cx, d.cy, math.max(d.w, d.h) * 1.5, angle, 256);
-      final o = await _run('face_landmarks', 'input_12', cropTensor(img, m, 256), [1, 256, 256, 3]);
+      final o = await _run('face_landmarks', {'input_12': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
       final lm = o['Identity']!, pres = 1 / (1 + math.exp(-o['Identity_1']![0]));
       final inv = m.inverse();
       final pts = Float32List(478 * 2);
@@ -89,7 +125,7 @@ class AiModels {
 
   Future<PoseInfo?> _pose(RgbaImage img) async {
     final lb = Affine.letterbox(img.width, img.height, 224);
-    final o = await _run('pose_detector', 'input_1', cropTensor(img, lb, 224, signed: true), [1, 224, 224, 3]);
+    final o = await _run('pose_detector', {'input_1': (cropTensor(img, lb, 224, signed: true), const [1, 224, 224, 3])});
     final keys = o.keys.toList();
     final reg = o[keys.firstWhere((k) => o[k]!.length == 2254 * 12)]!, cls = o[keys.firstWhere((k) => o[k]!.length == 2254)]!;
     final dets = decodeSsd(reg, cls, _poseAnchors, 224, 4, threshold: .5);
@@ -100,7 +136,7 @@ class AiModels {
     final rad = math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
     final rot = math.pi / 2 - math.atan2(-(y1 - y0), x1 - x0);
     final m = Affine.roi(x0, y0, rad * 2.5, rot, 256);
-    final p = await _run('pose_landmarks', 'input_1', cropTensor(img, m, 256), [1, 256, 256, 3]);
+    final p = await _run('pose_landmarks', {'input_1': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
     final presence = p['Identity_1']![0];
     if (presence < .5) return null;
     final lm = p['Identity']!, seg = p['Identity_2']!;
@@ -113,7 +149,7 @@ class AiModels {
       pts[i * 3 + 2] = 1 / (1 + math.exp(-lm[i * 5 + 3]));
     }
     // Mặt nạ người: chiếu từ khung cắt 256 về ảnh (độ phân giải 1/4).
-    final segList = Float32List.fromList(seg);
+    final segList = seg;
     final iw = img.width, ih = img.height;
     final mw = math.max(1, iw ~/ 4), mh = math.max(1, ih ~/ 4);
     final mask = await Isolate.run(() {
@@ -133,12 +169,83 @@ class AiModels {
     return PoseInfo(pts, mask, mw, mh);
   }
 
-  /// Xóa vùng [mask] (0..1, cùng cỡ ảnh) bằng MI-GAN; trả về miếng vá đã hòa mép.
-  Future<ErasePatch?> inpaint(RgbaImage img, Float32List mask) async {
-    final job = await Isolate.run(() => InpaintJob.prepare(img, mask));
-    if (job == null) return null;
-    final o = await _run('migan_512', 'gen_input', job.input, [1, 4, 512, 512]);
-    final out = Float32List.fromList(o.values.first);
-    return Isolate.run(() => job.finish(img, mask, out));
+  // ── Chọn vật ──
+  Object? _seenKey;
+  SeenImage? _seen;
+  Future<SeenImage>? _seeing;
+
+  /// Đọc ảnh một lần cho việc chọn vật (khoảng một giây); các lần chạm sau chỉ mất một thoáng.
+  Future<SeenImage> look(RgbaImage img) async {
+    if (identical(_seenKey, img)) return _seen ?? await _seeing!;
+    _seenKey = img;
+    _seen = null;
+    final f = _seeing = _look(img);
+    try {
+      final r = await f;
+      if (identical(_seenKey, img)) _seen = r;
+      return r;
+    } catch (_) {
+      if (identical(_seenKey, img)) _seenKey = null;
+      rethrow;
+    }
+  }
+
+  Future<SeenImage> _look(RgbaImage img) async {
+    final (data, w, h) = await Isolate.run(() => samInput(img));
+    final o = await _run('sam_encoder', {'input_image': (data, [h, w, 3])});
+    // Bộ đọc ảnh tốn nhiều bộ nhớ, chỉ cần một lần cho mỗi ảnh.
+    await _unload('sam_encoder');
+    return SeenImage(o.values.first, w, h);
+  }
+
+  /// Các vùng có thể là vật mà người dùng chỉ vào, từ hẹp đến rộng.
+  Future<List<ObjectMask>> objectsAt(RgbaImage img, List<Hint> hints) async {
+    final seen = await look(img);
+    final n = hints.length + 1;
+    final pts = Float32List(n * 2), lab = Float32List(n)..[n - 1] = -1;
+    for (var i = 0; i < hints.length; i++) {
+      pts[i * 2] = hints[i].u * seen.w;
+      pts[i * 2 + 1] = hints[i].v * seen.h;
+      lab[i] = hints[i].kind.toDouble();
+    }
+    final o = await _run('sam_decoder', {
+      'image_embeddings': (seen.embedding, const [1, 256, 64, 64]),
+      'point_coords': (pts, [1, n, 2]),
+      'point_labels': (lab, [1, n]),
+      'mask_input': (Float32List(256 * 256), const [1, 1, 256, 256]),
+      'has_mask_input': (Float32List(1), const [1]),
+      // Chỉ dùng mặt nạ cỡ nhỏ; để cỡ ra thật bé cho đỡ tốn bộ nhớ.
+      'orig_im_size': (Float32List.fromList([16, 16]), const [2]),
+    }, want: {'low_res_masks', 'iou_predictions'});
+    final low = o['low_res_masks']!, iou = o['iou_predictions']!;
+    return Isolate.run(() => decodeObjects(low, iou, seen.w, seen.h, hints));
+  }
+
+  /// Xóa vùng [mask] (0..1, cùng cỡ ảnh). Mỗi vật rời nhau được xử lý riêng ở độ nét cao nhất có thể.
+  /// [other] > 0: vẽ lại theo cách khác (đổi giữa mô hình và chất liệu quanh đó, hoặc đổi chỗ lấy mẫu).
+  Future<List<ErasePatch>> inpaint(RgbaImage img, Float32List mask, {int other = 0, void Function(double)? onProgress}) async {
+    var work = await Isolate.run(() => InpaintWork.plan(img, mask));
+    final total = work.pending.length;
+    final out = <ErasePatch>[];
+    while (work.pending.isNotEmpty) {
+      final w = work;
+      if (w.nextIsLarge == other.isEven) {
+        final done = await Isolate.run(() => w.copyNext(seed: 1 + other));
+        if (done != null) {
+          out.add(done.$1);
+          work = done.$2;
+          onProgress?.call(1 - work.pending.length / total);
+          continue;
+        }
+      }
+      final job = await Isolate.run(() => w.next());
+      final o = await _run('migan_512', {'gen_input': (job.input, const [1, 4, 512, 512])});
+      final fill = o.values.first;
+      final (patch, rest) = await Isolate.run(() => w.finish(job, fill));
+      out.add(patch);
+      work = rest;
+      onProgress?.call(1 - work.pending.length / total);
+    }
+    return out;
   }
 }
