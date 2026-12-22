@@ -1,0 +1,372 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'package:provider/provider.dart';
+
+import '../engine/pipeline.dart';
+import '../state/theme_controller.dart';
+import '../model/tools.dart';
+import '../theme/serene_theme.dart';
+import '../theme/tokens.dart';
+
+/// Logo chữ S + tên SERENE. Bấm để về màn hình chính.
+class SereneLogo extends StatelessWidget {
+  const SereneLogo({super.key, this.onTap, this.subtitle, this.size = 30});
+  final VoidCallback? onTap;
+  final String? subtitle;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Semantics(
+      button: onTap != null,
+      label: 'Whale Photo – về màn hình chính',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            // Cá voi cầm máy ảnh, đổi màu theo theme.
+            Container(
+              width: size * 1.25,
+              height: size * 1.25,
+              padding: EdgeInsets.all(size * .12),
+              decoration: BoxDecoration(color: tk.accent.withValues(alpha: .14), shape: BoxShape.circle),
+              child: Image.asset(context.watch<ThemeController>().preset.avatar, fit: BoxFit.contain, filterQuality: FilterQuality.medium),
+            ),
+            const SizedBox(width: 10),
+            Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Whale Photo', style: serifTitle(context, size: size * .62)),
+              if (subtitle != null) Text(subtitle!, style: TextStyle(fontSize: 11, color: tk.muted)),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hiện một RgbaImage (ảnh đã xử lý) bằng ui.Image.
+class RgbaImageView extends StatefulWidget {
+  const RgbaImageView({super.key, required this.image, this.fit = BoxFit.contain});
+  final RgbaImage? image;
+  final BoxFit fit;
+
+  @override
+  State<RgbaImageView> createState() => _RgbaImageViewState();
+}
+
+class _RgbaImageViewState extends State<RgbaImageView> {
+  ui.Image? _ui;
+  RgbaImage? _for;
+
+  @override
+  void initState() {
+    super.initState();
+    _convert();
+  }
+
+  @override
+  void didUpdateWidget(RgbaImageView old) {
+    super.didUpdateWidget(old);
+    if (!identical(widget.image, _for)) _convert();
+  }
+
+  void _convert() {
+    final im = widget.image;
+    _for = im;
+    if (im == null) {
+      _show(null);
+      return;
+    }
+    ui.decodeImageFromPixels(im.pixels, im.width, im.height, ui.PixelFormat.rgba8888, (out) {
+      if (!mounted || !identical(_for, im)) {
+        out.dispose();
+        return;
+      }
+      _show(out);
+    });
+  }
+
+  void _show(ui.Image? im) {
+    final old = _ui;
+    setState(() => _ui = im);
+    // RawImage giữ bản sao riêng nên trả ngay bộ nhớ của ảnh cũ được.
+    old?.dispose();
+  }
+
+  @override
+  void dispose() {
+    _ui?.dispose();
+    _ui = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final u = _ui;
+    if (u == null) return const SizedBox.shrink();
+    return RawImage(image: u, fit: widget.fit, filterQuality: FilterQuality.medium);
+  }
+}
+
+/// Thanh trượt: nhãn, nút đặt lại (khi đã chỉnh), ô giá trị bấm để gõ số, vạch mặc định.
+class ToolSlider extends StatelessWidget {
+  const ToolSlider({
+    super.key,
+    required this.def,
+    required this.value,
+    required this.hue,
+    required this.onChanged,
+    required this.onStart,
+    required this.onReset,
+  });
+
+  final SliderDef def;
+  final double value;
+  final Color hue;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onStart, onReset;
+
+  Future<void> _type(BuildContext context) async {
+    final ctrl = TextEditingController(text: value.toStringAsFixed(def.fmt == ValueFormat.ev || def.fmt == ValueFormat.decimal ? 2 : 0));
+    final v = await showDialog<double>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(def.label),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+          decoration: InputDecoration(helperText: 'Từ ${def.min.toStringAsFixed(0)} đến ${def.max.toStringAsFixed(0)}'),
+          onSubmitted: (s) => Navigator.pop(c, double.tryParse(s.replaceAll(',', '.').replaceAll('−', '-'))),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Hủy')),
+          FilledButton(onPressed: () => Navigator.pop(c, double.tryParse(ctrl.text.replaceAll(',', '.').replaceAll('−', '-'))), child: const Text('Xong')),
+        ],
+      ),
+    );
+    if (v != null) {
+      onStart();
+      onChanged(v.clamp(def.min, def.max));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final changed = (value - def.def).abs() > 1e-6;
+    final frac = (def.def - def.min) / (def.max - def.min);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      Row(children: [
+        Expanded(child: Text(def.label, style: const TextStyle(fontSize: 13))),
+        if (changed)
+          IconButton(
+            tooltip: 'Đặt lại ${def.label}',
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            color: tk.muted,
+            onPressed: onReset,
+            icon: const Icon(Icons.restart_alt),
+          ),
+        Material(
+          color: tk.sunk,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _type(context),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 52),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              alignment: Alignment.center,
+              child: Text(def.format(value),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    fontWeight: changed ? FontWeight.w700 : FontWeight.w400,
+                    color: changed ? hue : tk.muted,
+                  )),
+            ),
+          ),
+        ),
+      ]),
+      SizedBox(
+        height: 34,
+        child: LayoutBuilder(builder: (context, c) {
+          const pad = 24.0; // lề mặc định của Slider
+          final x = pad + (c.maxWidth - pad * 2) * frac;
+          return Stack(alignment: Alignment.centerLeft, children: [
+            Positioned.fill(
+              // Chạm đúp để về mặc định; kéo qua mốc mặc định thì hít nhẹ + rung (như app Ảnh của iOS).
+              child: GestureDetector(
+                onDoubleTap: () {
+                  HapticFeedback.mediumImpact();
+                  onReset();
+                },
+                child: Slider(
+                  value: value.clamp(def.min, def.max),
+                  min: def.min,
+                  max: def.max,
+                  onChangeStart: (_) => onStart(),
+                  onChanged: (v) {
+                    final snap = (def.max - def.min) * .015;
+                    final atDef = (v - def.def).abs() <= snap;
+                    final wasDef = (value - def.def).abs() < 1e-6;
+                    if (atDef && !wasDef) HapticFeedback.selectionClick();
+                    onChanged(atDef ? def.def : v);
+                  },
+                ),
+              ),
+            ),
+            if (changed) Positioned(left: x - 1, top: 9, child: IgnorePointer(child: Container(width: 2, height: 16, color: hue))),
+          ]);
+        }),
+      ),
+    ]);
+  }
+}
+
+/// Hai nút hành động của công cụ: "Tự động" (tô màu) và thao tác tay (viền).
+class ToolActions extends StatelessWidget {
+  const ToolActions({super.key, required this.tool, required this.onPrimary, required this.onSecondary, this.height = 44});
+  final ToolDef tool;
+  final VoidCallback onPrimary, onSecondary;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+    return Row(children: [
+      Expanded(
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: Size.fromHeight(height), backgroundColor: tk.accent, foregroundColor: tk.onAccent, shape: shape, textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700)),
+          onPressed: onPrimary,
+          icon: const Icon(Icons.auto_awesome, size: 17),
+          label: Text(tool.primary, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: OutlinedButton(
+          style: OutlinedButton.styleFrom(minimumSize: Size.fromHeight(height), foregroundColor: tk.text, side: BorderSide(color: tk.border, width: 1.5), shape: shape, textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w600)),
+          onPressed: onSecondary,
+          child: Text(tool.secondary, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+    ]);
+  }
+}
+
+/// Tab chữ có gạch chân (tầng thứ hai), cuộn ngang khi nhiều.
+class UnderlineTabs extends StatelessWidget {
+  const UnderlineTabs({super.key, required this.labels, required this.selected, required this.onSelect, this.dots});
+  final List<String> labels;
+  final List<Color?>? dots;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final scroll = labels.length > 4;
+    Widget tab(int i) {
+      final on = i == selected;
+      final dot = dots?[i];
+      return InkWell(
+        onTap: () => onSelect(i),
+        child: Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: on ? tk.text : Colors.transparent, width: 2.5))),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (dot != null) ...[Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)), const SizedBox(width: 6)],
+            Text(labels[i], style: TextStyle(fontSize: 13, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? tk.text : tk.muted)),
+          ]),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: tk.border))),
+      child: scroll
+          ? SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), child: Row(children: [for (var i = 0; i < labels.length; i++) tab(i)]))
+          : Row(children: [for (var i = 0; i < labels.length; i++) Expanded(child: tab(i))]),
+    );
+  }
+}
+
+/// Công tắc chế độ nhỏ (vd. Tự động / Tự chỉnh).
+class ModeToggle extends StatelessWidget {
+  const ModeToggle({super.key, required this.labels, required this.selected, required this.onSelect});
+  final List<String> labels;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(10)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < labels.length; i++)
+          GestureDetector(
+            onTap: () => onSelect(i),
+            child: Container(
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: i == selected ? tk.panel : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: i == selected ? const [BoxShadow(color: Color(0x29000000), blurRadius: 3, offset: Offset(0, 1))] : null,
+              ),
+              child: Text(labels[i], style: TextStyle(fontSize: 12.5, fontWeight: i == selected ? FontWeight.w700 : FontWeight.w500, color: i == selected ? tk.text : tk.muted)),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+/// Chip lựa chọn (tỉ lệ, kiểu trang điểm, loại khuyết điểm…).
+class PickChip extends StatelessWidget {
+  const PickChip({super.key, required this.label, required this.selected, required this.onTap, this.swatch, this.hue});
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color? swatch, hue;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Material(
+      color: selected ? tk.panel : Colors.transparent,
+      shape: StadiumBorder(side: BorderSide(color: selected ? (hue ?? tk.text) : tk.border, width: 1.5)),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (swatch != null) ...[Container(width: 12, height: 12, decoration: BoxDecoration(color: swatch, shape: BoxShape.circle)), const SizedBox(width: 6)],
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+void showSereneMessage(BuildContext context, String text) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text), behavior: SnackBarBehavior.floating));
+}

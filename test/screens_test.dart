@@ -1,0 +1,196 @@
+// Dựng từng màn hình ở cỡ máy thật: tràn khung hay lỗi vẽ đều làm bài này hỏng.
+// Đặt WHALE_SHOTS=thư_mục để lưu ảnh chụp các màn hình ra xem.
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:serene/model/tools.dart';
+import 'package:serene/screens/desktop_editor.dart';
+import 'package:serene/screens/home_screen.dart';
+import 'package:serene/screens/mobile_editor.dart';
+import 'package:serene/screens/settings_screen.dart';
+import 'package:serene/screens/video_editor.dart';
+import 'package:serene/state/editor_state.dart';
+import 'package:serene/state/theme_controller.dart';
+import 'package:serene/theme/serene_theme.dart';
+
+import 'support.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final shots = Platform.environment['WHALE_SHOTS'];
+  late Directory dir;
+  setUp(() async {
+    dir = Directory.systemTemp.createTempSync('whale_ui');
+    await fakeDevice(dir);
+  });
+  tearDown(() {
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+
+  final key = GlobalKey();
+
+  Future<EditorState> state(WidgetTester t, {int n = 3}) async {
+    late EditorState s;
+    await t.runAsync(() async {
+      s = EditorState();
+      await s.addPhotos([for (var i = 0; i < n; i++) samplePhoto(dir, 'anh$i.jpg', w: i.isEven ? 600 : 800, h: i.isEven ? 800 : 600, tone: i * 14)]);
+      await settled(s);
+      await until(() => s.photos.every((p) => p.thumb != null) && s.photo!.ai != null, what: 'ảnh nhỏ');
+    });
+    return s;
+  }
+
+  Future<void> show(WidgetTester t, EditorState s, Widget screen, Size size, {bool dark = false}) async {
+    t.view.physicalSize = size * 2;
+    t.view.devicePixelRatio = 2;
+    addTearDown(t.view.reset);
+    final th = ThemeController();
+    await t.pumpWidget(RepaintBoundary(
+      key: key,
+      child: MultiProvider(
+        providers: [ChangeNotifierProvider.value(value: th), ChangeNotifierProvider.value(value: s)],
+        child: MaterialApp(debugShowCheckedModeBanner: false, theme: buildSereneTheme(dark: dark, preset: th.preset), home: screen),
+      ),
+    ));
+  }
+
+  Future<void> shoot(WidgetTester t, String name) async {
+    for (var i = 0; i < 5; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    if (shots == null) return;
+    await t.runAsync(() async {
+      final im = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 1.5);
+      final png = await im.toByteData(format: ui.ImageByteFormat.png);
+      Directory(shots).createSync(recursive: true);
+      File('$shots/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+    });
+  }
+
+  Future<void> close(WidgetTester t, EditorState s) async {
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(s.flush);
+    await t.runAsync(() => closeState(s));
+    await t.pump(const Duration(seconds: 6));
+  }
+
+  const phone = Size(390, 844), small = Size(320, 568), pc = Size(1366, 768);
+
+  testWidgets('trang chủ: hai chế độ, không còn Ghép ảnh', (t) async {
+    final s = await state(t);
+    for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
+      await show(t, s, const HomeScreen(), size);
+      await shoot(t, 'home$tag');
+      expect(find.text('Ghép ảnh'), findsNothing);
+      await t.tap(find.text('Video'));
+      await shoot(t, 'home_video$tag');
+      await t.tap(find.text('Chỉnh ảnh'));
+      await t.pump();
+    }
+    await t.pumpWidget(const SizedBox());
+    await show(t, s, const HomeScreen(), phone, dark: true);
+    s.copySettings();
+    s.takeMessage();
+    await shoot(t, 'home_toi');
+    await t.scrollUntilVisible(find.text('Chọn'), 80);
+    await t.tap(find.text('Chọn'));
+    await t.pump();
+    s.selectAll();
+    await shoot(t, 'home_chon');
+    await close(t, s);
+  });
+
+  for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
+    testWidgets('chỉnh ảnh trên điện thoại ${size.width.round()}: mọi nhóm, mọi công cụ', (t) async {
+      final s = await state(t);
+      s.setValue('basic', 'contrast', 12, record: true);
+      await show(t, s, const MobileEditor(), size);
+      for (final g in mobileTabs) {
+        s.setGroup(g);
+        await shoot(t, 'sua_${g.name}$tag');
+      }
+      for (final tool in tools) {
+        s.openMobileTool(tool);
+        await shoot(t, 'cc_${tool.id}$tag');
+        s.closeMobileTool();
+        await t.pump();
+      }
+      await close(t, s);
+    });
+  }
+
+  testWidgets('kéo khung cắt và bảng Lưu', (t) async {
+    final s = await state(t);
+    await show(t, s, const MobileEditor(), phone);
+    s.openMobileTool(toolById('crop'));
+    await shoot(t, 'cat_truoc');
+    final c = find.bySemanticsLabel(RegExp('Khung cắt'));
+    final r = t.getRect(c);
+    await t.dragFrom(r.topLeft + const Offset(22, 22), const Offset(70, 90));
+    await shoot(t, 'cat_sau');
+    final n = s.cropNow;
+    expect(n.l, greaterThan(.1));
+    expect(n.t, greaterThan(.1));
+    expect((n.r, n.b), (1.0, 1.0));
+    await t.tap(find.text('1:1'));
+    await t.pump();
+    final (fw, fh) = s.cropFrame;
+    final q = s.cropNow;
+    expect((q.r - q.l) * fw, closeTo((q.b - q.t) * fh, 1));
+    s.closeMobileTool();
+    await shoot(t, 'cat_xong');
+    await t.tap(find.text('Lưu'));
+    await shoot(t, 'luu');
+    expect(find.text('Lưu cả 3 ảnh vào Ảnh'), findsOneWidget);
+    await close(t, s);
+  });
+
+  testWidgets('máy tính và cài đặt', (t) async {
+    final s = await state(t);
+    await show(t, s, const DesktopEditor(), pc);
+    await shoot(t, 'pc');
+    s.toggleOpen('crop');
+    await shoot(t, 'pc_cat');
+    s.toggleOpen('preset');
+    await t.pump();
+    for (var i = 0; i < 50 && s.presetPreviews.length < s.presets.length; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+      await t.pump();
+    }
+    expect(s.presetPreviews.length, s.presets.length);
+    await shoot(t, 'pc_preset');
+    await show(t, s, const SettingsScreen(), phone);
+    await shoot(t, 'caidat');
+    await close(t, s);
+  });
+
+  testWidgets('màn làm video: các thẻ, đủ cỡ máy', (t) async {
+    final m = t.binding.defaultBinaryMessenger;
+    for (final c in ['xyz.luan/audioplayers', 'xyz.luan/audioplayers.global']) {
+      m.setMockMethodCallHandler(MethodChannel(c), (_) async => null);
+    }
+    // Máy thử không có trình phát nhạc: bỏ qua riêng lỗi thiếu kênh sự kiện của nó.
+    final report = FlutterError.onError!;
+    FlutterError.onError = (d) => d.exception is MissingPluginException ? null : report(d);
+    addTearDown(() => FlutterError.onError = report);
+    final s = await state(t);
+    for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
+      await show(t, s, VideoEditorScreen(key: UniqueKey(), paths: [for (final p in s.photos) p.path], templateId: 'cut'), size);
+      await shoot(t, 'video$tag');
+      for (final tab in ['Kiểu ghép', 'Nhạc', 'Chữ', 'Mẫu']) {
+        await t.tap(find.text(tab).last);
+        await shoot(t, 'video_$tab$tag');
+      }
+    }
+    await close(t, s);
+    FlutterError.onError = report;
+  });
+}

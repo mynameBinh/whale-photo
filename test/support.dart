@@ -1,0 +1,82 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:google_fonts/src/google_fonts_base.dart' as gf;
+import 'package:image/image.dart' as img;
+import 'package:serene/state/editor_state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Giả lập máy: thư mục app nằm trong [dir], phông chữ lấy từ bản kèm app (không ra mạng).
+Future<void> fakeDevice(Directory dir) async {
+  SharedPreferences.setMockInitialValues({});
+  final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  m.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => dir.path);
+  // Máy thử không có bộ chạy mô hình: báo lỗi sau một lúc, như khi nạp thật bị hỏng.
+  m.setMockMethodCallHandler(const MethodChannel('flutter_onnxruntime'), (_) async {
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    throw MissingPluginException();
+  });
+  m.setMockMessageHandler('flutter/assets', (msg) async {
+    final key = Uri.decodeFull(utf8.decode(msg!.buffer.asUint8List(msg.offsetInBytes, msg.lengthInBytes)));
+    final own = File('build/unit_test_assets/$key');
+    final f = own.existsSync() ? own : (key.endsWith('.ttf') ? File('assets/fonts/BeVietnamPro-SemiBold.ttf') : null);
+    return f == null ? null : ByteData.sublistView(f.readAsBytesSync());
+  });
+  gf.assetManifest = _Fonts();
+  Future<void> font(String family, List<String> files) async {
+    final l = FontLoader(family);
+    for (final f in files) {
+      l.addFont(Future.value(ByteData.sublistView(File(f).readAsBytesSync())));
+    }
+    await l.load();
+  }
+
+  final root = Platform.environment['FLUTTER_ROOT'] ?? 'D:/dev/flutter';
+  // Tên tệp viết hoa khác nhau giữa các hệ điều hành.
+  final icons = Directory('$root/bin/cache/artifacts/material_fonts').listSync().map((f) => f.path).where((f) => f.toLowerCase().endsWith('materialicons-regular.otf'));
+  await font('MaterialIcons', [icons.first]);
+  await font('WhaleSerif', ['assets/fonts/Lora.ttf']);
+  await font('WhaleSans', ['assets/fonts/BeVietnamPro-SemiBold.ttf', 'assets/fonts/BeVietnamPro-ExtraBold.ttf']);
+}
+
+class _Fonts implements AssetManifest {
+  @override
+  List<String> listAssets() => [for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold']) 'fake/BeVietnamPro-$w.ttf', 'fake/Pacifico-Regular.ttf'];
+  @override
+  List<AssetMetadata>? getAssetVariants(String key) => null;
+}
+
+/// Ảnh thử: trời xanh, đất nâu, mặt trời lệch phải trên.
+String samplePhoto(Directory dir, String name, {int w = 900, int h = 1200, int tone = 0}) {
+  final im = img.Image(width: w, height: h);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      final v = y / h;
+      v < .6 ? im.setPixelRgb(x, y, 90 + tone + (v * 160).round(), 140 + (v * 100).round(), 210 - tone) : im.setPixelRgb(x, y, 130 + tone, 100, 70 + (x * 60 ~/ w));
+    }
+  }
+  img.fillCircle(im, x: w * 3 ~/ 4, y: h ~/ 5, radius: w ~/ 10, color: img.ColorRgb8(255, 240, 190));
+  final f = File('${dir.path}/$name')..writeAsBytesSync(img.encodeJpg(im, quality: 92));
+  return f.path;
+}
+
+/// Đợi tới khi [ok] đúng (gọi trong runAsync).
+Future<void> until(bool Function() ok, {String what = '', int seconds = 25}) async {
+  final sw = Stopwatch()..start();
+  while (!ok()) {
+    if (sw.elapsed.inSeconds > seconds) fail('Đợi quá lâu: $what');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+/// Đóng sau khi việc tìm mặt chạy nền đã xong, để lỗi của nó không rơi sang bài thử sau.
+Future<void> closeState(EditorState s) async {
+  await until(() => !s.photos.any((ph) => ph.analyzing), what: 'tìm mặt');
+  s.dispose();
+}
+
+Future<void> settled(EditorState s) => until(() => s.photo?.rendered != null && (!s.photo!.stale || (s.cropping && s.photo!.wholeFrame)), what: 'vẽ ảnh');

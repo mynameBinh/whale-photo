@@ -1,0 +1,132 @@
+﻿name: Build SERENE
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: "3.50.3"
+
+jobs:
+  core:
+    name: Lõi C++ (kiểm tra)
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build native/build --config Release
+      - run: ctest --test-dir native/build -C Release --output-on-failure
+
+  analyze:
+    name: Kiểm tra mã Dart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+
+  windows:
+    name: Windows (.exe)
+    needs: analyze
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: Tạo thư mục nền tảng nếu chưa có
+        shell: bash
+        run: '[ -d windows ] || flutter create --platforms=windows --project-name serene --org app.serene .'
+      - run: flutter build windows --release
+      - name: Tạo file cài WhalePhoto-Setup.exe
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc installer\serene.iss
+      - name: Đưa lên GitHub Release "build-latest"
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view build-latest >/dev/null 2>&1 || gh release create build-latest --prerelease --title "SERENE – bản build mới nhất" --notes "Tự cập nhật sau mỗi lần build." || true
+          for i in 1 2 3; do gh release upload build-latest "build/installer/WhalePhoto-Setup.exe" --clobber && break; sleep 10; done
+
+  android:
+    name: Android (.apk)
+    needs: analyze
+    # Chỉ build khi bấm chạy tay (Actions › Build SERENE › Run workflow) để tiết kiệm phút build.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: Tạo thư mục nền tảng nếu chưa có
+        run: '[ -d android ] || flutter create --platforms=android --project-name serene --org app.serene .'
+      - run: flutter build apk --release
+      - name: Đưa lên GitHub Release "build-latest"
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view build-latest >/dev/null 2>&1 || gh release create build-latest --prerelease --title "SERENE – bản build mới nhất" --notes "Tự cập nhật sau mỗi lần build." || true
+          for i in 1 2 3; do gh release upload build-latest "build/app/outputs/flutter-apk/app-release.apk" --clobber && break; sleep 10; done
+
+  ios:
+    name: iOS (.ipa chưa ký)
+    needs: analyze
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: Tạo thư mục nền tảng nếu chưa có
+        run: '[ -d ios ] || flutter create --platforms=ios --project-name serene --org app.serene .'
+      - name: Quyền camera và thư viện ảnh
+        run: |
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Whale Photo dùng camera để chụp ảnh cần chỉnh.'" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Whale Photo mở ảnh trong thư viện để chỉnh.'" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 'Whale Photo lưu ảnh đã chỉnh vào thư viện.'" $P || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Whale Photo'" $P || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Whale Photo'" $P
+      - run: flutter build ios --release --no-codesign
+      - name: Đóng gói IPA chưa ký
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr WhalePhoto-unsigned.ipa Payload
+      - name: Đưa lên GitHub Release "build-latest"
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view build-latest >/dev/null 2>&1 || gh release create build-latest --prerelease --title "SERENE – bản build mới nhất" --notes "Tự cập nhật sau mỗi lần build." || true
+          for i in 1 2 3; do gh release upload build-latest "WhalePhoto-unsigned.ipa" --clobber && break; sleep 10; done

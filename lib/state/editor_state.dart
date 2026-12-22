@@ -1,0 +1,1684 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../engine/ai/inpaint.dart';
+import '../engine/ai/models.dart';
+import '../engine/ai/raster.dart';
+import '../engine/ai/spatial.dart';
+import '../engine/ai/vision.dart';
+import '../engine/auto.dart';
+import '../engine/color_science.dart';
+import '../engine/filters.dart';
+import '../engine/image_io.dart';
+import '../engine/photo_file.dart';
+import '../engine/pipeline.dart';
+import '../engine/xmp.dart';
+import '../model/tools.dart';
+import '../widgets/text_layer.dart';
+import 'edits_store.dart';
+
+/// Kết quả trung gian của một lần vẽ, giữ lại để lần kéo sau chỉ chạy bước bị đổi.
+class _Stages {
+  String? detailKey, geoKey;
+  RgbaImage? detail, geo;
+}
+
+/// Một ảnh trong lô. Chỉ ảnh đang mở và vài ảnh vừa xem giữ bản xem trước trong bộ nhớ;
+/// các ảnh khác chỉ giữ ảnh nhỏ.
+class Photo {
+  Photo(this.path) : name = path.split(RegExp(r'[/\\]')).last;
+  final String path, name;
+  LoadedPhoto? loaded;
+  RgbaImage? rendered;
+  String? error;
+  ParamMap params = {};
+  Extras extras = Extras();
+  final List<(ParamMap, Extras)> undo = [], redo = [];
+  DateTime edited = DateTime.now();
+
+  /// Ảnh nhỏ gốc và ảnh nhỏ đã chỉnh (hiện ở trang chủ, dải ảnh).
+  RgbaImage? baseThumb, thumb;
+
+  /// Kết quả AI (mặt, khung người); null = chưa phân tích.
+  Analysis? ai;
+  bool analyzing = false;
+
+  /// [rendered] đang là cả khung (chưa cắt), dùng khi mở công cụ Cắt.
+  bool wholeFrame = false;
+
+  /// [rendered] chưa phản ánh chỉnh sửa mới nhất.
+  bool stale = true;
+  Future<void>? _loading;
+  RgbaImage? _half;
+  _Stages _full = _Stages(), _draft = _Stages();
+
+  /// Trả bộ nhớ của ảnh không xem nữa (giữ ảnh nhỏ và mọi chỉnh sửa).
+  void release() {
+    loaded = null;
+    rendered = null;
+    _half = null;
+    _full = _Stages();
+    _draft = _Stages();
+    stale = true;
+  }
+
+  /// Các công cụ đã dùng (hiện chấm màu trên ảnh nhỏ).
+  Set<String> get touchedTools {
+    final s = <String>{};
+    params.forEach((k, v) {
+      final id = k.split('.').first;
+      if (!tools.any((t) => t.id == id)) return;
+      if (v != _defaultOf(k)) s.add(id);
+    });
+    if (extras.match != null && (params['match.strength'] ?? 0) > 0) s.add('match');
+    if (extras.patches.isNotEmpty) s.add('erase');
+    return s;
+  }
+}
+
+double _defaultOf(String key) {
+  final parts = key.split('.');
+  if (parts.length != 2) return 0;
+  try {
+    return toolById(parts[0]).allSliders.firstWhere((s) => s.id == parts[1]).def;
+  } catch (_) {
+    return 0;
+  }
+}
+
+class UserPreset {
+  UserPreset(this.name, this.params, this.extras, {this.mine = false, this.swatch = 0xFFB9B2A7, this.full = false});
+  final String name;
+
+  /// Preset có cả đường cong / trộn màu / màu theo vùng (vd. nhập từ .xmp).
+  final bool full;
+  final ParamMap params;
+  final Extras extras;
+
+  /// Do người dùng tạo hoặc nhập (được lưu lại, xóa được).
+  final bool mine;
+  final int swatch;
+}
+
+class EditorState extends ChangeNotifier {
+  final List<Photo> photos = [];
+  int current = -1;
+  final Set<int> selected = {};
+
+  /// Mobile: tab đang mở và công cụ đang chọn trong từng tab.
+  ToolGroup group = ToolGroup.adjust;
+  final Map<ToolGroup, int> toolInGroup = {};
+
+  /// Desktop: công cụ đang mở trong panel (null = thu gọn hết).
+  String? openTool = 'norm';
+  final Map<String, int> modeOf = {};
+  bool showOriginal = false;
+  bool busy = false;
+  String? message;
+
+  RgbaImage? reference;
+  String? referenceName;
+  LightReading? light;
+  (ParamMap, Extras)? clipboard;
+
+  final List<UserPreset> presets = [
+    UserPreset('Gốc', {}, Extras(), swatch: 0xFFB9B2A7),
+    UserPreset('Ấm nắng', {'norm.temp': 600, 'basic.vibrance': 15, 'basic.contrast': 8}, Extras(), swatch: 0xFFD2B48F),
+    UserPreset('Lạnh trong', {'norm.temp': -500, 'basic.highlights': -15, 'basic.saturation': -8}, Extras(), swatch: 0xFF9FB2BF),
+    UserPreset('Tương phản mạnh', {'basic.contrast': 30, 'basic.blacks': -15, 'basic.clarity': 15}, Extras(), swatch: 0xFF7D8A7A),
+  ];
+  int presetIndex = 0;
+
+  Photo? get photo => current >= 0 && current < photos.length ? photos[current] : null;
+
+  ToolDef get mobileTool {
+    final list = toolsIn(group);
+    if (list.isEmpty) return tools.first;
+    return list[(toolInGroup[group] ?? 0).clamp(0, list.length - 1)];
+  }
+
+  int modeFor(String toolId) => modeOf[toolId] ?? 0;
+
+  double value(String tool, SliderDef s) => photo?.params['$tool.${s.id}'] ?? s.def;
+
+  // ── Ảnh ──
+  /// Thêm ảnh vào lô và mở ảnh đầu tiên vừa thêm. Xong ngay khi ảnh đã vào danh sách;
+  /// việc đọc ảnh chạy tiếp phía sau.
+  Future<void> addPhotos(List<String> paths) async {
+    if (paths.isEmpty) return;
+    paths = await _keepCopies(paths);
+    final start = photos.length;
+    final added = [for (final p in paths) Photo(p)];
+    photos.addAll(added);
+    unawaited(open(start).then((_) => _loadThumbs(added)));
+  }
+
+  /// Đọc ảnh nhỏ cho các ảnh chưa có, mỗi lúc hai ảnh.
+  Future<void> _loadThumbs(List<Photo> list) async {
+    final queue = [for (final ph in list) if (ph.baseThumb == null && ph.error == null) ph];
+    Future<void> worker() async {
+      while (queue.isNotEmpty) {
+        final ph = queue.removeAt(0);
+        if (ph.baseThumb != null || !photos.contains(ph)) continue;
+        try {
+          ph.baseThumb = await loadThumb(ph.path);
+          await _thumbFromBase(ph);
+        } catch (e) {
+          ph.error = _loadError(ph, e);
+        }
+        notifyListeners();
+      }
+    }
+
+    await Future.wait([worker(), worker()]);
+  }
+
+  static String _loadError(Photo ph, Object e) => e is UnsupportedError ? '${e.message}' : 'Không mở được ${ph.name}. Tệp có thể bị hỏng hoặc đã bị xóa.';
+
+  /// Ảnh nhỏ đã chỉnh, tính từ ảnh nhỏ gốc (ảnh không mở vẫn hiện đúng chỉnh sửa vừa dán).
+  Future<void> _thumbFromBase(Photo ph) async {
+    final base = ph.baseThumb;
+    if (base == null) return;
+    try {
+      ph.thumb = await renderPreview(await renderGeometry(base, ph.params), ph.params, ph.extras);
+    } catch (_) {
+      ph.thumb = base;
+    }
+  }
+
+  Future<void> _ensureLoaded(Photo ph) => ph._loading ??= () async {
+        try {
+          if (ph.loaded == null) {
+            ph.loaded = await loadPhoto(ph.path);
+            ph.error = null;
+            ph.baseThumb ??= await _shrinkBg(ph.loaded!.preview, thumbMaxSide);
+            ph.thumb ??= ph.baseThumb;
+          }
+        } catch (e) {
+          ph.error = _loadError(ph, e);
+        } finally {
+          ph._loading = null;
+        }
+      }();
+
+  /// Ảnh vừa xem, mới nhất ở cuối. Giữ 3 ảnh trong bộ nhớ để chuyển qua lại là có ngay.
+  final List<Photo> _recent = [];
+  void _keepRecent(Photo ph) {
+    _recent
+      ..remove(ph)
+      ..add(ph);
+    while (_recent.length > 3) {
+      _recent.removeAt(0).release();
+    }
+  }
+
+  /// Máy báo thiếu bộ nhớ: chỉ giữ ảnh đang xem.
+  void trimMemory() {
+    for (final ph in _recent) {
+      if (!identical(ph, photo)) ph.release();
+    }
+    _recent.removeWhere((ph) => !identical(ph, photo));
+    presetPreviews.clear();
+  }
+
+  /// Rời màn chỉnh ảnh: đóng công cụ đang mở để trang chủ hiện đúng ảnh đã cắt.
+  void leaveEditor() {
+    closeMobileTool();
+    if (openTool == 'crop') toggleOpen('crop');
+  }
+
+  /// Chạy AI tìm mặt / khung người cho ảnh (một lần).
+  Future<Analysis?> _analyze(Photo ph) async {
+    if (ph.ai != null) return ph.ai;
+    if (ph.analyzing) {
+      while (ph.analyzing) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+      return ph.ai;
+    }
+    final had = ph.loaded != null;
+    await _ensureLoaded(ph);
+    final pv = ph.loaded?.preview;
+    if (pv == null || _disposed) return null;
+    ph.analyzing = true;
+    notifyListeners();
+    try {
+      ph.ai = await AiModels.instance.analyze(pv);
+    } catch (_) {
+      ph.ai = Analysis();
+    } finally {
+      ph.analyzing = false;
+    }
+    if (!had && !_recent.contains(ph)) ph.release();
+    if (identical(ph, photo) && _usesAi(ph.params)) {
+      _schedule(ph);
+    } else {
+      notifyListeners();
+    }
+    return ph.ai;
+  }
+
+  /// Chỉnh sửa này có cần biết mặt / dáng người không.
+  static bool _usesAi(ParamMap p) => p.entries.any((e) => e.value != 0 && const {'skin', 'blemish', 'makeup', 'shape', 'bokeh'}.contains(e.key.split('.').first));
+
+  /// Mức làm da tự động: nhẹ, giữ kết cấu da (người dùng tự tăng nếu muốn).
+  static const _autoSkin = {'skin.amount': 35.0, 'skin.smooth': 30.0, 'skin.pores': 0.0, 'skin.even': 20.0};
+
+  Future<Analysis?> _needAi(Photo ph) async {
+    final a = ph.ai ?? await _analyze(ph);
+    return a;
+  }
+
+  Future<void> open(int i) async {
+    if (i < 0 || i >= photos.length) return;
+    current = i;
+    final ph = photos[i];
+    eraseMask = null;
+    eraseOverlay = null;
+    selectedText = null;
+    // Đang mở một công cụ mà chuyển ảnh: Hủy chỉ trả lại ảnh mới.
+    if (activeTool != null) _session = (Map.of(ph.params), ph.extras.copy());
+    _keepRecent(ph);
+    light = null;
+    notifyListeners();
+    await _ensureLoaded(ph);
+    if (!identical(ph, photo)) return;
+    final pv = ph.loaded?.preview;
+    if (pv == null) {
+      notifyListeners();
+      return;
+    }
+    if (ph.stale || ph.rendered == null) await _render(ph);
+    final l = await compute(readLight, pv);
+    if (!identical(ph, photo)) return;
+    light = l;
+    notifyListeners();
+    // Tìm mặt sẵn để công cụ làm đẹp phản hồi ngay; không tự chỉnh ảnh.
+    unawaited(_analyze(ph));
+  }
+
+  void removeSelected() {
+    final was = photo;
+    final keep = [for (var i = 0; i < photos.length; i++) if (!selected.contains(i)) photos[i]];
+    photos
+      ..clear()
+      ..addAll(keep);
+    selected.clear();
+    current = photos.isEmpty ? -1 : math.max(0, was == null ? -1 : photos.indexOf(was));
+    _recent.removeWhere((ph) => !photos.contains(ph));
+    if (Platform.isIOS || Platform.isAndroid) unawaited(_cleanCopies());
+    notifyListeners();
+    if (photos.isNotEmpty && !identical(photo, was)) unawaited(open(current));
+  }
+
+  void toggleSelect(int i) {
+    selected.contains(i) ? selected.remove(i) : selected.add(i);
+    notifyListeners();
+  }
+
+  void selectAll() {
+    selected
+      ..clear()
+      ..addAll(List.generate(photos.length, (i) => i));
+    notifyListeners();
+  }
+
+  // ── Điều hướng công cụ ──
+  void setGroup(ToolGroup g) {
+    group = g;
+    notifyListeners();
+  }
+
+  void setToolInGroup(int i) {
+    toolInGroup[group] = i;
+    notifyListeners();
+  }
+
+  void toggleOpen(String id) {
+    final was = cropping;
+    openTool = openTool == id ? null : id;
+    _afterTool(was);
+  }
+
+  void collapseAll() {
+    final was = cropping;
+    openTool = null;
+    _afterTool(was);
+  }
+
+  /// Vào / ra công cụ Cắt: ảnh hiện cả khung hoặc phần đã cắt.
+  void _afterTool(bool wasCropping) {
+    final ph = photo;
+    if (wasCropping != cropping && ph != null) {
+      _schedule(ph);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void setMode(String toolId, int m) {
+    modeOf[toolId] = m;
+    if (activeTool == toolId) {
+      final sl = toolById(toolId).slidersFor(m);
+      activeParam = sl.isEmpty ? null : sl.first.id;
+    }
+    final ph = photo;
+    if (toolId == 'makeup' && ph != null) {
+      _snapshot(ph);
+      ph.params['makeup.mode'] = m.toDouble();
+      _schedule(ph);
+      return;
+    }
+    notifyListeners();
+  }
+
+  /// Mở công cụ Xóa vật ở chế độ tô tay (dùng cho "Tô vùng cần xóa" của Khuyết điểm).
+  void openBrushFor(String from) {
+    openTool = 'erase';
+    group = ToolGroup.erase;
+    activeTool = 'erase';
+    activeParam = 'brush';
+    modeOf['erase'] = 1;
+    final ph = photo;
+    if (ph != null && from == 'blemish') ph.params['erase.brush'] = 18;
+    notifyListeners();
+  }
+
+  /// Công cụ đang mở có phải Xóa vật không ([desktop] chọn cách đọc).
+  bool eraseActive({required bool desktop}) => desktop ? openTool == 'erase' : activeTool == 'erase';
+
+  /// Đang ở công cụ Chữ (chạm chọn / kéo chữ trên ảnh).
+  bool textActive({required bool desktop}) => desktop ? openTool == 'text' : activeTool == 'text';
+
+  /// Đang ở công cụ Chỉnh theo vùng (chạm / kéo để đặt tâm vùng).
+  bool localActive({required bool desktop}) => desktop ? openTool == 'local' : activeTool == 'local';
+
+  // ── Điện thoại: mở một công cụ (bảng riêng, Hủy / Xong) ──
+  String? activeTool;
+  String? activeParam;
+  (ParamMap, Extras)? _session;
+
+  void openMobileTool(ToolDef t) {
+    final was = cropping;
+    activeTool = t.id;
+    group = t.group;
+    final ph = photo;
+    _session = ph == null ? null : (Map.of(ph.params), ph.extras.copy());
+    final sl = t.slidersFor(modeFor(t.id));
+    activeParam = sl.isEmpty ? null : sl.first.id;
+    _afterTool(was);
+  }
+
+  /// Đóng công cụ; [cancel] = trả ảnh về như lúc mở công cụ.
+  void closeMobileTool({bool cancel = false}) {
+    if (activeTool == null) return;
+    final was = cropping;
+    final ph = photo, sn = _session;
+    if (cancel && ph != null && sn != null && _print(ph.params, ph.extras) != _print(sn.$1, sn.$2)) {
+      _snapshot(ph);
+      ph.params = Map.of(sn.$1);
+      ph.extras = sn.$2.copy();
+      _schedule(ph);
+    }
+    if (activeTool == 'erase') {
+      eraseMask = null;
+      eraseOverlay = null;
+    }
+    activeTool = null;
+    selectedText = null;
+    _session = null;
+    _afterTool(was);
+  }
+
+  // ── Cắt & xoay ──
+  /// Đang ở công cụ Cắt: ảnh hiện cả khung, phần cắt vẽ bằng lớp phủ.
+  bool get cropping => activeTool == 'crop' || openTool == 'crop';
+
+  /// Cỡ khung (px) mà khung cắt nằm trong, sau khi xoay 90°.
+  (double, double) get cropFrame {
+    final im = photo?._full.detail ?? photo?.loaded?.preview;
+    if (im == null) return (1, 1);
+    final swap = (photo!.params['crop.rot90'] ?? 0).round().isOdd;
+    return swap ? (im.height.toDouble(), im.width.toDouble()) : (im.width.toDouble(), im.height.toDouble());
+  }
+
+  /// Khung cắt hiện tại (l, t, r, b trong 0..1).
+  ({double l, double t, double r, double b}) get cropNow {
+    final p = photo?.params ?? const <String, double>{};
+    final rect = cropRect(p);
+    if (rect != null) return rect;
+    final k = cropRatios[(p['crop.ratio'] ?? 0).round().clamp(0, cropRatios.length - 1)];
+    return k == null ? (l: 0, t: 0, r: 1, b: 1) : _ratioRect(k);
+  }
+
+  /// Khung lớn nhất đúng tỉ lệ [k], đặt giữa ảnh.
+  ({double l, double t, double r, double b}) _ratioRect(double k) {
+    final (fw, fh) = cropFrame;
+    var w = 1.0, h = w * fw / k / fh;
+    if (h > 1) {
+      h = 1;
+      w = h * fh * k / fw;
+    }
+    final l = (1 - w) / 2, t = (1 - h) / 2;
+    return (l: l, t: t, r: l + w, b: t + h);
+  }
+
+  /// Đặt khung cắt (đang kéo thì [record] = false).
+  void setCrop(double l, double t, double r, double b, {bool record = false}) {
+    final ph = photo;
+    if (ph == null) return;
+    if (record) _snapshot(ph);
+    ph.params.addAll({'crop.l': l, 'crop.t': t, 'crop.r': r, 'crop.b': b});
+    ph.edited = DateTime.now();
+    ph.stale = true;
+    cropping ? notifyListeners() : _schedule(ph);
+  }
+
+  /// Chọn tỉ lệ khung: 0 = tự do (giữ khung đang có), -1 = cả ảnh.
+  void setCropRatio(int i) {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    final was = cropNow;
+    ph.params['crop.ratio'] = i < 0 ? 0 : i.toDouble();
+    if (i < 0) {
+      ph.params.removeWhere((k, _) => const {'crop.l', 'crop.t', 'crop.r', 'crop.b'}.contains(k));
+    } else if (cropRatios[i] case final k?) {
+      final r = _ratioRect(k);
+      ph.params.addAll({'crop.l': r.l, 'crop.t': r.t, 'crop.r': r.r, 'crop.b': r.b});
+    } else {
+      ph.params.addAll({'crop.l': was.l, 'crop.t': was.t, 'crop.r': was.r, 'crop.b': was.b});
+    }
+    ph.stale = true;
+    cropping ? notifyListeners() : _schedule(ph);
+  }
+
+  /// Xoay ảnh 90° theo chiều kim đồng hồ ([right]) hoặc ngược lại; khung cắt xoay theo ảnh.
+  void rotateCrop({required bool right}) {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    final c = cropNow, p = ph.params;
+    final custom = p.containsKey('crop.r') || (p['crop.ratio'] ?? 0) > 0;
+    // Ảnh đã lật thì chiều xoay bên trong ngược với chiều nhìn thấy.
+    final step = right != ((p['crop.flip'] ?? 0) > 0) ? 1 : 3;
+    p['crop.rot90'] = ((p['crop.rot90'] ?? 0) + step) % 4;
+    if (custom) {
+      p.addAll(right ? {'crop.l': 1 - c.b, 'crop.t': c.l, 'crop.r': 1 - c.t, 'crop.b': c.r} : {'crop.l': c.t, 'crop.t': 1 - c.r, 'crop.r': c.b, 'crop.b': 1 - c.l});
+      final k = cropRatios[(p['crop.ratio'] ?? 0).round().clamp(0, cropRatios.length - 1)];
+      final j = k == null ? 0 : cropRatios.indexWhere((e) => e != null && (e - 1 / k).abs() < .01);
+      p['crop.ratio'] = j < 0 ? 0 : j.toDouble();
+    }
+    _schedule(ph);
+  }
+
+  void flipCrop() {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    final c = cropNow, p = ph.params;
+    if (p.containsKey('crop.r')) p.addAll({'crop.l': 1 - c.r, 'crop.r': 1 - c.l});
+    p['crop.flip'] = (p['crop.flip'] ?? 0) > 0 ? 0 : 1;
+    // Góc xoay thẳng nhìn qua gương thì ngược lại: đảo dấu để ảnh vẫn thẳng.
+    if ((p['crop.angle'] ?? 0) != 0) p['crop.angle'] = -p['crop.angle']!;
+    _schedule(ph);
+  }
+
+  void setActiveParam(String id) {
+    activeParam = id;
+    notifyListeners();
+  }
+
+  void setShowOriginal(bool v) {
+    showOriginal = v;
+    notifyListeners();
+  }
+
+  // ── Chỉnh thông số ──
+  void _snapshot(Photo ph) {
+    ph.undo.add((Map.of(ph.params), ph.extras.copy()));
+    if (ph.undo.length > 80) ph.undo.removeAt(0);
+    ph.redo.clear();
+  }
+
+  /// Gọi khi bắt đầu kéo thanh trượt (một lần cho cả lần kéo, để Hoàn tác gọn).
+  void beginEdit() {
+    final ph = photo;
+    if (ph != null) _snapshot(ph);
+  }
+
+  void setValue(String tool, String slider, double v, {bool record = false}) {
+    final ph = photo;
+    if (ph == null) return;
+    if (record) _snapshot(ph);
+    ph.params['$tool.$slider'] = v;
+    ph.edited = DateTime.now();
+    _schedule(ph, live: !record);
+  }
+
+  void resetSlider(String tool, SliderDef s) => setValue(tool, s.id, s.def, record: true);
+
+  void resetTool(ToolDef t) {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    ph.params.removeWhere((k, _) => k.startsWith('${t.id}.'));
+    if (t.id == 'curve') ph.extras.curveRgb = Extras.identityCurve();
+    if (t.id == 'mixer') ph.extras.mixer = List.generate(8, (_) => [0.0, 0.0, 0.0]);
+    if (t.id == 'grading') ph.extras.grading = List.generate(3, (_) => [0.0, 0.0]);
+    if (t.id == 'match') ph.extras.match = null;
+    _schedule(ph);
+  }
+
+  /// [record] = false khi đang kéo (đã ghi Hoàn tác ở beginEdit).
+  void updateExtras(void Function(Extras x) change, {bool record = true}) {
+    final ph = photo;
+    if (ph == null) return;
+    if (record) _snapshot(ph);
+    change(ph.extras);
+    ph.edited = DateTime.now();
+    _schedule(ph, live: !record);
+  }
+
+  /// Dấu vân tay của chỉnh sửa, để biết có gì đổi thật không.
+  static String _print(ParamMap p, Extras x) {
+    final ks = p.keys.where((k) => p[k] != _defaultOf(k)).toList()..sort();
+    return [
+      for (final k in ks) '$k=${p[k]}',
+      x.curveRgb, x.curveR, x.curveG, x.curveB, x.mixer, x.grading, //
+      identityHashCode(x.lut), identityHashCode(x.match), Object.hashAll(x.patches),
+      for (final t in x.texts) t.toJson(),
+    ].join(';');
+  }
+
+  void undo() => _step((ph) => ph.undo, (ph) => ph.redo);
+  void redoEdit() => _step((ph) => ph.redo, (ph) => ph.undo);
+
+  void _step(List<(ParamMap, Extras)> Function(Photo) from, List<(ParamMap, Extras)> Function(Photo) to) {
+    final ph = photo;
+    if (ph == null) return;
+    final now = _print(ph.params, ph.extras);
+    // Bỏ qua các mốc trùng (chạm thanh trượt mà không kéo) để mỗi lần bấm đều thấy ảnh đổi.
+    while (from(ph).isNotEmpty) {
+      final (p, x) = from(ph).removeLast();
+      if (_print(p, x) == now && from(ph).isNotEmpty) continue;
+      to(ph).add((ph.params, ph.extras));
+      ph.params = p;
+      ph.extras = x;
+      break;
+    }
+    _schedule(ph);
+  }
+
+  // ── Nút hành động ──
+  /// Nút "Tự động" (nút tô màu bên trái) của từng công cụ.
+  Future<void> runPrimary(ToolDef t) async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) {
+      _say('Mở một ảnh trước đã.');
+      return;
+    }
+    switch (t.id) {
+      case 'norm':
+        _snapshot(ph);
+        final r = autoNormalize(pv, keep: ph.params['norm.keep'] ?? 100);
+        r.forEach((k, v) => ph.params['norm.$k'] = v);
+        _schedule(ph);
+      case 'basic':
+        _snapshot(ph);
+        autoBasic(pv).forEach((k, v) => ph.params['basic.$k'] = v);
+        _schedule(ph);
+      case 'match':
+        if (reference == null) {
+          _say('Chọn ảnh mẫu trước, rồi bấm Tự động.');
+          return;
+        }
+        _snapshot(ph);
+        // Thống kê ảnh nguồn sau cân trắng / phơi sáng hiện tại (đúng chỗ Match được áp trong bộ xử lý).
+        final src = ColorPipeline(Map.of(ph.params)..remove('match.strength'), Extras()).preMatch(pv);
+        final ref = reference!;
+        final m = await compute(_matchOf, (src, ref, (ph.params['match.keepSkin'] ?? 50) / 100));
+        ph.extras.match = m;
+        ph.params['match.strength'] = 75;
+        _schedule(ph);
+      case 'crop':
+        _snapshot(ph);
+        final tilt = await compute(estimateTilt, pv);
+        ph.params['crop.angle'] = (ph.params['crop.flip'] ?? 0) > 0 ? -tilt : tilt;
+        if (tilt == 0) _say('Ảnh đã thẳng rồi.');
+        _schedule(ph);
+      case 'transform':
+        _snapshot(ph);
+        ph.params['transform.rotate'] = (await compute(estimateTilt, pv)).clamp(-10.0, 10.0);
+        _schedule(ph);
+      case 'skin' || 'blemish' || 'makeup':
+        final a = await _needAi(ph);
+        if (a == null || !a.hasFace) {
+          _say('Không tìm thấy khuôn mặt nhìn rõ trong ảnh này.');
+          return;
+        }
+        _snapshot(ph);
+        if (t.id == 'skin') ph.params.addAll(_autoSkin);
+        if (t.id == 'blemish') {
+          ph.params['blemish.auto'] = 1;
+          ph.params['blemish.eyeBags'] = ph.params['blemish.eyeBags'] ?? 40.0;
+        }
+        if (t.id == 'makeup') {
+          ph.params['makeup.mode'] = 0;
+          modeOf['makeup'] = 0;
+          ph.params['makeup.look'] = ph.params['makeup.look'] ?? _suggestLook(pv, a).toDouble();
+          ph.params['makeup.autoAmount'] = ph.params['makeup.autoAmount'] ?? 50.0;
+        }
+        _schedule(ph);
+      case 'shape':
+        final a = await _needAi(ph);
+        if (a == null || (!a.hasFace && a.pose == null)) {
+          _say('Không tìm thấy người trong ảnh này.');
+          return;
+        }
+        _snapshot(ph);
+        if (a.hasFace) ph.params.addAll({'shape.face': 20, 'shape.jaw': 15, 'shape.eyes': 10});
+        if (a.pose != null) ph.params.addAll({'shape.slim': 15, 'shape.waist': 20});
+        _schedule(ph);
+      case 'bokeh':
+        final a = await _needAi(ph);
+        if (a?.pose == null) {
+          _say('Không tìm thấy người trong ảnh để tách nền.');
+          return;
+        }
+        _snapshot(ph);
+        ph.params.addAll({'bokeh.amount': 55, 'bokeh.feather': 30});
+        _schedule(ph);
+      case 'erase':
+        await eraseSelection();
+      case 'detail':
+        _snapshot(ph);
+        final nl = await compute(_noiseLevel, pv);
+        ph.params['detail.noise'] = (nl * 2600).clamp(0.0, 80.0).roundToDouble();
+        ph.params['detail.colorNoise'] = (25 + nl * 2000).clamp(25.0, 80.0).roundToDouble();
+        _schedule(ph);
+      case 'lens':
+        _snapshot(ph);
+        ph.params['lens.vignette'] = await compute(_vignetteFix, pv);
+        _schedule(ph);
+      default:
+        _say('${t.name} không có chế độ tự động.');
+    }
+  }
+
+  /// Dựng thẳng: 1 = theo đường ngang, 2 = theo đường dọc, 3 = cả hai.
+  Future<void> autoUpright(int mode) async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) return;
+    _snapshot(ph);
+    final a = await compute(_tiltFor, (pv, mode == 3 ? 0 : mode));
+    ph.params['transform.rotate'] = a.clamp(-10.0, 10.0);
+    _schedule(ph);
+  }
+
+  /// Tự động tất cả: chuẩn hóa, cơ bản, và làm da + khuyết điểm nếu thấy mặt.
+  /// Một bước hoàn tác cho cả nút.
+  Future<void> autoAll() async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    if (ph == null || pv == null || busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      final keep = ph.params['norm.keep'] ?? 100;
+      final (norm, basic) = await compute(_autoLight, (pv, keep));
+      final a = await _needAi(ph);
+      _snapshot(ph);
+      norm.forEach((k, v) => ph.params['norm.$k'] = v);
+      basic.forEach((k, v) => ph.params['basic.$k'] = v);
+      if (a != null && a.hasFace) {
+        ph.params.addAll(_autoSkin);
+        ph.params['blemish.auto'] = 1;
+      }
+      ph.edited = DateTime.now();
+    } finally {
+      busy = false;
+    }
+    _schedule(ph);
+  }
+
+  /// Ảnh đang xem đã có chỉnh sửa chưa.
+  bool get edited => photo?.touchedTools.isNotEmpty ?? false;
+
+  int _suggestLook(RgbaImage pv, Analysis a) {
+    final f = a.faces.first;
+    final x = (f.u(205) * pv.width).round().clamp(0, pv.width - 1), y = (f.v(205) * pv.height).round().clamp(0, pv.height - 1);
+    final o = (y * pv.width + x) * 4;
+    final l = (.299 * pv.pixels[o] + .587 * pv.pixels[o + 1] + .114 * pv.pixels[o + 2]) / 255;
+    return l > .62 ? 1 : 0;
+  }
+
+  // ── Xóa vật: vùng chọn ──
+  /// Mặt nạ vùng cần xóa, cùng cỡ ảnh xem trước (0..1).
+  Float32List? eraseMask;
+  RgbaImage? eraseOverlay;
+  int _maskVersion = 0;
+
+  void _ensureMask(RgbaImage pv) {
+    if (eraseMask == null || eraseMask!.length != pv.width * pv.height) eraseMask = Float32List(pv.width * pv.height);
+  }
+
+  /// Tô (hoặc tẩy) một nét cọ tại (u, v) 0..1; [radius] tính theo pixel ảnh xem trước.
+  void paintMask(double u, double v, double radius, {bool erase = false}) {
+    final pv = photo?.loaded?.preview;
+    if (pv == null) return;
+    _ensureMask(pv);
+    final m = eraseMask!;
+    final cx = u * pv.width, cy = v * pv.height;
+    if (erase) {
+      final x0 = (cx - radius).floor().clamp(0, pv.width - 1), x1 = (cx + radius).ceil().clamp(0, pv.width - 1);
+      final y0 = (cy - radius).floor().clamp(0, pv.height - 1), y1 = (cy + radius).ceil().clamp(0, pv.height - 1);
+      for (var y = y0; y <= y1; y++) {
+        for (var x = x0; x <= x1; x++) {
+          if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius * radius) m[y * pv.width + x] = 0;
+        }
+      }
+    } else {
+      stampCircle(m, pv.width, pv.height, cx, cy, radius, soft: .05);
+    }
+    _refreshOverlay(pv);
+  }
+
+  /// Chấm chọn: chọn người (nếu chấm vào người) hoặc vùng cùng màu quanh điểm chấm.
+  Future<void> selectAt(double u, double v) async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) return;
+    _ensureMask(pv);
+    final grow = (ph.params['erase.grow'] ?? 8).round();
+    final pose = ph.ai?.pose;
+    final sel = await compute(_regionSelect, (pv, u, v, grow, pose));
+    final m = eraseMask!;
+    for (var i = 0; i < m.length; i++) {
+      if (sel[i] > m[i]) m[i] = sel[i];
+    }
+    _refreshOverlay(pv);
+  }
+
+  void clearSelection() {
+    eraseMask = null;
+    eraseOverlay = null;
+    notifyListeners();
+  }
+
+  void _refreshOverlay(RgbaImage pv) {
+    final m = eraseMask!;
+    final px = Uint8List(pv.width * pv.height * 4);
+    for (var i = 0, o = 0; i < m.length; i++, o += 4) {
+      if (m[i] <= 0) continue;
+      px[o] = 232;
+      px[o + 1] = 72;
+      px[o + 2] = 96;
+      px[o + 3] = (m[i] * 150).round();
+    }
+    eraseOverlay = RgbaImage(pv.width, pv.height, px);
+    _maskVersion++;
+    notifyListeners();
+  }
+
+  int get maskVersion => _maskVersion;
+
+  /// Xóa vùng đã chọn bằng AI (MI-GAN) và thêm miếng vá vào ảnh.
+  Future<void> eraseSelection() async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    final m = eraseMask;
+    if (ph == null || pv == null || m == null || !m.any((v) => v > .5)) {
+      _say('Tô hoặc chấm chọn vật cần xóa trước.');
+      return;
+    }
+    busy = true;
+    notifyListeners();
+    try {
+      // Xóa trên ảnh đã có các miếng vá trước đó.
+      final base = await compute(_withPatches, (pv, ph.extras.patches));
+      final patch = await AiModels.instance.inpaint(base, m);
+      if (patch == null) return;
+      _snapshot(ph);
+      ph.extras.patches = [...ph.extras.patches, patch];
+      eraseMask = null;
+      eraseOverlay = null;
+      eraseBase = null;
+      _schedule(ph);
+    } catch (e) {
+      _say('Không xóa được: $e');
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Ảnh gốc + các miếng vá (hiện khi đang ở công cụ Xóa vật, để tọa độ chấm khớp ảnh gốc).
+  RgbaImage? eraseBase;
+  Object? _eraseBaseFor;
+
+  Future<RgbaImage?> eraseView() async {
+    final ph = photo;
+    final pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) return null;
+    if (ph.extras.patches.isEmpty) return pv;
+    final key = Object.hashAll([pv, ...ph.extras.patches]);
+    if (eraseBase != null && _eraseBaseFor == key) return eraseBase;
+    eraseBase = await compute(_withPatches, (pv, ph.extras.patches));
+    _eraseBaseFor = key;
+    notifyListeners();
+    return eraseBase;
+  }
+
+  /// Chấm điểm xám: [u], [v] là vị trí 0..1 trên ảnh.
+  void pickGray(double u, double v) {
+    final ph = photo;
+    // Lấy màu trên ảnh đã cắt xoay (đúng chỗ người dùng chạm), trước bước màu.
+    final pv = ph?._full.geo ?? ph?.loaded?.preview;
+    if (ph == null || pv == null) return;
+    final x = (u * (pv.width - 1)).round(), y = (v * (pv.height - 1)).round();
+    var r = 0.0, g = 0.0, b = 0.0, n = 0;
+    for (var dy = -3; dy <= 3; dy++) {
+      for (var dx = -3; dx <= 3; dx++) {
+        final xx = (x + dx).clamp(0, pv.width - 1), yy = (y + dy).clamp(0, pv.height - 1);
+        final o = (yy * pv.width + xx) * 4;
+        r += toLinear(pv.pixels[o] / 255);
+        g += toLinear(pv.pixels[o + 1] / 255);
+        b += toLinear(pv.pixels[o + 2] / 255);
+        n++;
+      }
+    }
+    _snapshot(ph);
+    neutralizeLinear(r / n, g / n, b / n).forEach((k, val) => ph.params['norm.$k'] = val);
+    _schedule(ph);
+  }
+
+  Future<void> setReference(String path) async {
+    try {
+      final l = await loadPhoto(path);
+      reference = l.preview;
+      referenceName = path.split(Platform.pathSeparator).last;
+      notifyListeners();
+      final t = toolById('match');
+      await runPrimary(t);
+    } catch (e) {
+      _say('Không mở được ảnh mẫu: $e');
+    }
+  }
+
+  // ── Lô ảnh ──
+  /// Chỉ đúng với từng ảnh, không chép sang ảnh khác: cắt xoay, xóa vật, vùng chỉnh, chữ.
+  static const perPhotoTools = {'crop', 'transform', 'erase', 'local', 'text'};
+
+  void _putLook(Photo ph, (ParamMap, Extras) look) {
+    _snapshot(ph);
+    bool own(String k) => perPhotoTools.contains(k.split('.').first);
+    ph.params
+      ..removeWhere((k, _) => !own(k))
+      ..addAll({for (final e in look.$1.entries) if (!own(e.key)) e.key: e.value});
+    final x = look.$2.copy();
+    ph.extras = x
+      ..patches = ph.extras.patches
+      ..texts = ph.extras.texts;
+    ph.edited = DateTime.now();
+    ph.stale = true;
+  }
+
+  void copySettings() {
+    final ph = photo;
+    if (ph == null) return;
+    clipboard = (Map.of(ph.params), ph.extras.copy());
+    _say('Đã sao chép chỉnh sửa của ${ph.name}.');
+  }
+
+  /// Chỉnh sửa của ảnh lưu gần nhất, để dùng lại cho ảnh sau bằng một chạm.
+  (ParamMap, Extras)? lastLook;
+
+  void _applyLook((ParamMap, Extras)? look, Iterable<int> to) {
+    if (look == null) return;
+    final idx = [for (final i in to) if (i >= 0 && i < photos.length) i];
+    final others = <Photo>[];
+    for (final i in idx) {
+      _putLook(photos[i], look);
+      if (i == current) {
+        _schedule(photos[i]);
+      } else {
+        others.add(photos[i]);
+      }
+    }
+    unawaited(() async {
+      for (final ph in others) {
+        await _thumbFromBase(ph);
+        notifyListeners();
+      }
+    }());
+    _say(idx.length > 1 ? 'Đã áp chỉnh sửa cho ${idx.length} ảnh.' : 'Đã áp chỉnh sửa.');
+  }
+
+  void pasteSettings({Iterable<int>? to}) => _applyLook(clipboard, to ?? [current]);
+
+  void useLastLook() => _applyLook(lastLook, [current]);
+
+  /// Áp chỉnh sửa của ảnh đang xem cho mọi ảnh còn lại.
+  void applyToAll() {
+    final ph = photo;
+    if (ph == null) return;
+    _applyLook((Map.of(ph.params), ph.extras.copy()), [for (var i = 0; i < photos.length; i++) if (i != current) i]);
+  }
+
+  /// Bỏ mọi chỉnh sửa của ảnh đang xem (hoàn tác được).
+  void resetPhoto() {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    ph.params = {};
+    ph.extras = Extras();
+    _schedule(ph);
+  }
+
+  /// Đồng bộ các công cụ [toolIds] từ ảnh đang xem sang các ảnh đã chọn.
+  void syncTo(Set<String> toolIds) {
+    final src = photo;
+    if (src == null) return;
+    for (final i in selected) {
+      if (i == current) continue;
+      final ph = photos[i];
+      _snapshot(ph);
+      ph.params.removeWhere((k, _) => toolIds.contains(k.split('.').first));
+      src.params.forEach((k, v) {
+        if (toolIds.contains(k.split('.').first)) ph.params[k] = v;
+      });
+      final x = src.extras.copy();
+      if (toolIds.contains('curve')) ph.extras.curveRgb = x.curveRgb;
+      if (toolIds.contains('mixer')) ph.extras.mixer = x.mixer;
+      if (toolIds.contains('grading')) ph.extras.grading = x.grading;
+      if (toolIds.contains('preset')) ph.extras.lut = x.lut;
+      if (toolIds.contains('match')) ph.extras.match = x.match;
+      ph.stale = true;
+      unawaited(_thumbFromBase(ph).then((_) => notifyListeners()));
+    }
+    _say('Đã đồng bộ cho ${selected.where((i) => i != current).length} ảnh.');
+  }
+
+  // ── Preset ──
+  void applyPreset(int i) {
+    final ph = photo;
+    presetIndex = i;
+    if (ph == null) {
+      notifyListeners();
+      return;
+    }
+    _snapshot(ph);
+    final pr = presets[i];
+    final own = pr.full ? _lookTools : const {'basic', 'preset'};
+    ph.params
+      ..removeWhere((k, _) => own.contains(k.split('.').first))
+      ..addAll(pr.params);
+    final x = pr.extras.copy();
+    ph.extras.lut = x.lut;
+    if (pr.full) {
+      ph.extras
+        ..curveRgb = x.curveRgb
+        ..curveR = x.curveR
+        ..curveG = x.curveG
+        ..curveB = x.curveB
+        ..mixer = x.mixer
+        ..grading = x.grading;
+    }
+    _schedule(ph);
+  }
+
+  /// Các công cụ tạo nên một "look" (lưu được thành preset).
+  static const _lookTools = {'basic', 'preset', 'curve', 'mixer', 'grading', 'calib', 'effects', 'detail', 'frame'};
+
+  /// Ảnh nhỏ xem trước từng preset trên ảnh đang chỉnh.
+  final Map<UserPreset, RgbaImage> presetPreviews = {};
+  RgbaImage? _presetPvOf;
+  bool _presetPvBusy = false;
+
+  Future<void> ensurePresetPreviews() async {
+    final base = photo?.baseThumb;
+    if (base == null || _presetPvBusy) return;
+    if (!identical(base, _presetPvOf)) {
+      presetPreviews.clear();
+      _presetPvOf = base;
+    }
+    final todo = [for (final p in presets) if (!presetPreviews.containsKey(p)) p];
+    if (todo.isEmpty) return;
+    _presetPvBusy = true;
+    for (final p in todo) {
+      try {
+        presetPreviews[p] = await renderPreview(base, p.params, p.extras);
+      } catch (_) {
+        presetPreviews[p] = base;
+      }
+    }
+    _presetPvBusy = false;
+    notifyListeners();
+  }
+
+  // ── Chữ trên ảnh ──
+  int? selectedText;
+
+  TextItem? get currentText {
+    final t = photo?.extras.texts;
+    final i = selectedText;
+    return t == null || i == null || i < 0 || i >= t.length ? null : t[i];
+  }
+
+  void addText(String text) {
+    final ph = photo;
+    if (ph == null || text.trim().isEmpty) return;
+    _snapshot(ph);
+    final last = ph.extras.texts.isEmpty ? null : ph.extras.texts.last;
+    ph.extras.texts.add(TextItem(text.trim(), y: last == null ? .5 : (last.y + .12).clamp(.08, .92), font: last?.font ?? 0, color: last?.color ?? 0xFFFFFFFF));
+    selectedText = ph.extras.texts.length - 1;
+    notifyListeners();
+  }
+
+  /// Sửa chữ đang chọn; [record] = ghi một bước hoàn tác.
+  void editText(void Function(TextItem t) fn, {bool record = true}) {
+    final ph = photo, t = currentText;
+    if (ph == null || t == null) return;
+    if (record) _snapshot(ph);
+    fn(t);
+    notifyListeners();
+  }
+
+  void removeText() {
+    final ph = photo, i = selectedText;
+    if (ph == null || i == null || i >= ph.extras.texts.length) return;
+    _snapshot(ph);
+    ph.extras.texts.removeAt(i);
+    selectedText = null;
+    notifyListeners();
+  }
+
+  void selectText(int? i) {
+    selectedText = i;
+    notifyListeners();
+  }
+
+  // ── Bộ lọc dựng sẵn ──
+  int get filterIndex => (photo?.params['preset.filter'] ?? 0).round();
+
+  void applyFilter(int i) {
+    final ph = photo;
+    if (ph == null) return;
+    _snapshot(ph);
+    ph.extras.lut = filterLut(i);
+    if (i <= 0) {
+      ph.params.remove('preset.filter');
+    } else {
+      ph.params['preset.filter'] = i.toDouble();
+      ph.params.putIfAbsent('preset.amount', () => 80);
+    }
+    _schedule(ph);
+  }
+
+  /// Ảnh nhỏ xem trước các bộ lọc trên ảnh đang chỉnh (tính lại khi ảnh đổi).
+  List<RgbaImage>? filterPreviews;
+  RgbaImage? _thumbsOf;
+  bool _thumbsBusy = false;
+
+  void ensureFilterPreviews() {
+    final ph = photo;
+    final src = ph?.loaded?.preview;
+    if (src == null || _thumbsBusy || identical(_thumbsOf, src)) return;
+    _thumbsBusy = true;
+    _thumbsOf = src;
+    _filterThumbs(src).then((t) {
+      filterPreviews = t;
+      _thumbsBusy = false;
+      notifyListeners();
+    }, onError: (_) {
+      _thumbsBusy = false;
+    });
+  }
+
+  void saveLook(String name) {
+    final ph = photo;
+    if (ph == null) return;
+    final x = ph.extras.copy()
+      ..match = null
+      ..patches = []
+      ..texts = [];
+    presets.add(UserPreset(name, Map.of(ph.params)..removeWhere((k, _) => !_lookTools.contains(k.split('.').first)), x, mine: true, swatch: 0xFFA88A7A, full: true));
+    presetIndex = presets.length - 1;
+    unawaited(_savePresets());
+    _say('Đã lưu "$name" vào Bộ lọc › Của tôi.');
+  }
+
+  void removePreset(int i) {
+    if (!presets[i].mine) return;
+    presetPreviews.remove(presets.removeAt(i));
+    presetIndex = 0;
+    unawaited(_savePresets());
+    notifyListeners();
+  }
+
+  Future<File> _presetFile() async => File('${(await _appDir()).path}/presets.json');
+
+  Future<void> _savePresets() async {
+    try {
+      final st = await _store();
+      final json = jsonEncode([
+        for (final p in presets)
+          if (p.mine) {'name': p.name, 'swatch': p.swatch, 'full': p.full, ...st.toJson(p.params, p.extras)}
+      ]);
+      await st.settle();
+      await _writeSafely(await _presetFile(), json);
+    } catch (_) {}
+  }
+
+  Future<void> _loadPresets() async {
+    try {
+      final f = await _presetFile();
+      if (!f.existsSync()) return;
+      final st = await _store();
+      for (final e in (jsonDecode(await f.readAsString()) as List).cast<Map>()) {
+        final (p, x) = st.fromJson(e);
+        presets.add(UserPreset(e['name'] as String, p, x, mine: true, swatch: e['swatch'] as int, full: e['full'] == true));
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void importCube(String name, String text) {
+    try {
+      final lut = CubeLut.parse(text);
+      presets.add(UserPreset(lut.title.isEmpty ? name : lut.title, {}, Extras(lut: lut), mine: true, swatch: 0xFF8F7A6C));
+      applyPreset(presets.length - 1);
+      unawaited(_savePresets());
+    } catch (e) {
+      _say(e is FormatException ? e.message : 'Không đọc được file LUT.');
+    }
+  }
+
+  void importXmp(String name, String text) {
+    try {
+      final x = XmpPreset.parse(text, fallbackName: name);
+      presets.add(UserPreset(x.name, x.params, x.extras, mine: true, swatch: 0xFF9C8A7E, full: true));
+      applyPreset(presets.length - 1);
+      unawaited(_savePresets());
+      _say('Đã nhập preset "${x.name}" (${x.params.length} thông số).');
+    } catch (e) {
+      _say(e is FormatException ? e.message : 'Không đọc được file .xmp.');
+    }
+  }
+
+  String exportCube() {
+    final ph = photo;
+    return ColorPipeline(ph?.params ?? {}, ph?.extras ?? Extras()).toCube();
+  }
+
+  /// Lựa chọn lưu ảnh, nhớ cho lần sau. [saveEdge] = cạnh dài tối đa, 0 = giữ cỡ gốc.
+  int saveQuality = 95, saveEdge = 0;
+
+  Future<void> setSaveOptions({int? quality, int? edge}) async {
+    saveQuality = quality ?? saveQuality;
+    saveEdge = edge ?? saveEdge;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt('exportQuality', saveQuality);
+    await sp.setInt('exportEdge', saveEdge);
+  }
+
+  Future<void> _exportOne(Photo ph, String out, {bool keepPlace = true}) async {
+    final ai = _usesAi(ph.params) ? await _analyze(ph) : null;
+    final texts = ph.extras.texts;
+    await exportJpeg(ph.path, out, ph.params, ph.extras, quality: saveQuality, ai: ai, maxEdge: saveEdge, keepPlace: keepPlace, post: texts.isEmpty ? null : (im) => composeTexts(im, texts));
+  }
+
+  /// [keepPlace] = false: bỏ vị trí GPS khỏi ảnh (khi chia sẻ).
+  Future<String?> exportCurrent(String outPath, {bool keepPlace = true}) async {
+    final ph = photo;
+    if (ph == null) return null;
+    busy = true;
+    notifyListeners();
+    try {
+      await _exportOne(ph, outPath, keepPlace: keepPlace);
+      if (ph.touchedTools.isNotEmpty) lastLook = (Map.of(ph.params), ph.extras.copy());
+      return outPath;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Tên tệp xuất của ảnh: tên gốc + "-whale".
+  static String exportName(Photo ph) => '${ph.name.contains('.') ? ph.name.substring(0, ph.name.lastIndexOf('.')) : ph.name}-whale';
+
+  /// Tiến độ xuất cả lô (null = không xuất).
+  ({int done, int total})? batch;
+  bool _stopBatch = false;
+  void stopBatch() => _stopBatch = true;
+
+  /// Xuất mọi ảnh trong lô (hoặc ảnh đã chọn) ra thư mục [dir]. Trả về (số ảnh xong, số ảnh lỗi).
+  Future<(int, int)> exportAll(String dir, {bool onlySelected = false, Future<void> Function(String path)? onSaved}) async {
+    final idx = onlySelected && selected.isNotEmpty ? (selected.toList()..sort()) : List.generate(photos.length, (i) => i);
+    final list = [for (final i in idx) photos[i]];
+    busy = true;
+    _stopBatch = false;
+    var done = 0, failed = 0;
+    try {
+      for (final ph in list) {
+        batch = (done: done + failed, total: list.length);
+        notifyListeners();
+        if (_stopBatch) break;
+        try {
+          var out = '$dir${Platform.pathSeparator}${exportName(ph)}.jpg';
+          for (var k = 2; File(out).existsSync(); k++) {
+            out = '$dir${Platform.pathSeparator}${exportName(ph)}-$k.jpg';
+          }
+          await _exportOne(ph, out);
+          await onSaved?.call(out);
+          done++;
+        } catch (_) {
+          failed++; // một ảnh lỗi không làm dừng cả lô
+        }
+      }
+    } finally {
+      busy = false;
+      batch = null;
+      notifyListeners();
+    }
+    return (done, failed);
+  }
+
+  // ── Tự lưu tiến trình ──
+  // Điện thoại: ảnh chọn từ thư viện nằm trong thư mục tạm, iOS có thể xóa bất cứ lúc nào,
+  // nên chép vào thư mục của app. Mọi thay đổi được ghi vào autosave.serene sau 1,5 giây.
+  Timer? _saveTimer;
+  bool _restoring = false;
+
+  EditsStore? _edits;
+  Future<EditsStore> _store() async => _edits ??= EditsStore(Directory('${(await _appDir()).path}/data'));
+
+  /// Ghi ra tệp tạm rồi đổi tên: app bị tắt giữa chừng không làm hỏng bản đang có.
+  static Future<void> _writeSafely(File f, String text) async {
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(text, flush: true);
+    await tmp.rename(f.path);
+  }
+
+  /// Ghi ngay (gọi khi app chuyển xuống nền).
+  Future<void> flush() async {
+    if (_saveTimer?.isActive != true) return;
+    _saveTimer!.cancel();
+    await _autosave();
+  }
+
+  static Future<Directory> _appDir() async {
+    final d = Directory('${(await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}SERENE');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  Future<List<String>> _keepCopies(List<String> paths) async {
+    if (!(Platform.isIOS || Platform.isAndroid)) return paths;
+    try {
+      final dir = Directory('${(await _appDir()).path}${Platform.pathSeparator}photos');
+      if (!dir.existsSync()) dir.createSync();
+      final out = <String>[];
+      for (final p in paths) {
+        if (p.startsWith(dir.path)) {
+          out.add(p);
+          continue;
+        }
+        final name = p.split(Platform.pathSeparator).last;
+        var dst = '${dir.path}${Platform.pathSeparator}$name';
+        for (var k = 1; File(dst).existsSync(); k++) {
+          dst = '${dir.path}${Platform.pathSeparator}${k}_$name';
+        }
+        // Tệp tạm của bộ chọn ảnh thì chuyển hẳn sang (không tốn chỗ gấp đôi).
+        final temp = p.contains('/tmp/') || p.contains('/cache/');
+        try {
+          if (!temp) throw const FileSystemException();
+          await File(p).rename(dst);
+        } on FileSystemException {
+          await File(p).copy(dst);
+        }
+        out.add(dst);
+      }
+      return out;
+    } catch (_) {
+      return paths;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _saveTimer?.cancel();
+    _settle?.cancel();
+    super.dispose();
+  }
+
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return; // việc chạy nền xong sau khi đã đóng
+    super.notifyListeners();
+    if (_restoring) return;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 1500), _autosave);
+  }
+
+  Future<void> _autosave() async {
+    try {
+      final f = File('${(await _appDir()).path}${Platform.pathSeparator}autosave.serene');
+      if (photos.isEmpty) {
+        if (f.existsSync()) f.deleteSync();
+        if (Platform.isIOS || Platform.isAndroid) _cleanCopies();
+        return;
+      }
+      final st = await _store();
+      final json = projectJson(store: st);
+      await st.settle();
+      await _writeSafely(f, json);
+    } catch (_) {}
+  }
+
+  /// Xóa bản chép của ảnh không còn trong danh sách.
+  Future<void> _cleanCopies() async {
+    final dir = Directory('${(await _appDir()).path}${Platform.pathSeparator}photos');
+    if (!dir.existsSync()) return;
+    final keep = {for (final ph in photos) ph.path};
+    for (final f in dir.listSync().whereType<File>()) {
+      if (!keep.contains(f.path)) f.deleteSync();
+    }
+  }
+
+  /// Mở lại ảnh và chỉnh sửa của lần trước (gọi khi mở app).
+  Future<void> restore() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      saveQuality = sp.getInt('exportQuality') ?? 95;
+      saveEdge = sp.getInt('exportEdge') ?? 0;
+    } catch (_) {}
+    await _loadPresets();
+    try {
+      final dir = await _appDir();
+      final f = File('${dir.path}${Platform.pathSeparator}autosave.serene');
+      if (!f.existsSync()) return;
+      final text = await f.readAsString();
+      final m = jsonDecode(text) as Map<String, dynamic>;
+      // iOS đổi đường dẫn thư mục app sau mỗi lần cài lại / cập nhật: tìm ảnh theo tên trong thư mục hiện tại.
+      m['photos'] = [
+        for (final e in (m['photos'] as List).cast<Map<String, dynamic>>())
+          if (_findPhoto(e['path'] as String, dir) case final p?) {...e, 'path': p}
+      ];
+      _restoring = true;
+      await _loadProject(m, await _store());
+      final pf = await _presetFile();
+      (await _store()).clean([text, if (pf.existsSync()) await pf.readAsString()]);
+    } catch (_) {
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  static String? _findPhoto(String path, Directory dir) {
+    if (File(path).existsSync()) return path;
+    final here = '${dir.path}${Platform.pathSeparator}photos${Platform.pathSeparator}${path.split(RegExp(r'[/\\]')).last}';
+    return File(here).existsSync() ? here : null;
+  }
+
+  // ── Dự án (.serene) ──
+  /// [store] = null: nhúng mọi dữ liệu vào tệp (mang sang máy khác được).
+  String projectJson({EditsStore? store}) {
+    final st = store ?? EditsStore(Directory.systemTemp);
+    final embed = store == null;
+    return jsonEncode({
+      'app': 'SERENE',
+      'version': 2,
+      'current': current,
+      if (lastLook case final l?) 'last': st.toJson(l.$1, l.$2.copy()..patches = [], embed: embed),
+      'photos': [
+        for (final ph in photos) {'path': ph.path, 'edited': ph.edited.millisecondsSinceEpoch, ...st.toJson(ph.params, ph.extras, embed: embed)}
+      ],
+    });
+  }
+
+  Future<void> loadProject(String json) async => _loadProject(jsonDecode(json) as Map<String, dynamic>, await _store());
+
+  Future<void> _loadProject(Map<String, dynamic> m, EditsStore st) async {
+    photos.clear();
+    selected.clear();
+    _recent.clear();
+    current = -1;
+    for (final e in (m['photos'] as List).cast<Map<String, dynamic>>()) {
+      final ph = Photo(e['path'] as String);
+      final (p, x) = st.fromJson(e);
+      ph.params = p;
+      ph.extras = x;
+      if (e['edited'] case final int t) ph.edited = DateTime.fromMillisecondsSinceEpoch(t);
+      photos.add(ph);
+    }
+    if (m['last'] case final Map l) lastLook = st.fromJson(l);
+    current = photos.isEmpty ? -1 : ((m['current'] as num?)?.toInt() ?? 0).clamp(0, photos.length - 1);
+    notifyListeners();
+    // Chỉ đọc ảnh nhỏ; ảnh nào mở ra mới nạp bản xem trước.
+    unawaited(_loadThumbs(List.of(photos)));
+  }
+
+  // ── Vẽ lại ──
+  Photo? _want;
+  bool _wantDraft = false;
+  Future<void>? _pump;
+  Timer? _settle;
+
+  /// Vẽ lại [ph]. [live] = đang kéo: ảnh nặng thì vẽ bản nửa cỡ cho kịp tay, dừng tay thì vẽ đủ nét.
+  void _schedule(Photo ph, {bool live = false}) {
+    ph.rendered ??= ph.loaded?.preview;
+    ph.stale = true;
+    _settle?.cancel();
+    if (live) {
+      _settle = Timer(const Duration(milliseconds: 140), () {
+        if (identical(ph, photo)) unawaited(_render(ph));
+      });
+    }
+    unawaited(_render(ph, draft: live && _fullMs > 40));
+    notifyListeners();
+  }
+
+  /// Thời gian vẽ đủ nét gần nhất (ms), để biết máy có cần bản nháp khi kéo không.
+  int _fullMs = 0;
+
+  /// Yêu cầu vẽ mới nhất thắng: các yêu cầu cũ chưa kịp chạy bị bỏ qua.
+  Future<void> _render(Photo ph, {bool draft = false}) {
+    _want = ph;
+    _wantDraft = draft;
+    return _pump ??= () async {
+      try {
+        while (_want != null) {
+          final p = _want!, d = _wantDraft;
+          _want = null;
+          try {
+            await _renderOnce(p, d);
+          } catch (e, st) {
+            debugPrint('Vẽ ảnh lỗi: $e\n$st');
+          }
+        }
+      } finally {
+        _pump = null;
+      }
+    }();
+  }
+
+  /// Khi đang cắt: bỏ khung cắt và khung viền để thấy cả ảnh.
+  ParamMap _viewParams(Photo ph) {
+    final p = Map.of(ph.params);
+    if (cropping && identical(ph, photo)) {
+      p.removeWhere((k, _) => k.startsWith('frame.') || const {'crop.l', 'crop.t', 'crop.r', 'crop.b', 'crop.ratio'}.contains(k));
+    }
+    return p;
+  }
+
+  Future<void> _renderOnce(Photo ph, bool draft) async {
+    final pv = ph.loaded?.preview;
+    if (pv == null) return;
+    final w = Stopwatch()..start();
+    final params = _viewParams(ph), extras = ph.extras.copy();
+    final now = _print(ph.params, ph.extras), crop = cropping;
+    final src = draft ? ph._half ??= await _shrinkBg(pv, previewMaxSide ~/ 2) : pv;
+    final st = draft ? ph._draft : ph._full;
+    final dk = _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
+    if (st.detailKey != dk || st.detail == null) {
+      st.detail = await renderDetail(src, params, extras.patches, ph.ai);
+      st.detailKey = dk;
+      st.geoKey = null;
+    }
+    final gk = _keyOf(params, isGeometryKey, const []);
+    if (st.geoKey != gk || st.geo == null) {
+      st.geo = await renderGeometry(st.detail!, params);
+      st.geoKey = gk;
+    }
+    final out = await renderPreview(st.geo!, params, extras);
+    if (ph.loaded == null) return; // ảnh đã được trả bộ nhớ trong lúc vẽ
+    ph.rendered = out;
+    ph.wholeFrame = crop;
+    if (!draft) {
+      _fullMs = w.elapsedMilliseconds;
+      if (_print(ph.params, ph.extras) == now && !crop) {
+        ph.stale = false;
+        ph.thumb = await _shrinkBg(out, thumbMaxSide);
+      }
+    }
+    notifyListeners();
+  }
+
+  static String _keyOf(ParamMap p, bool Function(String) want, List<int> more) {
+    final ks = p.keys.where(want).toList()..sort();
+    return [for (final k in ks) '$k=${p[k]}', ...more].join(';');
+  }
+
+  void _say(String m) {
+    message = m;
+    notifyListeners();
+  }
+
+  String? takeMessage() {
+    final m = message;
+    message = null;
+    return m;
+  }
+}
+
+// ── Hàm chạy nền (compute) ──
+
+Future<List<RgbaImage>> _filterThumbs(RgbaImage im) => Isolate.run(() => filterThumbs(im));
+
+Future<RgbaImage> _shrinkBg(RgbaImage im, int side) => Isolate.run(() => shrink(im, side));
+
+MatchTransfer _matchOf((RgbaImage, RgbaImage, double) a) => MatchTransfer.from(a.$1, a.$2)..lut(a.$3);
+
+(Map<String, double>, Map<String, double>) _autoLight((RgbaImage, double) a) => (autoNormalize(a.$1, keep: a.$2), autoBasic(a.$1));
+
+RgbaImage _withPatches((RgbaImage, List<ErasePatch>) a) {
+  final pl = Planes.of(a.$1);
+  for (final p in a.$2) {
+    p.applyTo(pl);
+  }
+  return pl.toImage();
+}
+
+/// Ước lượng mức nhiễu (độ lệch chuẩn ở vùng phẳng) 0..~0.05.
+double _noiseLevel(RgbaImage img) {
+  final pl = Planes.of(img);
+  final y = pl.luma();
+  final yb = boxBlur(y, pl.w, pl.h, 1);
+  final d = <double>[];
+  for (var i = 0; i < y.length; i += 7) {
+    d.add((y[i] - yb[i]).abs());
+  }
+  d.sort();
+  return d[d.length ~/ 2] * 1.4826;
+}
+
+/// Bù tối góc: so độ sáng các góc với vùng giữa.
+double _vignetteFix(RgbaImage img) {
+  final w = img.width, h = img.height, px = img.pixels;
+  double mean(int x0, int y0, int x1, int y1) {
+    var s = 0.0, n = 0;
+    for (var y = y0; y < y1; y += 2) {
+      for (var x = x0; x < x1; x += 2) {
+        final o = (y * w + x) * 4;
+        s += px[o] + px[o + 1] + px[o + 2];
+        n++;
+      }
+    }
+    return s / math.max(1, n);
+  }
+
+  final cw = w ~/ 8, chh = h ~/ 8;
+  final center = mean(w * 3 ~/ 8, h * 3 ~/ 8, w * 5 ~/ 8, h * 5 ~/ 8);
+  final corners = (mean(0, 0, cw, chh) + mean(w - cw, 0, w, chh) + mean(0, h - chh, cw, h) + mean(w - cw, h - chh, w, h)) / 4;
+  if (corners <= 0) return 0;
+  return ((center / corners - 1) * 60).clamp(0.0, 50.0).roundToDouble();
+}
+
+/// Chọn vùng: chấm vào người → mặt nạ người; chỗ khác → vùng cùng màu nối liền quanh điểm.
+Float32List _regionSelect((RgbaImage, double, double, int, PoseInfo?) a) {
+  final (img, u, v, grow, pose) = a;
+  final w = img.width, h = img.height, px = img.pixels;
+  final out = Float32List(w * h);
+  if (pose != null) {
+    final mv = sampleBilinear(pose.mask, pose.mw, pose.mh, u * pose.mw - .5, v * pose.mh - .5);
+    if (mv > .5) {
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final m = sampleBilinear(pose.mask, pose.mw, pose.mh, x / w * pose.mw - .5, y / h * pose.mh - .5);
+          out[y * w + x] = m > .4 ? 1 : 0;
+        }
+      }
+      return _grow(out, w, h, grow + 4);
+    }
+  }
+  final sx = (u * w).round().clamp(0, w - 1), sy = (v * h).round().clamp(0, h - 1);
+  final o0 = (sy * w + sx) * 4;
+  final r0 = px[o0], g0 = px[o0 + 1], b0 = px[o0 + 2];
+  final maxR = math.max(w, h) * .2;
+  const tol = 38;
+  final stack = <int>[sy * w + sx];
+  out[sy * w + sx] = 1;
+  while (stack.isNotEmpty) {
+    final i = stack.removeLast();
+    final x = i % w, y = i ~/ w;
+    for (final (dx, dy) in const [(1, 0), (-1, 0), (0, 1), (0, -1)]) {
+      final nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      final j = ny * w + nx;
+      if (out[j] > 0) continue;
+      if ((nx - sx) * (nx - sx) + (ny - sy) * (ny - sy) > maxR * maxR) continue;
+      final o = j * 4;
+      if ((px[o] - r0).abs() + (px[o + 1] - g0).abs() + (px[o + 2] - b0).abs() > tol * 2) continue;
+      out[j] = 1;
+      stack.add(j);
+    }
+  }
+  return _grow(out, w, h, grow);
+}
+
+Float32List _grow(Float32List m, int w, int h, int px) {
+  if (px <= 0) return m;
+  final b = boxBlur(m, w, h, px);
+  for (var i = 0; i < b.length; i++) {
+    b[i] = b[i] > .02 ? 1 : 0;
+  }
+  return b;
+}
+
+double _tiltFor((RgbaImage, int) a) => estimateTilt(a.$1, mode: a.$2);
