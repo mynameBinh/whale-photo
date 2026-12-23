@@ -20,12 +20,14 @@ import '../video/exporter.dart';
 import '../video/media.dart';
 import '../video/music.dart' show BeatGrid;
 import '../video/notes.dart';
+import '../video/project_store.dart' show Recorded;
 import '../video/scenes.dart';
 import '../video/templates.dart';
 import '../video/video_state.dart';
 import '../widgets/common.dart';
 import '../widgets/video_panels.dart';
 import '../widgets/video_timeline.dart';
+import '../widgets/ic.dart';
 
 /// Chọn ảnh và clip từ máy (thư viện ảnh trên điện thoại, hộp chọn tệp trên máy tính).
 Future<List<String>> pickVideoMedia() async {
@@ -65,14 +67,11 @@ Future<void> newVideoProject(BuildContext context) async {
 Future<void> openVideoProject(BuildContext context, String id) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(projectId: id)));
 
-/// Một đoạn vừa quay trong app: tệp và lúc bấm quay.
-typedef Recorded = ({String path, DateTime at});
-
 class VideoEditorScreen extends StatelessWidget {
   const VideoEditorScreen({super.key, this.paths = const [], this.recorded = const [], this.projectId, this.templateId = 'cut'});
   final List<String> paths;
 
-  /// Các đoạn vừa quay: vào timeline nguyên độ dài, giữ giờ quay để điền vào chữ daily.
+  /// Các đoạn vừa quay: thêm vào daily [projectId] (null thì tạo daily mới), nguyên độ dài, giữ giờ quay.
   final List<Recorded> recorded;
   final String? projectId;
   final String templateId;
@@ -81,35 +80,42 @@ class VideoEditorScreen extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider(
         create: (_) {
           final s = VideoState(templateId: templateId);
-          if (projectId != null) {
+          if (recorded.isNotEmpty) {
+            s.record(recorded, projectId: projectId);
+          } else if (projectId != null) {
             s.open(projectId!);
-          } else if (recorded.isNotEmpty) {
-            s.addMedia([for (final r in recorded) r.path], whole: true, own: true, shotAt: [for (final r in recorded) r.at]);
           } else {
             s.addMedia(paths);
           }
           return s;
         },
-        child: _VideoEditor(fresh: recorded.isNotEmpty),
+        child: const _VideoEditor(),
       );
 }
 
-/// Bảng công cụ mở đè lên phần dưới, cho cảnh hoặc chữ đang chọn.
-enum _Tool { none, speed, sound, frame, effect, motion, note, aspect }
+/// Bảng công cụ mở đè lên timeline. Nhóm đầu cho cả video, nhóm sau cho thứ đang chọn.
+enum _Tool {
+  none,
+  layout,
+  color,
+  aspect,
+  template,
+  music,
+  look,
+  ink,
+  anim,
+  speed,
+  sound,
+  frame,
+  effect,
+  motion;
 
-const _tabs = [
-  (Icons.view_timeline_outlined, 'Timeline'),
-  (Icons.dashboard_customize_outlined, 'Kiểu ghép'),
-  (Icons.auto_fix_high_outlined, 'Hiệu ứng'),
-  (Icons.title, 'Chữ'),
-  (Icons.music_note_outlined, 'Nhạc'),
-  (Icons.palette_outlined, 'Màu'),
-  (Icons.auto_awesome_mosaic_outlined, 'Mẫu'),
-];
+  bool get forNote => const {look, ink, anim}.contains(this);
+  bool get forClip => const {speed, sound, frame, effect, motion}.contains(this);
+}
 
 class _VideoEditor extends StatefulWidget {
-  const _VideoEditor({this.fresh = false});
-  final bool fresh;
+  const _VideoEditor();
   @override
   State<_VideoEditor> createState() => _VideoEditorState();
 }
@@ -122,8 +128,8 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   late final AppLifecycleListener _life;
   Duration _base = Duration.zero;
   double _from = 0;
-  int _tab = 0;
   _Tool _tool = _Tool.none;
+  NoteLook _look = NoteLook.subtitle;
   String? _soundKey, _mixSeen;
 
   /// Đang phát thử một đoạn: dừng ở đây rồi quay về chỗ cũ.
@@ -145,17 +151,6 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
       _pause();
       s.save();
     });
-    if (widget.fresh) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 5),
-          content: const Text('Đoạn vừa quay đã vào timeline.'),
-          action: SnackBarAction(label: 'Viết chữ', textColor: context.tk.accent, onPressed: () => _openTab(3)),
-        ));
-      });
-    }
   }
 
   @override
@@ -268,17 +263,10 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   }
 
   // ── Thao tác ──
-  void _openTab(int i) {
+  void _openTool(_Tool t) {
+    HapticFeedback.selectionClick();
     _pause();
     if (_s.cut != null) _s.pickCut(null);
-    setState(() {
-      _tab = i;
-      _tool = _Tool.none;
-    });
-  }
-
-  void _openTool(_Tool t) {
-    _pause();
     setState(() => _tool = t);
   }
 
@@ -296,26 +284,29 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
 
   void _split() {
     _pause();
-    if (_s.splitAt(_time.value)) {
-      HapticFeedback.mediumImpact();
-    } else {
-      final shot = _s.timeline.shotAt(_time.value);
-      showSereneMessage(context, shot != null && shot.items.length > 1 ? 'Cảnh ghép nhiều ảnh thì không tách giữa chừng được. Vào Kiểu ghép để tách từng ảnh.' : 'Đưa vạch phát vào giữa cảnh rồi bấm Tách.');
+    if (_s.splitAt(_time.value)) HapticFeedback.mediumImpact();
+  }
+
+  /// Thêm chữ ở vạch phát: vào gõ luôn, kiểu chọn ngay trong lúc gõ.
+  Future<void> _addNote() async {
+    _pause();
+    final s = _s;
+    if (s.duration <= 0) return;
+    final n = s.addNote(_look, _time.value);
+    if (await _typeNote(n, fresh: true)) {
+      _look = n.look;
+    } else if (mounted) {
+      s.removeNote(n);
     }
   }
 
-  Future<void> _addNote(NoteLook look) async {
+  Future<void> _chooseMusic() async {
     _pause();
-    final s = _s;
-    if (s.duration <= 0) return showSereneMessage(context, 'Thêm ảnh hoặc clip trước đã.');
-    final n = s.addNote(look, _time.value);
-    final ok = await _typeNote(n, fresh: true);
-    if (!mounted) return;
-    if (ok) {
-      setState(() => _tab = 0);
-    } else {
-      s.removeNote(n);
-    }
+    final s = _s, v = await pickMusicVideo();
+    if (v == null) return;
+    final before = s.music;
+    await s.musicFrom(v.$1, v.$2);
+    if (mounted && s.music != before) _restart();
   }
 
   Future<bool> _typeNote(TextNote n, {bool fresh = false}) async {
@@ -386,6 +377,13 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     if (shared != true) File(out).parent.delete(recursive: true).ignore();
   }
 
+  Future<void> _rename() async {
+    _pause();
+    final s = _s;
+    final v = await askName(context, 'Đặt tên', s.named ? s.name : '');
+    if (v != null && mounted) s.rename(v);
+  }
+
   void _fullScreen() => Navigator.of(context).push(PageRouteBuilder<void>(
         pageBuilder: (_, __, ___) => _FullScreen(state: _s, time: _time, playing: _playingNow, onToggle: _toggle, onSeek: _seek),
         transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
@@ -415,6 +413,13 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
         if (mounted) _startAudio(_time.value);
       });
     }
+    if (s.arrived case final m? when !s.preparing) {
+      s.arrived = null;
+      final at = s.shotOf(s.items.indexOf(m))?.start;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && at != null) _seek(at);
+      });
+    }
     final msg = s.message;
     if (msg != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -423,28 +428,34 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
         s.message = null;
       });
     }
+    // Thứ đang chỉnh không còn được chọn thì bảng của nó cũng đóng.
+    if (_tool.forNote && s.note == null || _tool.forClip && s.picked == null) _tool = _Tool.none;
     final wide = MediaQuery.sizeOf(context).width >= 900;
     final preview = _Preview(
       state: s,
       time: _time,
       playing: _playingNow,
-      framing: _tool == _Tool.frame ? s.picked : null,
       onToggle: _toggle,
       onPause: _pause,
       onType: _typeNote,
-      onAspect: () => _openTool(_tool == _Tool.aspect ? _Tool.none : _Tool.aspect),
       onFull: _fullScreen,
     );
-    final timeline = _TimelineTab(
-      time: _time,
-      onSeek: _seek,
-      onPause: _pause,
-      onAdd: _add,
-      onSplit: _split,
-      onTool: _openTool,
-      onTab: _openTab,
-      onType: _typeNote,
-    );
+    final Widget timeline = s.items.isEmpty
+        ? SizedBox(
+            height: timelineHeight,
+            child: Center(
+              child: s.preparing
+                  ? const CircularProgressIndicator()
+                  : FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(200, 48)),
+                      onPressed: _add,
+                      icon: const Icon(Ic.plus),
+                      label: const Text('Thêm ảnh, clip'),
+                    ),
+            ),
+          )
+        : SizedBox(height: timelineHeight, child: VideoTimeline(state: s, time: _time, onSeek: _seek, onPause: _pause, onAdd: _add, onMusic: () => _openTool(_Tool.music), onText: _addNote));
+    final bar = _Bar(state: s, time: _time, tool: _tool, onTool: _openTool, onSplit: _split, onType: _typeNote, wide: wide);
     final tool = _toolPanel(s);
     final card = BoxDecoration(
       color: tk.panel,
@@ -469,10 +480,22 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
             SizedBox(
               height: 54,
               child: Row(children: [
-                IconButton(tooltip: 'Quay lại', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.arrow_back_ios_new, size: 20)),
+                IconButton(tooltip: 'Quay lại', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Ic.caretLeft, size: 20)),
                 Expanded(
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
-                    Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: serifTitle(context, size: 16)),
+                    Semantics(
+                      button: true,
+                      hint: 'Đổi tên',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _rename,
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Flexible(child: Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: serifTitle(context, size: 16))),
+                          const SizedBox(width: 5),
+                          Icon(Ic.pencilSimple, size: 14, color: tk.muted),
+                        ]),
+                      ),
+                    ),
                     Text(
                       s.preparing ? 'Đang chuẩn bị ảnh, clip…' : '${s.timeline.shots.length} cảnh · ${_fmt(s.duration)} · tự lưu',
                       style: TextStyle(fontSize: 11.5, color: tk.muted),
@@ -498,11 +521,11 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
                     margin: const EdgeInsets.fromLTRB(0, 4, 12, 10),
                     decoration: card,
                     clipBehavior: Clip.antiAlias,
-                    child: Material(type: MaterialType.transparency, child: tool ?? Column(children: [_dock(s, wide: true), Expanded(child: _tabPanel(s, _tab == 0 ? 1 : _tab))])),
+                    child: Material(type: MaterialType.transparency, child: Column(children: [bar, Expanded(child: tool ?? _resting(s))])),
                   ),
                 ]),
               ),
-              Container(height: _panelHeight - 74, decoration: card, child: Material(type: MaterialType.transparency, child: timeline)),
+              Container(height: timelineHeight + 16, padding: const EdgeInsets.only(top: 8), decoration: card, child: Material(type: MaterialType.transparency, child: timeline)),
             ] else ...[
               Expanded(child: preview),
               Container(
@@ -517,7 +540,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
                     transitionBuilder: (child, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .06), end: Offset.zero).animate(a), child: child)),
                     child: tool != null
                         ? KeyedSubtree(key: ValueKey('tool${s.cut != null ? 'cut' : _tool.name}'), child: tool)
-                        : Column(key: const ValueKey('tabs'), children: [Expanded(child: _tab == 0 ? timeline : _tabPanel(s, _tab)), _dock(s)]),
+                        : Column(key: const ValueKey('timeline'), children: [const SizedBox(height: 8), timeline, const Spacer(), bar]),
                   ),
                 ),
               ),
@@ -528,7 +551,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     );
   }
 
-  static const _panelHeight = 318.0;
+  static const _panelHeight = timelineHeight + 80;
 
   Widget? _toolPanel(VideoState s) {
     if (s.cut != null) return TransitionPanel(state: s, onClose: () => s.pickCut(null), onPlay: _tryOut);
@@ -540,10 +563,12 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
 
     return switch (_tool) {
       _Tool.none => null,
+      _Tool.layout => LayoutPanel(state: s, scene: scene, onClose: _closeTool, onPlay: _tryOut),
+      _Tool.color => ColorPanel(state: s, scene: scene, onClose: _closeTool),
       _Tool.aspect => AspectPanel(state: s, onClose: _closeTool),
-      _Tool.note => s.note == null
-          ? null
-          : NotePanel(state: s, note: s.note!, onClose: _closeTool, onEdit: () => _typeNote(s.note!), onPlay: () => _tryOut(s.note!.start, math.min(s.note!.end, s.note!.start + 2.5))),
+      _Tool.template => _TemplateTab(onRestart: _restart, onClose: _closeTool),
+      _Tool.music => MusicPanel(state: s, onChoose: _chooseMusic, onRestart: _restart, onPause: _pause, onClose: _closeTool),
+      _Tool.look || _Tool.ink || _Tool.anim => s.note == null ? null : _notePanel(s, _tool.index - _Tool.look.index, _closeTool),
       _ when m == null => null,
       _Tool.speed => SpeedPanel(state: s, item: s.leadOf(m), onClose: _closeTool, onPlay: playScene),
       _Tool.sound => ClipSoundPanel(state: s, item: m, onClose: _closeTool),
@@ -552,51 +577,107 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     };
   }
 
-  Widget _tabPanel(VideoState s, int tab) => switch (tab) {
-        1 => LayoutPanel(state: s, scene: _scene(s), onClose: null, onPlay: _tryOut),
-        2 => EffectPanel(key: const ValueKey('fx'), state: s, scene: _scene(s), motion: false, onClose: null, onPlay: _tryOut),
-        3 => ValueListenableBuilder(valueListenable: _time, builder: (context, t, _) => TextPanel(state: s, time: t, onAdd: _addNote, onClose: null)),
-        4 => _MusicTab(onRestart: _restart, onPause: _pause),
-        5 => ColorPanel(state: s, scene: _scene(s), onClose: null),
-        _ => _TemplateTab(onRestart: _restart),
-      };
+  Widget _notePanel(VideoState s, int page, VoidCallback? onClose) => NotePanel(key: ValueKey((s.note, page)), state: s, note: s.note!, page: page, onClose: onClose);
 
-  Widget _dock(VideoState s, {bool wide = false}) {
-    final tk = context.tk, now = wide && _tab == 0 ? 1 : _tab;
+  /// Máy tính: cột phải lúc chưa mở công cụ nào vẫn có việc để làm với thứ đang chọn.
+  Widget _resting(VideoState s) {
+    if (s.note != null) return _notePanel(s, 0, null);
+    if (s.picked != null) return EffectPanel(state: s, scene: _scene(s), motion: false, onClose: null, onPlay: _tryOut);
+    return LayoutPanel(state: s, scene: _scene(s), onClose: null, onPlay: _tryOut);
+  }
+}
+
+/// Thanh công cụ duy nhất của màn chỉnh video, đổi theo thứ đang chọn: cả video, một cảnh, hay một dòng chữ.
+class _Bar extends StatelessWidget {
+  const _Bar({required this.state, required this.time, required this.tool, required this.onTool, required this.onSplit, required this.onType, required this.wide});
+  final VideoState state;
+  final ValueNotifier<double> time;
+  final _Tool tool;
+  final ValueChanged<_Tool> onTool;
+  final VoidCallback onSplit;
+  final Future<bool> Function(TextNote n) onType;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state, tk = context.tk, m = s.picked, n = s.note;
+    Widget open(IconData icon, String label, _Tool t) => _Act(icon, label, s.items.isEmpty ? null : () => onTool(t), on: wide && tool == t);
+    final split = ValueListenableBuilder(valueListenable: time, builder: (context, t, _) => _Act(Ic.scissors, 'Tách', s.canSplitAt(t) ? onSplit : null));
+    final List<Widget> tools;
+    VoidCallback? remove;
+    if (n != null) {
+      tools = [
+        _Act(Ic.keyboard, 'Sửa chữ', () => onType(n)),
+        open(Ic.textAa, 'Kiểu', _Tool.look),
+        open(Ic.palette, 'Màu', _Tool.ink),
+        open(Ic.personSimpleRun, 'Chuyển động', _Tool.anim),
+        _Act(Ic.copySimple, 'Nhân đôi', () => s.copyNote(n)),
+      ];
+      remove = () => s.removeNote(n);
+    } else if (m != null) {
+      tools = [
+        split,
+        if (m.isVideo) open(Ic.gauge, 'Tốc độ', _Tool.speed),
+        open(Ic.magicWand, 'Hiệu ứng', _Tool.effect),
+        open(Ic.personSimpleRun, 'Chuyển động', _Tool.motion),
+        open(Ic.crop, 'Chỉnh', _Tool.frame),
+        if (m.isVideo) open(Ic.speakerHigh, 'Tiếng', _Tool.sound),
+        open(Ic.layout, 'Ghép', _Tool.layout),
+        _Act(Ic.copySimple, 'Nhân đôi', () => s.duplicate(m)),
+      ];
+      remove = () => s.removeItem(m);
+    } else {
+      tools = [
+        split,
+        open(Ic.layout, 'Kiểu ghép', _Tool.layout),
+        open(Ic.palette, 'Màu', _Tool.color),
+        open(Ic.frameCorners, 'Tỉ lệ', _Tool.aspect),
+        open(Ic.cardsThree, 'Mẫu', _Tool.template),
+      ];
+    }
+    final chosen = remove != null;
     return Padding(
-      padding: EdgeInsets.fromLTRB(10, wide ? 10 : 2, 10, wide ? 0 : 8 + bottomGap(context)),
+      padding: EdgeInsets.fromLTRB(10, wide ? 10 : 0, 10, wide ? 0 : 8 + bottomGap(context)),
       child: Container(
-        height: 60,
+        height: 58,
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
-        child: Row(children: [
-          for (var i = wide ? 1 : 0; i < _tabs.length; i++)
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 170),
+          transitionBuilder: (child, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .25), end: Offset.zero).animate(a), child: child)),
+          child: Row(key: ValueKey(n != null ? 2 : (m != null ? 1 : 0)), children: [
+            if (chosen)
+              Tooltip(
+                message: 'Bỏ chọn',
+                child: InkWell(
+                  onTap: () => s.pick(null),
+                  child: Container(width: 38, height: 58, color: tk.accent, child: Icon(Ic.caretDown, color: tk.onAccent)),
+                ),
+              ),
             Expanded(
-              child: Semantics(
-                button: true,
-                selected: i == now,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _openTab(i);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    margin: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(color: i == now ? tk.panel : tk.panel.withValues(alpha: 0), borderRadius: BorderRadius.circular(7)),
-                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      Icon(_tabs[i].$1, size: 20, color: i == now ? tk.accent : tk.muted),
-                      const SizedBox(height: 3),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 1),
-                        child: FittedBox(fit: BoxFit.scaleDown, child: Text(_tabs[i].$2, maxLines: 1, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width < 360 ? 8.6 : 9.8, letterSpacing: -.15, fontWeight: i == now ? FontWeight.w700 : FontWeight.w500, color: i == now ? tk.text : tk.muted))),
-                      ),
-                    ]),
+              child: LayoutBuilder(
+                builder: (context, box) => SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minWidth: box.maxWidth),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: tools),
                   ),
                 ),
               ),
             ),
-        ]),
+            if (chosen) ...[
+              Container(width: 1, height: 30, color: tk.border),
+              IconButton(
+                tooltip: 'Xóa',
+                onPressed: () {
+                  HapticFeedback.mediumImpact();
+                  remove!();
+                },
+                icon: Icon(Ic.trash, color: tk.danger, size: 22),
+              ),
+            ],
+          ]),
+        ),
       ),
     );
   }
@@ -610,40 +691,104 @@ String _fmt(double s) {
 // ───────────────────────── Hình xem trước ─────────────────────────
 
 class _Preview extends StatefulWidget {
-  const _Preview({required this.state, required this.time, required this.playing, required this.framing, required this.onToggle, required this.onPause, required this.onType, required this.onAspect, required this.onFull});
+  const _Preview({required this.state, required this.time, required this.playing, required this.onToggle, required this.onPause, required this.onType, required this.onFull});
   final VideoState state;
   final ValueNotifier<double> time;
   final ValueNotifier<bool> playing;
-
-  /// Đang chỉnh khung của ảnh, clip này: kéo và chụm là dời, phóng hình.
-  final MediaItem? framing;
-  final VoidCallback onToggle, onPause, onAspect, onFull;
+  final VoidCallback onToggle, onPause, onFull;
   final Future<bool> Function(TextNote n) onType;
 
   @override
   State<_Preview> createState() => _PreviewState();
 }
 
+/// Tay nắm quanh dòng chữ đang chọn: xóa, gõ lại, kéo để phóng và xoay, kéo để đổi bề ngang.
+enum NoteGrip {
+  remove(Ic.x),
+  edit(Ic.pencilSimple),
+  turn(Ic.arrowsOutSimple),
+  wide(Ic.arrowsHorizontal);
+
+  const NoteGrip(this.icon);
+  final IconData icon;
+}
+
+/// Nửa bề rộng, nửa bề cao của khung chọn quanh chữ. Chữ nhỏ thì khung vẫn đủ to để bốn góc không chồng nhau.
+Offset _halfBox(TextNote n, Size frame) {
+  final b = noteSize(n, frame);
+  return Offset(math.max(34, b.width / 2 + 10), math.max(24, b.height / 2 + 8));
+}
+
+/// Chỗ khung hình nằm trong vùng xem trước.
+Rect previewFrame(Size area, double ratio) {
+  final room = Rect.fromLTRB(16, 2, math.max(17, area.width - 16), math.max(3, area.height - 4));
+  return Alignment.center.inscribe(applyBoxFit(BoxFit.contain, Size(ratio, 1), room.size).destination, room);
+}
+
+Offset _spin(Offset p, double a) => Offset(math.cos(a) * p.dx - math.sin(a) * p.dy, math.sin(a) * p.dx + math.cos(a) * p.dy);
+
+/// Chỗ các tay nắm trên vùng [area], khung hình nằm ở [frame]. Chữ to tràn ra ngoài thì tay nắm dừng ở mép cho còn với tới.
+Map<NoteGrip, Offset> noteGrips(TextNote n, Rect frame, Size area) {
+  final h = _halfBox(n, frame.size), c = frame.topLeft + Offset(n.x * frame.width, n.y * frame.height);
+  Offset at(double x, double y) {
+    final p = c + _spin(Offset(h.dx * x, h.dy * y), n.angle);
+    return Offset(p.dx.clamp(16, area.width - 16), p.dy.clamp(16, area.height - 16));
+  }
+
+  return {NoteGrip.remove: at(-1, -1), NoteGrip.edit: at(1, -1), NoteGrip.turn: at(1, 1), if (h.dy >= 30 || h.dx > 60) NoteGrip.wide: at(-1, 0)};
+}
+
 class _PreviewState extends State<_Preview> {
-  Size _size = Size.zero;
+  Rect _frame = Rect.zero;
+  Size _area = Size.zero;
   TextNote? _held;
-  Offset _from = Offset.zero;
+  MediaItem? _framing;
+  NoteGrip? _grip;
+  Offset _from = Offset.zero, _down = Offset.zero;
   double _x = 0, _y = 0, _scale = 1, _angle = 0;
-  bool _snapX = false, _snapY = false;
+  bool _snapX = false, _snapY = false, _snapA = false;
 
   VideoState get s => widget.state;
 
+  Offset _in(Offset p) => p - _frame.topLeft;
+
   TextNote? _noteAt(Offset p) {
-    for (final n in s.notes.reversed) {
-      if (n.showsAt(widget.time.value) && hitsNote(n, _size, p)) return n;
+    // Dòng đang chọn được ưu tiên khi hai dòng đè nhau.
+    for (final n in [if (s.note case final n?) n, ...s.notes.reversed]) {
+      if (n.showsAt(widget.time.value) && hitsNote(n, _frame.size, _in(p))) return n;
     }
     return null;
   }
 
+  NoteGrip? _gripAt(Offset p) {
+    final n = s.note;
+    if (n == null || widget.playing.value || !n.showsAt(widget.time.value)) return null;
+    NoteGrip? best;
+    var d = 24.0;
+    for (final e in noteGrips(n, _frame, _area).entries) {
+      final gap = (e.value - p).distance;
+      if (gap < d) {
+        d = gap;
+        best = e.key;
+      }
+    }
+    return best;
+  }
+
   void _tap(TapUpDetails d) {
-    final n = widget.playing.value ? null : _noteAt(d.localPosition);
+    final p = d.localPosition;
+    switch (_gripAt(p)) {
+      case NoteGrip.remove:
+        HapticFeedback.mediumImpact();
+        return s.removeNote(s.note!);
+      case NoteGrip.edit:
+        widget.onType(s.note!);
+        return;
+      default:
+    }
+    final n = widget.playing.value ? null : _noteAt(p);
     if (n == null) {
-      if (s.note != null && !widget.playing.value) return s.pickNote(null);
+      if ((s.note != null || s.picked != null) && !widget.playing.value) return s.pick(null);
       return widget.onToggle();
     }
     // Chạm lần nữa vào chữ đang chọn thì gõ lại.
@@ -656,41 +801,69 @@ class _PreviewState extends State<_Preview> {
   }
 
   void _start(ScaleStartDetails d) {
-    _from = d.localFocalPoint;
-    if (widget.framing case final m?) {
-      widget.onPause();
+    _from = d.pointerCount > 1 ? d.localFocalPoint : _down;
+    _held = _framing = null;
+    _grip = null;
+    if (widget.playing.value) return;
+    final grip = d.pointerCount > 1 ? null : _gripAt(_down);
+    final n = grip != null ? s.note : (d.pointerCount > 1 && s.note != null ? s.note : _noteAt(_from));
+    if (n != null) {
+      if (s.note != n) s.pickNote(n);
+      _held = n;
+      _grip = grip == NoteGrip.turn || grip == NoteGrip.wide ? grip : null;
+      _x = n.x;
+      _y = n.y;
+      _scale = n.scale;
+      _angle = n.angle;
+      return;
+    }
+    // Đang chọn một cảnh: kéo, chụm là chỉnh khung của chính nó.
+    if (s.picked case final m?) {
+      _framing = m;
       _x = m.focusX;
       _y = m.focusY;
       _scale = m.zoom;
-      return;
     }
-    final n = _held = widget.playing.value ? null : (_noteAt(d.localFocalPoint) ?? (d.pointerCount > 1 ? s.note : null));
-    if (n == null) return;
-    if (s.note != n) s.pickNote(n);
-    _x = n.x;
-    _y = n.y;
-    _scale = n.scale;
-    _angle = n.angle;
   }
 
   void _update(ScaleUpdateDetails d) {
-    final by = d.localFocalPoint - _from;
-    if (widget.framing case final m?) {
+    final by = d.localFocalPoint - _from, size = _frame.size;
+    if (_framing case final m?) {
       s.editItem(m, (x) => x
         ..zoom = (_scale * d.scale).clamp(1.0, 4.0)
-        ..focusX = (_x - by.dx / _size.width * 2.4 / x.zoom * (x.flip ? -1 : 1)).clamp(-1.0, 1.0)
-        ..focusY = (_y - by.dy / _size.height * 2.4 / x.zoom).clamp(-1.0, 1.0));
+        ..focusX = (_x - by.dx / size.width * 2.4 / x.zoom * (x.flip ? -1 : 1)).clamp(-1.0, 1.0)
+        ..focusY = (_y - by.dy / size.height * 2.4 / x.zoom).clamp(-1.0, 1.0));
       return;
     }
     final n = _held;
     if (n == null) return;
-    var x = _x + by.dx / _size.width, y = _y + by.dy / _size.height, a = _angle + d.rotation;
-    // Hít vào giữa khung và về thẳng, rung nhẹ để biết.
-    final sx = (x - .5).abs() * _size.width < 6, sy = (y - .5).abs() * _size.height < 6;
-    if (sx) x = .5;
-    if (sy) y = .5;
-    if (a.abs() < .06) a = 0;
-    if (sx && !_snapX || sy && !_snapY) HapticFeedback.selectionClick();
+    final c = _frame.topLeft + Offset(_x * size.width, _y * size.height);
+    if (_grip == NoteGrip.wide) {
+      final half = -_spin(d.localFocalPoint - c, -n.angle).dx - 10;
+      s.editNote(n, (n) => n.wide = (half * 2 / (n.scale * size.width)).clamp(.15, 1.6), key: 'wide');
+      return;
+    }
+    var k = d.scale, turn = d.rotation;
+    if (_grip == NoteGrip.turn) {
+      final a = _from - c, b = d.localFocalPoint - c;
+      k = b.distance / math.max(12, a.distance);
+      turn = b.direction - a.direction;
+    }
+    var angle = math.atan2(math.sin(_angle + turn), math.cos(_angle + turn));
+    // Hít vào các góc vuông, và vào giữa khung; rung nhẹ để biết.
+    final right = (angle / (math.pi / 2)).round() * math.pi / 2, sa = (angle - right).abs() < .06;
+    if (sa) angle = right;
+    var x = _x, y = _y, sx = false, sy = false;
+    if (_grip == null) {
+      x += by.dx / size.width;
+      y += by.dy / size.height;
+      sx = (x - .5).abs() * size.width < 6;
+      sy = (y - .5).abs() * size.height < 6;
+      if (sx) x = .5;
+      if (sy) y = .5;
+    }
+    if (sx && !_snapX || sy && !_snapY || sa && !_snapA && turn != 0) HapticFeedback.selectionClick();
+    _snapA = sa;
     if (sx != _snapX || sy != _snapY) {
       setState(() {
         _snapX = sx;
@@ -698,14 +871,15 @@ class _PreviewState extends State<_Preview> {
       });
     }
     s.editNote(n, (n) => n
-      ..x = x.clamp(.02, .98)
-      ..y = y.clamp(.02, .98)
-      ..scale = (_scale * d.scale).clamp(.3, 3.0)
-      ..angle = a, key: 'place');
+      ..x = x.clamp(0, 1)
+      ..y = y.clamp(0, 1)
+      ..scale = (_scale * k).clamp(.15, 8.0)
+      ..angle = angle, key: 'place');
   }
 
   void _end(ScaleEndDetails d) {
-    _held = null;
+    _held = _framing = null;
+    _grip = null;
     if (_snapX || _snapY) {
       setState(() => _snapX = _snapY = false);
     }
@@ -717,80 +891,68 @@ class _PreviewState extends State<_Preview> {
     final small = TextStyle(fontSize: 12, color: tk.muted, fontFeatures: const [FontFeature.tabularFigures()]);
     return Column(children: [
       Expanded(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: s.aspect.ratio,
-              child: LayoutBuilder(builder: (context, box) {
-                _size = box.biggest;
-                return GestureDetector(
-                  onTapUp: _tap,
-                  onScaleStart: _start,
-                  onScaleUpdate: _update,
-                  onScaleEnd: _end,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(kRadius),
-                    child: ValueListenableBuilder(
-                      valueListenable: widget.playing,
-                      builder: (context, on, _) => Stack(fit: StackFit.expand, children: [
-                        RepaintBoundary(
-                          child: CustomPaint(
-                            painter: ComposerPainter(s.composer(pixelRatio: MediaQuery.devicePixelRatioOf(context), focus: on ? null : s.note), widget.time, s.repaint, playing: on),
-                            foregroundPainter: on ? null : _GuidePainter(s.note, widget.time, tk.accent, _snapX, _snapY),
-                          ),
-                        ),
+        child: LayoutBuilder(builder: (context, box) {
+          _area = box.biggest;
+          _frame = previewFrame(_area, s.aspect.ratio);
+          return Listener(
+            key: const ValueKey('hinh'),
+            onPointerDown: (e) => _down = e.localPosition,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: _tap,
+              onScaleStart: _start,
+              onScaleUpdate: _update,
+              onScaleEnd: _end,
+              child: ValueListenableBuilder(
+                valueListenable: widget.playing,
+                builder: (context, on, _) => Stack(children: [
+                  Positioned.fromRect(
+                    rect: _frame,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(kRadius),
+                      child: Stack(fit: StackFit.expand, children: [
+                        RepaintBoundary(child: CustomPaint(painter: ComposerPainter(s.composer(pixelRatio: MediaQuery.devicePixelRatioOf(context), focus: on ? null : s.note), widget.time, s.repaint, playing: on))),
                         if (s.preparing && s.items.every((m) => !m.ready))
                           Container(color: const Color(0x66000000), alignment: Alignment.center, child: const CircularProgressIndicator(color: Colors.white)),
-                        if (!on && s.items.isNotEmpty && s.note == null && s.cut == null && s.picked == null)
-                          IgnorePointer(
-                            child: Center(
-                              child: Container(
-                                width: 56,
-                                height: 56,
-                                decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(kRadius)),
-                                child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 38),
-                              ),
-                            ),
-                          ),
                       ]),
                     ),
                   ),
-                );
-              }),
+                  if (!on) Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _GuidePainter(s.note, s.picked != null, _frame, widget.time, tk, _snapX, _snapY)))),
+                ]),
+              ),
             ),
-          ),
-        ),
+          );
+        }),
       ),
       SizedBox(
-        height: 44,
+        height: 46,
         child: Row(children: [
-          const SizedBox(width: 4),
-          ValueListenableBuilder(
-            valueListenable: widget.playing,
-            builder: (context, on, _) => IconButton(tooltip: on ? 'Dừng' : 'Phát', onPressed: s.items.isEmpty ? null : widget.onToggle, icon: Icon(on ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 28, color: tk.text)),
-          ),
-          ValueListenableBuilder(valueListenable: widget.time, builder: (context, t, _) => Text(fmtTenth(t), style: small.copyWith(color: tk.text, fontWeight: FontWeight.w600))),
-          Text(' / ${_fmt(s.duration)}', style: small),
-          const Spacer(),
-          IconButton(visualDensity: VisualDensity.compact, tooltip: 'Hoàn tác', onPressed: s.canUndo ? s.undo : null, icon: const Icon(Icons.undo, size: 21)),
-          IconButton(visualDensity: VisualDensity.compact, tooltip: 'Làm lại', onPressed: s.canRedo ? s.redo : null, icon: const Icon(Icons.redo, size: 21)),
-          Tooltip(
-            message: 'Tỉ lệ khung',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(kRadius),
-              onTap: widget.onAspect,
-              child: Container(
-                height: 30,
-                padding: const EdgeInsets.symmetric(horizontal: 9),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(border: Border.all(color: tk.border, width: 1.5), borderRadius: BorderRadius.circular(kRadius)),
-                child: Text(s.aspect.label, style: small.copyWith(color: tk.text, fontWeight: FontWeight.w700)),
+          const SizedBox(width: 16),
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: widget.time,
+              builder: (context, t, _) => Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: fmtTenth(t), style: TextStyle(color: tk.text, fontWeight: FontWeight.w700)),
+                  TextSpan(text: '  ${_fmt(s.duration)}'),
+                ]),
+                maxLines: 1,
+                style: small,
               ),
             ),
           ),
-          IconButton(tooltip: 'Xem toàn màn hình', onPressed: s.items.isEmpty ? null : widget.onFull, icon: const Icon(Icons.fullscreen, size: 24)),
-          const SizedBox(width: 2),
+          ValueListenableBuilder(
+            valueListenable: widget.playing,
+            builder: (context, on, _) => IconButton(tooltip: on ? 'Dừng' : 'Phát', onPressed: s.items.isEmpty ? null : widget.onToggle, icon: Icon(on ? Ic.pauseFill : Ic.playFill, size: 34, color: tk.text)),
+          ),
+          Expanded(
+            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              IconButton(visualDensity: VisualDensity.compact, tooltip: 'Hoàn tác', onPressed: s.canUndo ? s.undo : null, icon: const Icon(Ic.arrowUUpLeft, size: 21)),
+              IconButton(visualDensity: VisualDensity.compact, tooltip: 'Làm lại', onPressed: s.canRedo ? s.redo : null, icon: const Icon(Ic.arrowUUpRight, size: 21)),
+              IconButton(visualDensity: VisualDensity.compact, tooltip: 'Xem toàn màn hình', onPressed: s.items.isEmpty ? null : widget.onFull, icon: const Icon(Ic.cornersOut, size: 24)),
+            ]),
+          ),
+          const SizedBox(width: 6),
         ]),
       ),
     ]);
@@ -815,34 +977,75 @@ class ComposerPainter extends CustomPainter {
   bool shouldRepaint(ComposerPainter old) => old.composer != composer || old.playing != playing;
 }
 
-/// Khung quanh dòng chữ đang chọn và hai đường giữa khi hít.
+/// Khung và tay nắm quanh dòng chữ đang chọn, viền của cảnh đang chọn, hai đường giữa khi hít.
 class _GuidePainter extends CustomPainter {
-  _GuidePainter(this.note, this.time, this.accent, this.x, this.y) : super(repaint: time);
+  _GuidePainter(this.note, this.clip, this.frame, this.time, this.tk, this.x, this.y) : super(repaint: time);
   final TextNote? note;
+  final bool clip;
+  final Rect frame;
   final ValueNotifier<double> time;
-  final Color accent;
+  final SereneTokens tk;
   final bool x, y;
 
   @override
   void paint(Canvas c, Size size) {
+    // Chữ to tràn khung thì khung chọn cũng không lấn sang hàng nút phát.
+    c.clipRect(Offset.zero & size);
     final line = Paint()
-      ..color = accent
+      ..color = tk.accent
       ..strokeWidth = 1.2
       ..style = PaintingStyle.stroke;
-    if (x) c.drawLine(Offset(size.width / 2, 0), Offset(size.width / 2, size.height), line);
-    if (y) c.drawLine(Offset(0, size.height / 2), Offset(size.width, size.height / 2), line);
+    if (x) c.drawLine(frame.topCenter, frame.bottomCenter, line);
+    if (y) c.drawLine(frame.centerLeft, frame.centerRight, line);
+    if (clip) c.drawRRect(RRect.fromRectAndRadius(frame.inflate(1), const Radius.circular(kRadius)), line..strokeWidth = 2);
     final n = note;
-    if (n == null || !n.showsAt(time.value) || n.blank) return;
-    final box = noteSize(n, size);
+    if (n == null || !n.showsAt(time.value)) return;
+    final half = _halfBox(n, frame.size);
     c.save();
-    c.translate(n.x * size.width, n.y * size.height);
+    c.translate(frame.left + n.x * frame.width, frame.top + n.y * frame.height);
     c.rotate(n.angle);
-    final r = Rect.fromCenter(center: Offset.zero, width: box.width + 12, height: box.height + 10);
-    c.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(4)), line..strokeWidth = 1.5);
-    for (final p in [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight]) {
-      c.drawCircle(p, 3.5, Paint()..color = accent);
-    }
+    final box = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: half.dx * 2, height: half.dy * 2), const Radius.circular(5));
+    // Viền trắng có bóng tối: thấy rõ trên cả nền sáng lẫn nền tối.
+    c.drawRRect(box, Paint()
+      ..color = const Color(0x66000000)
+      ..strokeWidth = 3.2
+      ..style = PaintingStyle.stroke);
+    c.drawRRect(box, Paint()
+      ..color = Colors.white
+      ..strokeWidth = 1.4
+      ..style = PaintingStyle.stroke);
     c.restore();
+    for (final e in noteGrips(n, frame, size).entries) {
+      final wide = e.key == NoteGrip.wide, r = wide ? 11.0 : 12.5;
+      c.drawCircle(e.value.translate(0, 1), r + 1, Paint()
+        ..color = const Color(0x66000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5));
+      c.drawCircle(e.value, r, Paint()..color = e.key == NoteGrip.turn ? tk.accent : Colors.white);
+      final ink = e.key == NoteGrip.turn ? tk.onAccent : const Color(0xFF17181A);
+      if (wide) {
+        // Mũi tên hai đầu theo chiều ngang của chữ.
+        final p = Paint()
+          ..color = ink
+          ..strokeWidth = 1.7
+          ..strokeCap = StrokeCap.round;
+        for (final k in const [-1.0, 1.0]) {
+          final tip = e.value + _spin(Offset(6 * k, 0), n.angle);
+          c.drawLine(e.value, tip, p);
+          c.drawLine(tip, tip + _spin(Offset(-3 * k, -3), n.angle), p);
+          c.drawLine(tip, tip + _spin(Offset(-3 * k, 3), n.angle), p);
+        }
+        continue;
+      }
+      final icon = e.key.icon;
+      final tp = TextPainter(text: TextSpan(text: String.fromCharCode(icon.codePoint), style: TextStyle(fontFamily: icon.fontFamily, fontSize: 15, color: ink)), textDirection: TextDirection.ltr)..layout();
+      c.save();
+      c.translate(e.value.dx, e.value.dy);
+      // Mũi tên phóng chéo theo hướng từ tâm chữ ra góc này.
+      if (e.key == NoteGrip.turn) c.rotate(n.angle + math.pi / 2);
+      tp.paint(c, Offset(-tp.width / 2, -tp.height / 2));
+      c.restore();
+      tp.dispose();
+    }
   }
 
   @override
@@ -878,7 +1081,7 @@ class _FullScreen extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(top: 4, right: 4, child: IconButton.filled(style: IconButton.styleFrom(backgroundColor: const Color(0x66000000), foregroundColor: Colors.white), tooltip: 'Đóng', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))),
+            Positioned(top: 4, right: 4, child: IconButton.filled(style: IconButton.styleFrom(backgroundColor: const Color(0x66000000), foregroundColor: Colors.white), tooltip: 'Đóng', onPressed: () => Navigator.pop(context), icon: const Icon(Ic.x))),
             Positioned(
               left: 12,
               right: 12,
@@ -893,106 +1096,18 @@ class _FullScreen extends StatelessWidget {
       );
 }
 
-// ───────────────────────── Timeline ─────────────────────────
-
-class _TimelineTab extends StatelessWidget {
-  const _TimelineTab({required this.time, required this.onSeek, required this.onPause, required this.onAdd, required this.onSplit, required this.onTool, required this.onTab, required this.onType});
-  final ValueNotifier<double> time;
-  final ValueChanged<double> onSeek;
-  final VoidCallback onPause, onAdd, onSplit;
-  final ValueChanged<_Tool> onTool;
-  final ValueChanged<int> onTab;
-  final Future<bool> Function(TextNote n) onType;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<VideoState>();
-    final tk = context.tk;
-    final m = s.picked, n = s.note;
-    if (s.items.isEmpty) {
-      return Center(
-        child: s.preparing
-            ? Text('Đang mở…', style: TextStyle(color: tk.muted))
-            : FilledButton.icon(onPressed: onAdd, icon: const Icon(Icons.add), label: const Text('Thêm ảnh, clip')),
-      );
-    }
-    final List<Widget> tools;
-    if (n != null) {
-      tools = [
-        _Act(Icons.edit_outlined, 'Sửa chữ', () => onType(n)),
-        _Act(Icons.format_paint_outlined, 'Kiểu chữ', () => onTool(_Tool.note)),
-        _Act(Icons.copy_all_outlined, 'Nhân đôi', () => s.copyNote(n)),
-        _Act(Icons.delete_outline, 'Xóa', () => s.removeNote(n), danger: true),
-      ];
-    } else if (m != null) {
-      final many = (s.shotOf(s.items.indexOf(m))?.items.length ?? 1) > 1;
-      tools = [
-        if (!many) _Act(Icons.content_cut, 'Tách', onSplit),
-        _Act(Icons.crop, 'Chỉnh', () => onTool(_Tool.frame)),
-        if (m.isVideo) _Act(Icons.speed, 'Tốc độ', () => onTool(_Tool.speed)),
-        _Act(Icons.auto_fix_high_outlined, 'Hiệu ứng', () => onTool(_Tool.effect)),
-        _Act(Icons.animation, 'Chuyển động', () => onTool(_Tool.motion)),
-        if (m.isVideo) _Act(Icons.volume_up_outlined, 'Tiếng', () => onTool(_Tool.sound)),
-        _Act(Icons.dashboard_customize_outlined, 'Ghép', () => onTab(1)),
-        _Act(Icons.copy_all_outlined, 'Nhân đôi', () => s.duplicate(m)),
-        _Act(Icons.delete_outline, 'Xóa', () => s.removeItem(m), danger: true),
-      ];
-    } else {
-      tools = [
-        _Act(Icons.content_cut, 'Tách', onSplit),
-        _Act(Icons.title, 'Thêm chữ', () => onTab(3)),
-        _Act(Icons.join_inner, 'Chuyển cảnh', s.timeline.shots.length < 2 ? null : () {
-          // Mở chỗ cắt gần vạch phát nhất.
-          onPause();
-          final near = s.timeline.shots.skip(1).reduce((a, b) => (a.start - time.value).abs() <= (b.start - time.value).abs() ? a : b);
-          onSeek(near.start);
-          s.pickCut(s.items[near.items.first]);
-        }),
-        _Act(Icons.music_note_outlined, s.music == null ? 'Thêm nhạc' : 'Đổi nhạc', () => onTab(4)),
-      ];
-    }
-    return Column(children: [
-      SizedBox(
-        height: 52,
-        child: LayoutBuilder(
-          builder: (context, box) => SingleChildScrollView(
-            key: ValueKey((m != null, n != null)),
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: math.min(box.maxWidth - 12, 560)),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: tools),
-            ),
-          ),
-        ),
-      ),
-      SizedBox(height: timelineHeight, child: VideoTimeline(state: s, time: time, onSeek: onSeek, onPause: onPause, onAdd: onAdd, onMusic: () => onTab(4), onText: () => onTab(3))),
-      Expanded(
-        child: Center(
-          child: Text(
-            n != null ? 'Kéo hai mép để đổi độ dài, kéo giữa để dời' : (m != null ? 'Kéo hai mép để cắt' : 'Giữ cảnh để đổi chỗ, chạm dấu cộng để chọn chuyển cảnh'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: MediaQuery.sizeOf(context).width < 360 ? 10 : 11, height: 1, color: tk.muted),
-          ),
-        ),
-      ),
-    ]);
-  }
-}
-
 /// Nút trên thanh công cụ timeline.
 class _Act extends StatelessWidget {
-  const _Act(this.icon, this.label, this.onTap, {this.danger = false});
+  const _Act(this.icon, this.label, this.onTap, {this.on = false});
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
-  final bool danger;
+  final bool on;
 
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
-    final color = onTap == null ? tk.muted.withValues(alpha: .4) : (danger ? tk.danger : tk.text);
+    final color = onTap == null ? tk.muted.withValues(alpha: .4) : (on ? tk.accent : tk.text);
     return Semantics(
       button: true,
       enabled: onTap != null,
@@ -1000,11 +1115,11 @@ class _Act extends StatelessWidget {
         borderRadius: BorderRadius.circular(kRadius),
         onTap: onTap,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 58),
+          constraints: const BoxConstraints(minWidth: 50),
           height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 3),
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 21, color: color),
+            Icon(icon, size: 22, color: color),
             const SizedBox(height: 3),
             Text(label, maxLines: 1, style: TextStyle(fontSize: 10.5, height: 1.1, fontWeight: FontWeight.w500, color: color)),
           ]),
@@ -1014,115 +1129,11 @@ class _Act extends StatelessWidget {
   }
 }
 
-// ───────────────────────── Nhạc ─────────────────────────
-
-class _MusicTab extends StatelessWidget {
-  const _MusicTab({required this.onRestart, required this.onPause});
-  final VoidCallback onRestart, onPause;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<VideoState>();
-    final tk = context.tk;
-    final m = s.music;
-    final voices = s.items.any((x) => x.isVideo && x.source.hasAudio);
-    Future<void> choose() async {
-      onPause();
-      final v = await pickMusicVideo();
-      if (v == null) return;
-      final before = s.music;
-      await s.musicFrom(v.$1, v.$2);
-      if (context.mounted && s.music != before) onRestart();
-    }
-
-    if (s.loadingMusic) {
-      return Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const CircularProgressIndicator(),
-          const SizedBox(height: 14),
-          Text('Đang lấy nhạc và nghe nhịp…', style: TextStyle(color: tk.muted)),
-        ]),
-      );
-    }
-    Widget volume(IconData icon, String label, double v, ValueChanged<double> on) => Row(children: [
-          Icon(icon, size: 20, color: tk.muted),
-          const SizedBox(width: 8),
-          SizedBox(width: 78, child: Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: tk.text))),
-          Expanded(child: Slider(value: v.clamp(0, 1), semanticFormatterCallback: (v) => '$label ${(v * 100).round()}%', onChanged: on)),
-          SizedBox(width: 42, child: Text('${(v * 100).round()}%', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: tk.muted))),
-        ]);
-    final clip = voices ? volume(Icons.videocam_outlined, 'Tiếng gốc', s.clipVolume, s.setClipVolume) : null;
-    if (m == null) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('Chọn một video có bài nhạc bạn thích. App lấy tiếng làm nhạc nền và cắt cảnh theo nhịp.', textAlign: TextAlign.center, style: TextStyle(height: 1.45, color: tk.muted)),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(220, 48)),
-              onPressed: choose,
-              icon: const Icon(Icons.video_library_outlined),
-              label: const Text('Chọn video có nhạc'),
-            ),
-            if (clip != null) ...[const SizedBox(height: 10), clip],
-          ]),
-        ),
-      );
-    }
-    Widget sw(String title, String sub, bool v, ValueChanged<bool> on) => SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-          subtitle: Text(sub, style: TextStyle(fontSize: 12, color: tk.muted)),
-          value: v,
-          activeThumbColor: tk.onAccent,
-          activeTrackColor: tk.accent,
-          onChanged: on,
-        );
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 8), children: [
-      Row(children: [
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, color: tk.text)),
-            Text('${_fmt(m.seconds)} · khoảng ${m.bpm} nhịp mỗi phút', style: TextStyle(fontSize: 12, color: tk.muted)),
-          ]),
-        ),
-        TextButton(onPressed: choose, child: const Text('Đổi')),
-        IconButton(
-          tooltip: 'Bỏ nhạc',
-          onPressed: () {
-            onPause();
-            s.removeMusic();
-          },
-          icon: Icon(Icons.delete_outline, color: tk.muted),
-        ),
-      ]),
-      const SizedBox(height: 4),
-      MusicWave(state: s, onDone: onRestart),
-      const SizedBox(height: 4),
-      Text('Nhạc bắt đầu từ ${fmtTenth(m.offset)}. Chạm hoặc kéo trên sóng nhạc để đổi.', style: TextStyle(fontSize: 12, color: tk.muted)),
-      volume(Icons.music_note_outlined, 'Nhạc', m.volume, s.setMusicVolume),
-      if (clip != null) ...[
-        clip,
-        sw('Nhường giọng nói', 'Nhạc tự nhỏ lại khi trong clip có tiếng nói', s.duck, s.setDuck),
-      ],
-      sw('Khớp nhịp', 'Đổi cảnh đúng phách nhạc', s.beatSync, s.setBeatSync),
-      const SizedBox(height: 4),
-      Text('Nhịp đổi cảnh', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: tk.text)),
-      const SizedBox(height: 8),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        for (final (n, label) in const [(1, 'Mỗi phách'), (2, '2 phách'), (4, '1 ô nhịp'), (8, '2 ô nhịp')]) PickChip(label: label, selected: s.effectiveBeats == n, onTap: () => s.setBeats(n)),
-      ]),
-    ]);
-  }
-}
-
 // ───────────────────────── Mẫu ─────────────────────────
 
 class _TemplateTab extends StatelessWidget {
-  const _TemplateTab({required this.onRestart});
-  final VoidCallback onRestart;
+  const _TemplateTab({required this.onRestart, required this.onClose});
+  final VoidCallback onRestart, onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -1131,7 +1142,7 @@ class _TemplateTab extends StatelessWidget {
     final shows = {for (final t in videoTemplates) t: _sample(s, t)};
     return ToolPanel(
       title: 'Mẫu',
-      onClose: null,
+      onClose: onClose,
       actions: [
         OutlinedButton(
           style: OutlinedButton.styleFrom(foregroundColor: context.tk.text, minimumSize: const Size(0, 34), padding: const EdgeInsets.symmetric(horizontal: 12), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
@@ -1280,7 +1291,7 @@ class _StyleSheetState extends State<_StyleSheet> {
                   final d = await showDatePicker(context: context, initialDate: s.date, firstDate: DateTime(2000), lastDate: DateTime(2100));
                   if (d != null) s.setDate(d);
                 },
-                icon: const Icon(Icons.event, size: 18),
+                icon: const Icon(Ic.calendarDots, size: 18),
                 label: const Text('Đổi ngày'),
               ),
             ),
@@ -1299,18 +1310,17 @@ class _ExportSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
-    Widget opt(int v, String title, String sub, IconData icon) => ListTile(
+    Widget opt(int v, String title, IconData icon) => ListTile(
           leading: Container(width: 42, height: 42, decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)), child: Icon(icon, color: tk.accent)),
           title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: Text(sub, style: TextStyle(color: tk.muted, fontSize: 12)),
           onTap: () => Navigator.pop(context, v),
         );
     return SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text('Xuất video', style: serifTitle(context, size: 18)),
         const SizedBox(height: 8),
-        opt(1080, 'Full HD 1080p', 'Nét nhất, hợp đăng Reels, TikTok', Icons.hd_outlined),
-        opt(720, 'HD 720p', 'Nhanh hơn, tệp nhẹ', Icons.speed),
+        opt(1080, 'Full HD 1080p', Ic.highDefinition),
+        opt(720, 'HD 720p', Ic.gauge),
         const SizedBox(height: 12),
       ]),
     );
@@ -1387,7 +1397,7 @@ class _DoneSheetState extends State<_DoneSheet> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Icon(Icons.check_circle_rounded, color: tk.accent, size: 44),
+          Icon(Ic.checkCircleFill, color: tk.accent, size: 44),
           const SizedBox(height: 8),
           Text('Video đã xong', textAlign: TextAlign.center, style: serifTitle(context, size: 19)),
           const SizedBox(height: 4),
@@ -1400,7 +1410,7 @@ class _DoneSheetState extends State<_DoneSheet> {
           FilledButton.icon(
             style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius))),
             onPressed: _saved ? null : _save,
-            icon: Icon(_saved ? Icons.done : Icons.download_rounded),
+            icon: Icon(_saved ? Ic.check : Ic.downloadSimple),
             label: Text(_saved ? 'Đã lưu' : (Platform.isWindows ? 'Lưu vào thư mục Video' : 'Lưu vào Ảnh')),
           ),
           const SizedBox(height: 8),
@@ -1418,7 +1428,7 @@ class _DoneSheetState extends State<_DoneSheet> {
                 sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
               ));
             },
-            icon: Icon(Platform.isWindows && _savedTo != null ? Icons.folder_open : Icons.ios_share),
+            icon: Icon(Platform.isWindows && _savedTo != null ? Ic.folderOpen : Ic.export),
             label: Text(Platform.isWindows && _savedTo != null ? 'Mở thư mục' : 'Chia sẻ'),
           ),
         ]),

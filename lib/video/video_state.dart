@@ -29,6 +29,13 @@ class VideoState extends ChangeNotifier {
   String? id;
   String name = '';
   bool _named = false;
+  bool get named => _named;
+
+  /// Ngày của daily (dự án gom các đoạn quay trong một ngày). Null là dự án thường.
+  DateTime? daily;
+
+  /// Cảnh vừa quay xong được thêm vào: màn chỉnh đưa vạch phát tới đây.
+  MediaItem? arrived;
 
   final items = <MediaItem>[];
   final _sources = <String, MediaSource>{};
@@ -184,8 +191,65 @@ class VideoState extends ChangeNotifier {
 
   static const maxItems = 60;
 
-  /// [whole]: clip vào timeline nguyên độ dài (clip vừa quay), thay vì cắt sẵn theo nhịp.
-  Future<void> addMedia(List<String> paths, {int? at, bool whole = false, bool own = false, List<DateTime>? shotAt}) async {
+  /// Đưa các đoạn vừa quay vào cuối daily, nguyên độ dài. Đoạn quay không có bản nào khác trong máy:
+  /// chép vào dự án và ghi lại ngay, rời màn hay tắt app lúc này cũng không mất.
+  Future<void> _takeIn(List<Recorded> takes) async {
+    final pid = id ??= VideoProjects.newId();
+    VideoProjects.opened(pid);
+    final fresh = items.isEmpty && _missing.isEmpty, added = <MediaItem>[];
+    var failed = 0;
+    for (final t in takes) {
+      try {
+        final kept = await VideoProjects.keep(pid, t.path, own: true);
+        final m = MediaItem(kept, source: _source(kept))
+          ..shotAt = t.at
+          ..length = t.seconds;
+        items.add(m);
+        added.add(m);
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (failed > 0) message = 'Không chép được $failed đoạn vừa quay. Kiểm tra bộ nhớ trống.';
+    timeline = _build();
+    await save();
+    if (_closed) return;
+    for (final m in added) {
+      try {
+        await m.source.prepare(filter);
+        m.length = math.max(minShotSeconds, m.source.total);
+      } catch (_) {}
+      if (_closed) return;
+    }
+    final lying = [for (final m in added) if (m.ready) m.width > m.height];
+    if (fresh && lying.isNotEmpty && lying.every((x) => x)) aspect = VideoAspect.wide;
+    for (final m in added) {
+      // Đoạn quay ngang trong daily dọc (hoặc ngược lại): giữ trọn hình, nền mờ hai bên.
+      if (m.ready && (m.width > m.height) != (aspect.ratio > 1)) m.layout = SceneLayout.blur;
+    }
+    arrived = added.firstOrNull;
+  }
+
+  /// Daily của ngày quay: mở daily đã có ([projectId]) rồi thêm vào, chưa có thì tạo mới.
+  Future<void> record(List<Recorded> takes, {String? projectId}) async {
+    preparing = true;
+    if (projectId != null) {
+      await open(projectId, takes: takes);
+      return;
+    }
+    final day = takes.first.at;
+    date = daily = DateTime(day.year, day.month, day.day);
+    await _takeIn(takes);
+    if (!_closed) await _prepare();
+  }
+
+  void rename(String v) {
+    name = v;
+    _named = v.isNotEmpty;
+    _changed();
+  }
+
+  Future<void> addMedia(List<String> paths, {int? at}) async {
     if (paths.isEmpty) return;
     final first = id == null;
     final pid = id ??= VideoProjects.newId();
@@ -195,15 +259,15 @@ class VideoState extends ChangeNotifier {
     if (!first) _remember();
     var i = at ?? items.length, failed = 0;
     final added = <MediaItem>[];
-    for (final (k, p) in paths.indexed) {
+    for (final p in paths) {
       if (items.length >= maxItems) {
         message = 'Mỗi video tối đa $maxItems cảnh.';
         break;
       }
       try {
-        final kept = await VideoProjects.keep(pid, p, own: own);
+        final kept = await VideoProjects.keep(pid, p);
         if (_closed) return;
-        final m = MediaItem(kept, source: _source(kept))..shotAt = shotAt?[k];
+        final m = MediaItem(kept, source: _source(kept));
         items.insert(math.min(i++, items.length), m);
         added.add(m);
       } catch (_) {
@@ -213,16 +277,6 @@ class VideoState extends ChangeNotifier {
     if (failed > 0) message = 'Không chép được $failed tệp vào dự án. Kiểm tra bộ nhớ trống.';
     if (layout != SceneLayout.full) arrange(added, layout);
     normalise(items);
-    // Clip vừa quay không có bản nào khác trong máy: ghi dự án ngay, app bị tắt cũng không mất.
-    if (own) await save();
-    if (whole) {
-      for (final m in added) {
-        try {
-          await m.source.prepare(filter);
-          if (m.isVideo) m.length = m.source.total;
-        } catch (_) {}
-      }
-    }
     if (_closed) return;
     await _prepare();
   }
@@ -290,6 +344,11 @@ class VideoState extends ChangeNotifier {
   MediaItem leadOf(MediaItem m) => items[shotOf(items.indexOf(m))?.items.first ?? items.indexOf(m)];
 
   double secondsOf(MediaItem m) => m.length ?? math.min(shotOf(items.indexOf(m))?.length ?? 1, m.usable);
+
+  bool canSplitAt(double t) {
+    final s = timeline.shotAt(t);
+    return s != null && s.items.length == 1 && items.length < maxItems && t - s.start >= minShotSeconds && s.end - t >= minShotSeconds;
+  }
 
   /// Cắt cảnh tại thời điểm [t] của video. False khi quá sát mép cảnh.
   bool splitAt(double t) {
@@ -612,6 +671,8 @@ class VideoState extends ChangeNotifier {
       _dropMusicFile();
       // Lần đầu có nhạc: tiếng gốc của clip lùi xuống làm nền, người dùng kéo lên được.
       if (music == null && clipVolume == 1) clipVolume = .25;
+      // Vào thẳng ô nhịp đầu nếu bài chỉ có một khoảng lặng ngắn ở đầu.
+      if (m.whole.at(m.down) case final t when t > .15 && t < 4) m.offset = t;
       music = m;
     } on FormatException catch (e) {
       message = e.message;
@@ -638,6 +699,11 @@ class VideoState extends ChangeNotifier {
     final m = music;
     if (m == null) return;
     m.offset = v.clamp(0, math.max(0, m.seconds - 1)).toDouble();
+    // Nhạc luôn vào ở đầu ô nhịp, nên mọi chỗ cắt đều rơi đúng phách.
+    if (beatSync && m.beats.length > m.bar) {
+      final d = m.whole.nearestDown(m.offset);
+      if (d >= 0 && d < m.seconds - 1 && m.offset > m.beats.first * .5) m.offset = d;
+    }
     _rebuild();
   }
 
@@ -850,6 +916,7 @@ class VideoState extends ChangeNotifier {
 
   String get _autoName {
     final t = title.trim();
+    if (daily case final d?) return 'Daily ${dmy(d)}';
     return _titleEdited && t.isNotEmpty ? t : 'Video ${date.day}.${date.month}';
   }
 
@@ -871,6 +938,7 @@ class VideoState extends ChangeNotifier {
       'version': 2,
       'name': name,
       'named': _named,
+      if (daily case final d?) 'daily': dayKey(d),
       'edited': DateTime.now().millisecondsSinceEpoch,
       'seconds': duration,
       'template': template.id,
@@ -908,7 +976,7 @@ class VideoState extends ChangeNotifier {
   }
 
   Future<Uint8List?>? _cover() {
-    if (timeline.shots.isEmpty || !items[timeline.shots.first.items.first].ready) return null;
+    if (_closed || timeline.shots.isEmpty || !items[timeline.shots.first.items.first].ready) return null;
     const w = 320.0;
     final size = ui.Size(w, (w / aspect.ratio).roundToDouble());
     final rec = ui.PictureRecorder();
@@ -926,7 +994,7 @@ class VideoState extends ChangeNotifier {
   }
 
   /// Mở lại dự án đã lưu.
-  Future<void> open(String projectId) async {
+  Future<void> open(String projectId, {List<Recorded> takes = const []}) async {
     id = projectId;
     VideoProjects.opened(projectId);
     _opening = true;
@@ -934,9 +1002,10 @@ class VideoState extends ChangeNotifier {
     try {
       final m = await VideoProjects.read(projectId);
       final dir = await VideoProjects.folder(projectId);
-      if (_closed) return;
+      if (_closed && takes.isEmpty) return;
       name = m['name'] as String? ?? '';
       _named = m['named'] as bool? ?? false;
+      daily = DateTime.tryParse(m['daily'] as String? ?? '');
       applyTemplate(templateById(m['template'] as String? ?? ''), notify: false);
       final fresh = (m['version'] as int? ?? 1) >= 2;
       layout = m['layout'] == 'single' ? SceneLayout.full : SceneLayout.values.asNameMap()[m['layout']] ?? layout;
@@ -977,9 +1046,18 @@ class VideoState extends ChangeNotifier {
       if (_missing.isNotEmpty) message = 'Không thấy ${_missing.length} tệp gốc (đã chuyển chỗ hoặc xóa). Dự án vẫn giữ chỗ của chúng.';
     } catch (_) {
       message = 'Không mở được dự án này.';
+      if (takes.isNotEmpty) {
+        // Daily cũ hỏng: để yên nó, đoạn vừa quay vào một daily mới.
+        VideoProjects.closed(projectId);
+        id = null;
+        items.clear();
+        _missing.clear();
+        date = daily = DateTime(takes.first.at.year, takes.first.at.month, takes.first.at.day);
+      }
     }
-    if (_closed) return;
     _opening = false;
+    if (takes.isNotEmpty) await _takeIn(takes);
+    if (_closed) return;
     await _prepare();
   }
 

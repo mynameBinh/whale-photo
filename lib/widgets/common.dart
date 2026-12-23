@@ -13,6 +13,7 @@ import '../state/theme_controller.dart';
 import '../model/tools.dart';
 import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
+import 'ic.dart';
 
 /// Logo chữ S + tên SERENE. Bấm để về màn hình chính.
 class SereneLogo extends StatelessWidget {
@@ -175,7 +176,7 @@ class ToolSlider extends StatelessWidget {
             iconSize: 16,
             color: tk.muted,
             onPressed: onReset,
-            icon: const Icon(Icons.restart_alt),
+            icon: const Icon(Ic.arrowCounterClockwise),
           ),
         Material(
           color: tk.sunk,
@@ -250,7 +251,7 @@ class ToolActions extends StatelessWidget {
         child: FilledButton.icon(
           style: FilledButton.styleFrom(minimumSize: Size.fromHeight(height), backgroundColor: tk.accent, foregroundColor: tk.onAccent, shape: shape, textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700)),
           onPressed: onPrimary,
-          icon: const Icon(Icons.auto_awesome, size: 17),
+          icon: const Icon(Ic.sparkle, size: 17),
           label: FittedBox(fit: BoxFit.scaleDown, child: Text(tool.primary, maxLines: 1)),
         ),
       ),
@@ -368,10 +369,104 @@ class PickChip extends StatelessWidget {
   }
 }
 
+const weekdays = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
+
+/// Điện thoại luôn dựng đứng (trừ màn quay); máy tính bảng xoay tự do.
+void keepUpright(BuildContext context) => SystemChrome.setPreferredOrientations(MediaQuery.sizeOf(context).shortestSide < 600 ? const [DeviceOrientation.portraitUp] : const []);
+
+/// Hỏi tên mới. Null khi thôi hoặc để trống.
+Future<String?> askName(BuildContext context, String title, String now) async {
+  final c = TextEditingController(text: now);
+  final v = await showDialog<String>(
+    context: context,
+    builder: (x) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: c, autofocus: true, maxLength: 40, textCapitalization: TextCapitalization.sentences, onSubmitted: (t) => Navigator.pop(x, t)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(x), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(x, c.text), child: const Text('Lưu')),
+      ],
+    ),
+  );
+  final t = v?.trim() ?? '';
+  return t.isEmpty ? null : t;
+}
+
+OverlayEntry? _toast;
+
+/// Lời báo ngắn nổi ở phía trên, tự tan; không che nút bấm và không chặn chạm.
 void showSereneMessage(BuildContext context, String text) {
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), behavior: SnackBarBehavior.floating));
+  final over = Overlay.maybeOf(context, rootOverlay: true);
+  if (over == null) return;
+  if (_toast?.mounted ?? false) _toast!.remove();
+  late final OverlayEntry e;
+  e = OverlayEntry(
+    builder: (_) => _Toast(
+      text: text,
+      onDone: () {
+        if (e.mounted) e.remove();
+      },
+    ),
+  );
+  _toast = e;
+  over.insert(e);
+}
+
+class _Toast extends StatefulWidget {
+  const _Toast({required this.text, required this.onDone});
+  final String text;
+  final VoidCallback onDone;
+
+  @override
+  State<_Toast> createState() => _ToastState();
+}
+
+class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
+  // Câu dài thì để lâu hơn cho kịp đọc.
+  late final _c = AnimationController(vsync: this, duration: Duration(milliseconds: 1500 + widget.text.length * 45))..forward().whenCompleteOrCancel(() => mounted ? widget.onDone() : null);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    final ms = _c.duration!.inMilliseconds, edge = 180 / ms;
+    return Positioned(
+      left: 20,
+      right: 20,
+      top: MediaQuery.paddingOf(context).top + 58,
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (_, child) {
+            final t = (_c.value / edge).clamp(0.0, 1.0), out = ((1 - _c.value) / edge).clamp(0.0, 1.0);
+            return Opacity(opacity: math.min(Curves.easeOut.transform(t), out), child: Transform.translate(offset: Offset(0, -10 * (1 - Curves.easeOutCubic.transform(t))), child: child));
+          },
+          child: Center(
+            child: Semantics(
+              liveRegion: true,
+              child: Material(
+                color: tk.isDark ? tk.sunk : tk.text,
+                elevation: 6,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: tk.isDark ? BorderSide(color: tk.border) : BorderSide.none),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                    child: Text(widget.text, textAlign: TextAlign.center, style: TextStyle(fontSize: 13.5, height: 1.35, fontWeight: FontWeight.w600, color: tk.isDark ? tk.text : tk.panel)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Nút giữ để xem ảnh gốc. Nghe thẳng ngón tay (không qua bộ nhận cử chỉ) nên giữ bao lâu, xê dịch
@@ -425,7 +520,7 @@ class _CompareButtonState extends State<CompareButton> {
             padding: EdgeInsets.symmetric(horizontal: on ? 14 : 10),
             decoration: BoxDecoration(color: const Color(0xCC141210), borderRadius: BorderRadius.circular(kRadius)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(on ? Icons.visibility : Icons.compare, color: Colors.white, size: 20),
+              Icon(on ? Ic.eye : Ic.squareSplitHorizontal, color: Colors.white, size: 20),
               if (on) const Padding(padding: EdgeInsets.only(left: 6), child: Text('Ảnh gốc', style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600))),
             ]),
           ),

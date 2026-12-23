@@ -15,17 +15,18 @@ import '../video/notes.dart';
 import '../video/speed.dart';
 import '../video/templates.dart';
 import '../video/video_state.dart';
+import 'ic.dart';
 
-const _rulerH = 20.0, _clipH = 60.0, _gap = 6.0, _grip = 16.0, _tile = 58.0;
+const _rulerH = 22.0, _clipH = 66.0, _gap = 6.0, _grip = 16.0, _tile = 58.0;
 const _clipTop = _rulerH, _noteTop = _clipTop + _clipH + _gap + 2;
 
 /// Chiều cao đủ cho mọi dải của timeline.
-const timelineHeight = _noteTop + 24 * 2 + 3 + _gap + 30 + 2;
+const timelineHeight = _noteTop + 26 * 2 + 3 + _gap + 34 + 2;
 
 /// Một dải chữ thì các dải cao lên cho dễ chạm; chữ chồng giờ nhau mới tách thành hai dải thấp hơn.
 ({double note, double musicTop, double music}) _rows(VideoState s) {
   final two = noteLanes(s.notes).values.any((k) => k > 0);
-  return two ? (note: 24, musicTop: _noteTop + 51 + _gap, music: 30) : (note: 32, musicTop: _noteTop + 32 + _gap, music: 40);
+  return two ? (note: 26, musicTop: _noteTop + 55 + _gap, music: 34) : (note: 38, musicTop: _noteTop + 38 + _gap, music: 48);
 }
 
 enum _Drag { none, pan, left, right, body }
@@ -59,12 +60,15 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
   /// Điểm ảnh cho mỗi giây.
   final _zoom = ValueNotifier<double>(56);
 
-  /// Giây đang nằm giữa màn khi kéo mép (lúc đó hình xem trước chạy theo mép chứ không theo vạch giữa).
+  /// Giây ở vạch phát khi đang kéo mép: vạch và cả timeline đứng yên, chỉ hình xem trước chạy theo mép.
   final _hold = ValueNotifier<double?>(null);
   final _lift = ValueNotifier<_Lift?>(null);
   Timer? _edge;
 
   _Drag _drag = _Drag.none;
+
+  /// Đang giữ và kéo một dòng chữ.
+  bool _carry = false;
   Offset _down = Offset.zero;
   double _startZoom = 56, _startView = 0, _startAt = 0, _startLen = 0;
   double? _snapped;
@@ -239,11 +243,18 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
     final was = _drag;
     _drag = _Drag.none;
     if (was != _Drag.pan) {
-      _hold.value = null;
+      _release();
       return;
     }
     final v = -d.velocity.pixelsPerSecond.dx / _zoom.value;
     if (d.pointerCount == 0 && v.abs() > .8) _fling.animateWith(FrictionSimulation(.04, widget.time.value, v));
+  }
+
+  /// Thả mép: vạch phát ở nguyên chỗ cũ, hình xem trước về lại khung ở vạch.
+  void _release() {
+    final at = _hold.value;
+    _hold.value = null;
+    if (at != null && at != widget.time.value) _seek(at);
   }
 
   void _tap(TapUpDetails d) {
@@ -288,8 +299,14 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
   void _liftStart(LongPressStartDetails d) {
     final p = d.localPosition;
     if (_noteAt(p) case final n?) {
-      HapticFeedback.selectionClick();
+      // Giữ dòng chữ rồi kéo là dời luôn, không cần chọn trước.
+      HapticFeedback.mediumImpact();
+      widget.onPause();
       _s.pickNote(n);
+      _startAt = n.start;
+      _snapped = null;
+      _hold.value = widget.time.value;
+      _carry = true;
       return;
     }
     final s = _onClips(p.dy) ? _shotAtX(p.dx) : null;
@@ -315,11 +332,19 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
   }
 
   void _liftMove(LongPressMoveUpdateDetails d) {
+    if (_carry) {
+      if (_s.note case final n?) _s.editNote(n, (n) => n.start = _snap(_startAt + d.localOffsetFromOrigin.dx / _zoom.value).clamp(0.0, math.max(0.0, _s.duration - .3)), key: 'drag');
+      return;
+    }
     final l = _lift.value;
     if (l != null) _place(l.from, d.localPosition.dx, l.row);
   }
 
   void _liftEnd() {
+    if (_carry) {
+      _carry = false;
+      return _release();
+    }
     _edge?.cancel();
     final l = _lift.value;
     _lift.value = null;
@@ -339,6 +364,22 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
       _seek(widget.time.value + (e.scrollDelta.dx + e.scrollDelta.dy) / _zoom.value);
     }
   }
+
+  /// Nút ghim ở mép phải của từng dải: thêm vào đúng dải đó.
+  Widget _add(SereneTokens tk, String label, IconData icon, double top, double height, VoidCallback? onTap, {bool main = false}) => Positioned(
+        right: 10,
+        top: top,
+        width: 44,
+        height: height,
+        child: Tooltip(
+          message: label,
+          child: Material(
+            color: main ? tk.accent : tk.sunk,
+            borderRadius: BorderRadius.circular(kRadius),
+            child: InkWell(borderRadius: BorderRadius.circular(kRadius), onTap: onTap, child: Icon(icon, color: main ? tk.onAccent : tk.text, size: main ? 26 : 19)),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -367,31 +408,25 @@ class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderS
             ),
           ),
         ),
-        if (widget.onAdd != null)
-          Positioned(
-            right: 0,
-            top: _clipTop,
-            height: _clipH,
-            // Đang nhấc cảnh thì nhường chỗ cho hàng ô xếp.
-            child: ValueListenableBuilder(
-              valueListenable: _lift,
-              builder: (context, l, child) => Visibility(visible: l == null, child: child!),
-              child: DecoratedBox(
-              decoration: BoxDecoration(gradient: LinearGradient(colors: [tk.panel.withValues(alpha: 0), tk.panel], stops: const [0, .35])),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 7, 10, 7),
-                child: Tooltip(
-                  message: 'Thêm ảnh, clip',
-                  child: Material(
-                    color: tk.accent,
-                    borderRadius: BorderRadius.circular(kRadius),
-                    child: InkWell(borderRadius: BorderRadius.circular(kRadius), onTap: widget.onAdd, child: SizedBox(width: 44, child: Icon(Icons.add, color: tk.onAccent, size: 26))),
-                  ),
-                ),
+        Positioned(
+          right: 0,
+          top: _clipTop,
+          bottom: 0,
+          width: 72,
+          // Đang nhấc cảnh thì nhường chỗ cho hàng ô xếp.
+          child: ValueListenableBuilder(
+            valueListenable: _lift,
+            builder: (context, l, child) => Visibility(visible: l == null, child: child!),
+            child: Stack(children: [
+              Positioned.fill(
+                child: IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [tk.panel.withValues(alpha: 0), tk.panel], stops: const [0, .3])))),
               ),
-            ),
-            ),
+              _add(tk, 'Thêm ảnh, clip', Ic.plus, 7, _clipH - 14, widget.onAdd, main: true),
+              _add(tk, 'Thêm chữ', Ic.textT, _noteTop - _clipTop, _rows(_s).note, widget.onText),
+              _add(tk, _s.music == null ? 'Thêm nhạc' : 'Nhạc', Ic.musicNotes, _rows(_s).musicTop - _clipTop, _rows(_s).music, widget.onMusic),
+            ]),
           ),
+        ),
       ]);
     });
   }
@@ -457,7 +492,7 @@ class _TimelinePainter extends CustomPainter {
     _music(c, size, x, pps, from, to);
 
     // Vạch phát.
-    final at = x(time.value), line = Paint()
+    final at = mid, line = Paint()
       ..color = tk.text
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
@@ -486,7 +521,7 @@ class _TimelinePainter extends CustomPainter {
       final t = i * step;
       final label = step < 1 && i.isOdd ? '${t.toStringAsFixed(1)}s' : '${t ~/ 60}:${(t % 60).floor().toString().padLeft(2, '0')}';
       // Vạch phát đè lên chữ nào thì bỏ chữ đó.
-      if ((x(t) - x(time.value)).abs() > 20) _text(c, label, Offset(x(t), 3), 10, tk.muted, center: true);
+      if ((x(t) - size.width / 2).abs() > 20) _text(c, label, Offset(x(t), 3), 10, tk.muted, center: true);
       if (t + step / 2 < s.duration) c.drawCircle(Offset(x(t + step / 2), 9), 1.2, dot);
     }
   }
@@ -601,7 +636,7 @@ class _TimelinePainter extends CustomPainter {
 
   void _notes(Canvas c, Size size, double Function(double) x) {
     final noteH = _rows(s).note;
-    if (s.notes.isEmpty) return _empty(c, x, _noteTop, noteH, Icons.title, 'Thêm chữ');
+    if (s.notes.isEmpty) return _empty(c, x, _noteTop, noteH, Ic.textT, 'Thêm chữ');
     final lanes = noteLanes(s.notes);
     for (final n in s.notes) {
       final top = _noteTop + lanes[n]! * (noteH + 3);
@@ -636,7 +671,7 @@ class _TimelinePainter extends CustomPainter {
     final m = s.music, end = s.duration;
     if (end <= 0) return;
     final (note: _, musicTop: top, music: musicH) = _rows(s);
-    if (m == null) return _empty(c, x, top, musicH, Icons.music_note, 'Thêm nhạc');
+    if (m == null) return _empty(c, x, top, musicH, Ic.musicNotes, 'Thêm nhạc');
     final r = Rect.fromLTRB(x(0) + .75, top, x(end) - .75, top + musicH);
     c.save();
     c.clipRRect(RRect.fromRectAndRadius(r, const Radius.circular(7)));
@@ -687,7 +722,6 @@ class _TimelinePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2);
     tile(l.from, Rect.fromCenter(center: Offset(l.x, _clipTop + _tile / 2), width: _tile - 4, height: _tile - 4), grow: 4);
-    _text(c, 'Thả vào chỗ muốn đặt', Offset(size.width / 2, _noteTop + 16), 12, tk.muted, center: true);
   }
 
   TextPainter _lay(String t, double size, Color color, {bool bold = false}) => TextPainter(
@@ -845,7 +879,7 @@ class MusicWave extends StatelessWidget {
             },
             onHorizontalDragUpdate: (d) => set(d.localPosition.dx),
             onHorizontalDragEnd: (_) => onDone(),
-            child: SizedBox(height: 56, child: CustomPaint(size: Size.infinite, painter: _WavePainter(m.peaks, m.offset / m.seconds, math.min(1.0, (m.offset + state.duration) / m.seconds), context.tk))),
+            child: SizedBox(height: 56, child: CustomPaint(size: Size.infinite, painter: _WavePainter(m.peaks, m.offset / m.seconds, math.min(1.0, (m.offset + state.duration) / m.seconds), m.offset, context.tk))),
           );
         },
       ),
@@ -854,9 +888,9 @@ class MusicWave extends StatelessWidget {
 }
 
 class _WavePainter extends CustomPainter {
-  _WavePainter(this.peaks, this.from, this.to, this.tk);
+  _WavePainter(this.peaks, this.from, this.to, this.at, this.tk);
   final List<double> peaks;
-  final double from, to;
+  final double from, to, at;
   final SereneTokens tk;
 
   @override
@@ -876,6 +910,11 @@ class _WavePainter extends CustomPainter {
     }
     final x = from * size.width;
     c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x.clamp(0, size.width - 4), 0, 4, size.height), const Radius.circular(2)), Paint()..color = tk.text);
+    final tp = TextPainter(text: TextSpan(text: '${at ~/ 60}:${(at % 60).toStringAsFixed(1).padLeft(4, '0')}', style: TextStyle(fontFamily: 'WhaleSans', fontSize: 11, height: 1.2, fontWeight: FontWeight.w700, color: tk.panel, fontFeatures: const [FontFeature.tabularFigures()])), textDirection: TextDirection.ltr)..layout();
+    final left = (x + 8).clamp(4.0, math.max(4.0, size.width - tp.width - 16)).toDouble();
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(left, 4, tp.width + 10, tp.height + 5), const Radius.circular(5)), Paint()..color = tk.text);
+    tp.paint(c, Offset(left + 5, 6.5));
+    tp.dispose();
   }
 
   @override

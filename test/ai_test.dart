@@ -162,7 +162,7 @@ void main() {
     pts[234 * 2] = .3;
     pts[1 * 2] = .5;
     final ai = Analysis(faces: [FaceInfo(pts, 1)]);
-    final out = applySpatial(src, {'skin.amount': 60, 'skin.smooth': 50, 'blemish.auto': 1, 'makeup.mode': 1, 'makeup.lip': 80, 'makeup.blush': 50, 'shape.face': 40, 'shape.eyes': 30}, const [], ai);
+    final out = applySpatial(src, {'skin.amount': 60, 'skin.smooth': 50, 'blemish.wrinkles': 60, 'blemish.shine': 60, 'blemish.eyeBags': 60, 'makeup.lip': 80, 'makeup.blush': 50, 'shape.face': 40, 'shape.eyes': 30}, const [], ai);
     expect(out.width, 200);
   });
 

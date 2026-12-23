@@ -45,8 +45,10 @@ class Timeline {
 /// Dựng dòng thời gian. Cảnh để tự động thì kết thúc đúng phách; cảnh người dùng đã đặt độ dài thì giữ đúng số giây.
 Timeline buildTimeline(List<MediaItem> items, int beatsPerShot, BeatGrid grid, {bool stagger = true}) {
   final shots = <Shot>[];
-  final bps = math.max(1, beatsPerShot), step = grid.interval;
-  var t = 0.0;
+  final step = grid.interval;
+  var bps = math.max(1, beatsPerShot), t = 0.0;
+  // Nhạc nhịp ba: một ô nhịp là ba phách.
+  if (grid.barLength == 3 && bps > 1) bps = bps > 4 ? 6 : 3;
   for (final idx in scenesOf(items)) {
     final lead = items[idx.first], n = idx.length;
     if (n == 1) {
@@ -58,12 +60,12 @@ Timeline buildTimeline(List<MediaItem> items, int beatsPerShot, BeatGrid grid, {
     // Cảnh nhiều ảnh: mỗi ảnh vào một phách, rồi giữ thêm chút cho kịp xem.
     final each = lead.layout.cells || lead.layout == SceneLayout.inset ? math.max(1, bps ~/ 2) : bps;
     final beats = lead.beats ?? (n == 2 ? math.max(2, bps * 2) : n * each + 2);
-    var len = lead.length ?? math.max(minShotSeconds, grid.nearest(t + beats * step) - t);
+    var len = lead.length ?? math.max(minShotSeconds, grid.after(t, beats, bar: lead.beats == null) - t);
     if (len < step * .5 && lead.length == null) len += step;
     final each2 = math.min(each * step, len / (n + .5));
     final appear = [
       for (var k = 0; k < n; k++)
-        if (k == 0 || !stagger && lead.layout != SceneLayout.strip) 0.0 else lead.length != null ? k * each2 : (grid.nearest(t + k * each2) - t).clamp(0.0, len * .85).toDouble(),
+        if (k == 0 || !stagger && lead.layout != SceneLayout.strip) 0.0 else lead.length != null ? k * each2 : (grid.after(t, k * each) - t).clamp(0.0, len * .85).toDouble(),
     ];
     shots.add(Shot(shots.length, t, t + len, idx, appear, layout: lead.layout));
     t += len;
@@ -78,8 +80,8 @@ double _shotSeconds(MediaItem m, double t, int bps, BeatGrid grid) {
   final step = grid.interval;
   var n = m.beats ?? bps;
   // Clip dài hơn một cảnh thì để chạy lâu hơn (tối đa 4 lần).
-  if (m.beats == null && most.isFinite) n = (most / step).floor().clamp(bps, 4 * bps);
-  var len = grid.nearest(t + n * step) - t;
+  if (m.beats == null && most.isFinite) n = (most / step).floor().clamp(bps, 4 * bps) ~/ bps * bps;
+  var len = grid.after(t, n, bar: m.beats == null) - t;
   if (len < step * .5) len += step;
   // Clip ngắn hơn: lùi về phách trước, không được nữa thì chạy hết clip.
   while (len > most + 1e-6) {

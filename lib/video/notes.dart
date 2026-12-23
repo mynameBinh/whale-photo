@@ -44,6 +44,18 @@ enum NoteAnim {
   final String label;
 }
 
+/// Phông thay cho phông của kiểu chữ. Tên được lưu trong dự án: đừng đổi.
+enum NoteFont {
+  sans('WhaleSans', 'Gọn'),
+  serif('WhaleSerif', 'Báo chí'),
+  hand('WhaleHand', 'Viết tay'),
+  cond('WhaleCond', 'Áp phích'),
+  mono('WhaleMono', 'Máy chữ');
+
+  const NoteFont(this.family, this.label);
+  final String family, label;
+}
+
 const noteColors = [
   Color(0xFFFFFFFF),
   Color(0xFF1D1D1F),
@@ -72,6 +84,15 @@ class TextNote {
   Color? color;
   NoteAnim anim;
 
+  /// Phông, cách canh hàng (0 trái, .5 giữa, 1 phải), nền phía sau. Null = theo kiểu chữ.
+  NoteFont? font;
+  double? align;
+  Color? plate;
+  double opacity = 1;
+
+  /// Bề ngang tối đa trước khi xuống hàng, so với bề ngang khung. Null = theo kiểu chữ.
+  double? wide;
+
   /// Số thứ tự của kiểu đánh số.
   int number = 1;
 
@@ -86,6 +107,11 @@ class TextNote {
     ..angle = angle
     ..color = color
     ..anim = anim
+    ..font = font
+    ..align = align
+    ..plate = plate
+    ..opacity = opacity
+    ..wide = wide
     ..number = number;
 
   Map<String, dynamic> toJson() => {
@@ -100,6 +126,11 @@ class TextNote {
         'angle': angle,
         if (color != null) 'color': color!.toARGB32(),
         'anim': anim.name,
+        if (font != null) 'font': font!.name,
+        if (align != null) 'align': align,
+        if (plate != null) 'plate': plate!.toARGB32(),
+        if (opacity != 1) 'opacity': opacity,
+        if (wide != null) 'wide': wide,
         'number': number,
       };
 
@@ -113,6 +144,11 @@ class TextNote {
       ..angle = n('angle', 0)
       ..color = switch (m['color']) { final int v => Color(v), _ => null }
       ..anim = NoteAnim.values.asNameMap()[m['anim']] ?? NoteAnim.fade
+      ..font = NoteFont.values.asNameMap()[m['font']]
+      ..align = (m['align'] as num?)?.toDouble()
+      ..plate = switch (m['plate']) { final int v => Color(v), _ => null }
+      ..opacity = n('opacity', 1)
+      ..wide = (m['wide'] as num?)?.toDouble()
       ..number = m['number'] as int? ?? 1;
   }
 }
@@ -139,7 +175,7 @@ class _Piece {
   final String text;
   final TextStyle style;
   final double maxWidth;
-  final TextAlign align;
+  TextAlign align;
 
   /// Phần giờ, ngày: hiện ngay, không gõ từng chữ.
   final bool fixed;
@@ -181,13 +217,21 @@ class _Laid {
 
 /// Dàn kiểu chữ quanh gốc (0,0) = góc trên trái. [u] là 1/1080 cạnh ngắn của khung.
 _Laid _layout(TextNote n, double u, double width) {
-  final ink = n.color ?? const Color(0xFFFFFFFF), max = width * .86;
+  final ink = n.color ?? const Color(0xFFFFFFFF), max = math.max(width * (n.wide ?? .86), 260 * u);
+  TextStyle f(String family, double size, int weight, Color color, {double? spacing, double height = 1.2, bool italic = false, List<Shadow>? shadows}) =>
+      _f(n.font?.family ?? family, size, weight, color, spacing: spacing, height: height, italic: italic, shadows: shadows);
   final dark = ink.computeLuminance() < .4;
   final soft = [Shadow(color: dark ? const Color(0x66FFFFFF) : const Color(0x8C000000), blurRadius: 16 * u, offset: Offset(0, 2 * u))];
   final text = n.text.trim();
 
   _Laid column(List<_Piece> ps, double gap, {void Function(Canvas, Size)? under, void Function(Canvas, Size)? over, EdgeInsets pad = EdgeInsets.zero, double align = .5}) {
     ps = [for (final p in ps) if (p.text.isNotEmpty) p];
+    if (n.align case final a?) {
+      align = a;
+      for (final p in ps) {
+        p.align = a == 0 ? TextAlign.left : (a == 1 ? TextAlign.right : TextAlign.center);
+      }
+    }
     final w = ps.fold(0.0, (m, p) => math.max(m, p.size.width));
     final places = <Offset>[];
     var y = pad.top;
@@ -203,17 +247,17 @@ _Laid _layout(TextNote n, double u, double width) {
   switch (n.look) {
     case NoteLook.clock:
       return column([
-        _Piece(clockOf(n.at), _f('WhaleSans', 150 * u, 700, ink, spacing: -3 * u, height: 1.05, shadows: soft), max, fixed: true),
-        _Piece(text, _f('WhaleSans', 46 * u, 500, ink, shadows: soft), max),
+        _Piece(clockOf(n.at), f('WhaleSans', 150 * u, 700, ink, spacing: -3 * u, height: 1.05, shadows: soft), max, fixed: true),
+        _Piece(text, f('WhaleSans', 46 * u, 500, ink, shadows: soft), max),
       ], 6 * u);
     case NoteLook.daily:
       final line = 3 * u;
       return column([
-        _Piece('${_days[n.at.weekday - 1]}, ${n.at.day} tháng ${n.at.month}', _f('WhaleSans', 34 * u, 500, ink, spacing: 1 * u, shadows: soft), max, fixed: true),
-        _Piece(text, _f('WhaleSerif', 92 * u, 500, ink, italic: true, height: 1.12, shadows: soft), max),
+        _Piece('${_days[n.at.weekday - 1]}, ${n.at.day} tháng ${n.at.month}', f('WhaleSans', 34 * u, 500, ink, spacing: 1 * u, shadows: soft), max, fixed: true),
+        _Piece(text, f('WhaleSerif', 92 * u, 500, ink, italic: true, height: 1.12, shadows: soft), max),
       ], 26 * u, over: (c, s) => c.drawRect(Rect.fromCenter(center: Offset(s.width / 2, 34 * u * 1.2 + 13 * u), width: 90 * u, height: line), Paint()..color = ink));
     case NoteLook.subtitle:
-      final p = _Piece(text, _f('WhaleSans', 50 * u, 700, ink, shadows: [
+      final p = _Piece(text, f('WhaleSans', 50 * u, 700, ink, shadows: [
         for (final o in const [Offset(-1, -1), Offset(1, -1), Offset(-1, 1), Offset(1, 1)]) Shadow(color: dark ? const Color(0xE6FFFFFF) : const Color(0xE6000000), offset: o * (2.6 * u), blurRadius: 3 * u),
       ]), max);
       return column([p], 0);
@@ -221,7 +265,7 @@ _Laid _layout(TextNote n, double u, double width) {
       // Nhãn ôm sát từng dòng như chữ trên story.
       final back = n.color ?? const Color(0xFFFFFFFF);
       final on = back.computeLuminance() > .45 ? const Color(0xFF17181A) : const Color(0xFFFFFFFF);
-      final p = _Piece(text, _f('WhaleSans', 50 * u, 700, on, height: 1.42), max - 60 * u);
+      final p = _Piece(text, f('WhaleSans', 50 * u, 700, on, height: 1.42), max - 60 * u);
       final padX = 26 * u, r = Radius.circular(16 * u);
       return column([p], 0, pad: EdgeInsets.symmetric(horizontal: padX, vertical: 8 * u), under: (c, s) {
         var path = Path();
@@ -233,14 +277,14 @@ _Laid _layout(TextNote n, double u, double width) {
       });
     case NoteLook.bigDate:
       return column([
-        _Piece('${_two(n.at.day)}.${_two(n.at.month)}', _f('WhaleCond', 300 * u, 600, ink, spacing: -4 * u, height: 1, shadows: soft), max, fixed: true),
-        _Piece('${_days[n.at.weekday - 1]}  ${clockOf(n.at)}', _f('WhaleMono', 36 * u, 500, ink, shadows: soft), max, fixed: true),
-        _Piece(text, _f('WhaleSans', 42 * u, 500, ink, shadows: soft), max),
+        _Piece('${_two(n.at.day)}.${_two(n.at.month)}', f('WhaleCond', 300 * u, 600, ink, spacing: -4 * u, height: 1, shadows: soft), max, fixed: true),
+        _Piece('${_days[n.at.weekday - 1]}  ${clockOf(n.at)}', f('WhaleMono', 36 * u, 500, ink, shadows: soft), max, fixed: true),
+        _Piece(text, f('WhaleSans', 42 * u, 500, ink, shadows: soft), max),
       ], 10 * u);
     case NoteLook.hand:
-      return column([_Piece(text, _f('WhaleHand', 112 * u, 700, ink, height: 1.05, shadows: soft), max)], 0);
+      return column([_Piece(text, f('WhaleHand', 112 * u, 700, ink, height: 1.05, shadows: soft), max)], 0);
     case NoteLook.place:
-      final p = _Piece(text, _f('WhaleSans', 42 * u, 600, const Color(0xFFFFFFFF)), max - 100 * u);
+      final p = _Piece(text, f('WhaleSans', 42 * u, 600, const Color(0xFFFFFFFF)), max - 100 * u);
       return column([p], 0, pad: EdgeInsets.fromLTRB(76 * u, 16 * u, 32 * u, 18 * u), under: (c, s) {
         c.drawRRect(RRect.fromRectAndRadius(Offset.zero & s, Radius.circular(22 * u)), Paint()..color = const Color(0x8C101214));
         final o = Offset(46 * u, s.height / 2 - 4 * u), pin = Paint()..color = n.color ?? const Color(0xFFFF6B5E);
@@ -257,25 +301,25 @@ _Laid _layout(TextNote n, double u, double width) {
     case NoteLook.stamp:
       final c0 = n.color ?? const Color(0xFFFFA040);
       return column([
-        _Piece("'${_two(n.at.year % 100)} ${n.at.month} ${n.at.day}  ${clockOf(n.at)}", _f('WhaleMono', 46 * u, 500, c0, shadows: [Shadow(color: c0.withValues(alpha: .8), blurRadius: 14 * u)]), max, fixed: true),
-        _Piece(text, _f('WhaleMono', 34 * u, 500, c0, shadows: [Shadow(color: c0.withValues(alpha: .8), blurRadius: 14 * u)]), max),
+        _Piece("'${_two(n.at.year % 100)} ${n.at.month} ${n.at.day}  ${clockOf(n.at)}", f('WhaleMono', 46 * u, 500, c0, shadows: [Shadow(color: c0.withValues(alpha: .8), blurRadius: 14 * u)]), max, fixed: true),
+        _Piece(text, f('WhaleMono', 34 * u, 500, c0, shadows: [Shadow(color: c0.withValues(alpha: .8), blurRadius: 14 * u)]), max),
       ], 4 * u, align: 1);
     case NoteLook.typer:
       final paper = n.color ?? const Color(0xFFF7F1E5);
       final on = paper.computeLuminance() > .45 ? const Color(0xFF2B2722) : const Color(0xFFFFFFFF);
-      return column([_Piece(text, _f('WhaleMono', 42 * u, 500, on, height: 1.35), max - 80 * u)], 0, pad: EdgeInsets.symmetric(horizontal: 34 * u, vertical: 20 * u), under: (c, s) {
+      return column([_Piece(text, f('WhaleMono', 42 * u, 500, on, height: 1.35), max - 80 * u)], 0, pad: EdgeInsets.symmetric(horizontal: 34 * u, vertical: 20 * u), under: (c, s) {
         c.drawRect((Offset.zero & s).shift(Offset(0, 6 * u)), Paint()
           ..color = const Color(0x40000000)
           ..maskFilter = MaskFilter.blur(BlurStyle.normal, 12 * u));
         c.drawRect(Offset.zero & s, Paint()..color = paper);
       });
     case NoteLook.number:
-      final num = _Piece('${n.number}', _f('WhaleSerif', 150 * u, 500, ink, italic: true, height: 1, shadows: soft), max, fixed: true);
-      final body = _Piece(text, _f('WhaleSans', 48 * u, 600, ink, shadows: soft), max - 150 * u, align: TextAlign.left);
+      final num = _Piece('${n.number}', f('WhaleSerif', 150 * u, 500, ink, italic: true, height: 1, shadows: soft), max, fixed: true);
+      final body = _Piece(text, f('WhaleSans', 48 * u, 600, ink, shadows: soft), max - 150 * u, align: TextAlign.left);
       final h = math.max(num.size.height, body.size.height), gap = 30 * u;
       return _Laid(Size(num.size.width + gap + body.size.width, h), [num, body], [Offset(0, (h - num.size.height) / 2), Offset(num.size.width + gap, (h - body.size.height) / 2)]);
     case NoteLook.marker:
-      final p = _Piece(text, _f('WhaleSans', 58 * u, 800, const Color(0xFF17181A), height: 1.45), max - 40 * u);
+      final p = _Piece(text, f('WhaleSans', 58 * u, 800, const Color(0xFF17181A), height: 1.45), max - 40 * u);
       return column([p], 0, pad: EdgeInsets.symmetric(horizontal: 20 * u), under: (c, s) {
         final pen = Paint()..color = n.color ?? const Color(0xFFFFE27A);
         for (final (i, m) in p.full.computeLineMetrics().indexed) {
@@ -292,16 +336,16 @@ _Laid _layout(TextNote n, double u, double width) {
         }
       });
     case NoteLook.poster:
-      return column([_Piece(text, _f('WhaleCond', 230 * u, 600, ink, height: .98, spacing: 2 * u, shadows: soft), max)], 0);
+      return column([_Piece(text, f('WhaleCond', 230 * u, 600, ink, height: .98, spacing: 2 * u, shadows: soft), max)], 0);
     case NoteLook.quote:
       return column([
-        _Piece('“', _f('WhaleSerif', 130 * u, 500, ink, height: .7, shadows: soft), max, fixed: true),
-        _Piece(text, _f('WhaleSerif', 66 * u, 500, ink, italic: true, height: 1.25, shadows: soft), max * .9),
+        _Piece('“', f('WhaleSerif', 130 * u, 500, ink, height: .7, shadows: soft), max, fixed: true),
+        _Piece(text, f('WhaleSerif', 66 * u, 500, ink, italic: true, height: 1.25, shadows: soft), max * .9),
       ], 0);
     case NoteLook.chat:
       final bubble = n.color ?? const Color(0xFF2F8BFF);
       final on = bubble.computeLuminance() > .55 ? const Color(0xFF17181A) : const Color(0xFFFFFFFF);
-      return column([_Piece(text, _f('WhaleSans', 46 * u, 500, on), max * .7, align: TextAlign.left)], 0, pad: EdgeInsets.symmetric(horizontal: 36 * u, vertical: 24 * u), under: (c, s) {
+      return column([_Piece(text, f('WhaleSans', 46 * u, 500, on), max * .7, align: TextAlign.left)], 0, pad: EdgeInsets.symmetric(horizontal: 36 * u, vertical: 24 * u), under: (c, s) {
         final p = Path()
           ..addRRect(RRect.fromRectAndRadius(Offset.zero & s, Radius.circular(44 * u)))
           ..moveTo(s.width - 60 * u, s.height - 4 * u)
@@ -344,12 +388,14 @@ void paintNote(Canvas c, Size size, TextNote n, double t, {double beat = 0, bool
       k = 1 + .05 * beat;
       dy = math.sin(a * 3.2) * 8 * u;
   }
+  alpha *= n.opacity;
   c.save();
   c.translate(n.x * size.width, n.y * size.height + dy);
   c.rotate(n.angle + turn);
   c.scale(n.scale * k);
   c.translate(-l.size.width / 2, -l.size.height / 2);
   if (alpha < 1) c.saveLayer((Offset.zero & l.size).inflate(80 * u), Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
+  if (n.plate case final p?) c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(-28 * u, -16 * u, l.size.width + 28 * u, l.size.height + 18 * u), Radius.circular(18 * u)), Paint()..color = p);
   l.under?.call(c);
   for (final (i, piece) in l.pieces.indexed) {
     piece.paint(c, l.places[i], show, byWord: n.anim == NoteAnim.words);

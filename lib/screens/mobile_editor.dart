@@ -12,11 +12,13 @@ import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/batch_progress.dart';
+import '../widgets/beauty_panel.dart';
 import '../widgets/common.dart';
 import '../widgets/gray_pick.dart';
 import '../widgets/photo_stage.dart';
 import '../widgets/preset_panel.dart';
 import '../widgets/tool_body.dart';
+import '../widgets/ic.dart';
 
 /// Màn chỉnh ảnh trên điện thoại, kiểu Xingtu / Meitu:
 /// ảnh chiếm gần hết màn hình; dưới đáy là dải công cụ (biểu tượng tròn) và hàng nhóm.
@@ -32,100 +34,80 @@ class MobileEditor extends StatefulWidget {
 const mobileTabs = [ToolGroup.adjust, ToolGroup.beauty, ToolGroup.color, ToolGroup.correct, ToolGroup.erase, ToolGroup.preset];
 
 const toolIcons = <String, IconData>{
-  'norm': Icons.auto_fix_normal,
-  'match': Icons.compare,
-  'crop': Icons.crop_rotate,
-  'frame': Icons.crop_din,
-  'text': Icons.text_fields,
-  'local': Icons.gradient,
-  'skin': Icons.face_retouching_natural,
-  'blemish': Icons.healing,
-  'makeup': Icons.brush_outlined,
-  'shape': Icons.accessibility_new,
-  'erase': Icons.cleaning_services_outlined,
-  'bokeh': Icons.blur_circular,
-  'basic': Icons.tune,
-  'curve': Icons.show_chart,
-  'mixer': Icons.palette_outlined,
-  'grading': Icons.invert_colors,
-  'calib': Icons.science_outlined,
-  'detail': Icons.details,
-  'lens': Icons.camera_outlined,
-  'transform': Icons.transform,
-  'effects': Icons.blur_on,
+  'norm': Ic.magicWand,
+  'match': Ic.swatches,
+  'crop': Ic.crop,
+  'frame': Ic.frameCorners,
+  'text': Ic.textT,
+  'local': Ic.selectionPlus,
+  'skin': Ic.skinGlow,
+  'blemish': Ic.bandaids,
+  'makeup': Ic.lipstick,
+  'shape': Ic.person,
+  'erase': Ic.eraser,
+  'bokeh': Ic.aperture,
+  'basic': Ic.slidersHorizontal,
+  'curve': Ic.bezierCurve,
+  'mixer': Ic.palette,
+  'grading': Ic.circlesThree,
+  'calib': Ic.flask,
+  'detail': Ic.mountains,
+  'lens': Ic.camera,
+  'transform': Ic.perspective,
+  'effects': Ic.filmStrip,
 };
 
 const paramIcons = <String, IconData>{
-  'keep': Icons.wb_twilight,
-  'temp': Icons.thermostat,
-  'tint': Icons.colorize,
-  'exposure': Icons.exposure,
-  'contrast': Icons.contrast,
-  'highlights': Icons.wb_sunny_outlined,
-  'shadows': Icons.nights_stay_outlined,
-  'whites': Icons.brightness_high,
-  'blacks': Icons.brightness_low,
-  'vibrance': Icons.water_drop_outlined,
-  'saturation': Icons.water_drop,
-  'strength': Icons.tune,
-  'keepSkin': Icons.face,
-  'angle': Icons.straighten,
-  'light': Icons.wb_sunny_outlined,
-  'rosy': Icons.favorite_border,
-  'warm': Icons.thermostat,
-  'smooth': Icons.blur_on,
-  'pores': Icons.grain,
-  'even': Icons.gradient,
-  'sensitivity': Icons.center_focus_weak,
-  'eyeBags': Icons.visibility_outlined,
-  'wrinkles': Icons.waves,
-  'autoAmount': Icons.opacity,
-  'natural': Icons.spa_outlined,
-  'lip': Icons.favorite_border,
-  'gloss': Icons.flare,
-  'blush': Icons.circle_outlined,
-  'brow': Icons.horizontal_rule,
-  'eye': Icons.remove_red_eye_outlined,
-  'contour': Icons.architecture,
-  'slim': Icons.accessibility_new,
-  'waist': Icons.unfold_less,
-  'legs': Icons.height,
-  'keepBg': Icons.landscape_outlined,
-  'face': Icons.face_retouching_natural,
-  'jaw': Icons.change_history,
-  'eyes': Icons.visibility,
-  'grow': Icons.open_in_full,
-  'brush': Icons.brush,
-  'eraser': Icons.cleaning_services,
-  'texture': Icons.texture,
-  'clarity': Icons.details,
-  'dehaze': Icons.cloud_outlined,
-  'sharpen': Icons.change_history,
-  'radius': Icons.radio_button_unchecked,
-  'size': Icons.border_outer,
-  'soft': Icons.blur_linear,
-  'round': Icons.rounded_corner,
-  'masking': Icons.layers_outlined,
-  'feather': Icons.gradient,
-  'bgLight': Icons.light_mode_outlined,
-  'noise': Icons.grain,
-  'colorNoise': Icons.blur_circular,
-  'distortion': Icons.panorama_fish_eye,
-  'vignette': Icons.vignette,
-  'vertical': Icons.swap_vert,
-  'horizontal': Icons.swap_horiz,
-  'rotate': Icons.rotate_right,
-  'scale': Icons.zoom_out_map,
-  'midpoint': Icons.adjust,
-  'grain': Icons.grain,
-  'grainSize': Icons.scatter_plot_outlined,
-  'shadowTint': Icons.contrast,
-  'redHue': Icons.circle,
-  'redSat': Icons.circle_outlined,
-  'greenHue': Icons.circle,
-  'greenSat': Icons.circle_outlined,
-  'blueHue': Icons.circle,
-  'blueSat': Icons.circle_outlined,
+  'keep': Ic.sunHorizon,
+  'temp': Ic.thermometerSimple,
+  'tint': Ic.eyedropper,
+  'exposure': Ic.plusMinus,
+  'contrast': Ic.circleHalf,
+  'highlights': Ic.sun,
+  'shadows': Ic.moon,
+  'whites': Ic.sunDim,
+  'blacks': Ic.moonStars,
+  'vibrance': Ic.dropHalf,
+  'saturation': Ic.drop,
+  'angle': Ic.angle,
+  'light': Ic.sun,
+  'rosy': Ic.heart,
+  'warm': Ic.thermometerSimple,
+  'smooth': Ic.dropSimple,
+  'pores': Ic.pores,
+  'even': Ic.gradient,
+  'grow': Ic.arrowsOutSimple,
+  'brush': Ic.paintBrush,
+  'eraser': Ic.eraser,
+  'texture': Ic.gridNine,
+  'clarity': Ic.diamond,
+  'dehaze': Ic.cloudFog,
+  'sharpen': Ic.triangle,
+  'radius': Ic.circle,
+  'size': Ic.boundingBox,
+  'soft': Ic.circleDashed,
+  'round': Ic.rectangle,
+  'masking': Ic.stack,
+  'feather': Ic.gradient,
+  'bgLight': Ic.lightbulb,
+  'noise': Ic.dotsNine,
+  'colorNoise': Ic.circlesFour,
+  'distortion': Ic.sphere,
+  'vignette': Ic.vignette,
+  'vertical': Ic.arrowsVertical,
+  'horizontal': Ic.arrowsLeftRight,
+  'rotate': Ic.arrowClockwise,
+  'scale': Ic.arrowsOut,
+  'midpoint': Ic.crosshairSimple,
+  'grain': Ic.dotsNine,
+  'grainSize': Ic.circlesFour,
+  'shadowTint': Ic.circleHalf,
+  'redHue': Ic.circleFill,
+  'redSat': Ic.circle,
+  'greenHue': Ic.circleFill,
+  'greenSat': Ic.circle,
+  'blueHue': Ic.circleFill,
+  'blueSat': Ic.circle,
 };
 
 /// Công cụ có bảng đặc biệt (không dùng một thanh trượt chung).
@@ -208,16 +190,16 @@ class _MobileEditorState extends State<MobileEditor> {
                     s.closeMobileTool();
                     Navigator.of(context).maybePop();
                   },
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(Ic.x),
                 ),
                 const Spacer(),
-                IconButton(tooltip: 'Hoàn tác', onPressed: ph?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Icons.undo)),
-                IconButton(tooltip: 'Làm lại', onPressed: ph?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Icons.redo)),
+                IconButton(tooltip: 'Hoàn tác', onPressed: ph?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Ic.arrowUUpLeft)),
+                IconButton(tooltip: 'Làm lại', onPressed: ph?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Ic.arrowUUpRight)),
                 const Spacer(),
                 PopupMenuButton<String>(
                   tooltip: 'Thêm',
                   enabled: ph != null && active == null,
-                  icon: const Icon(Icons.more_horiz),
+                  icon: const Icon(Ic.dotsThree),
                   onSelected: (v) => switch (v) {
                     'copy' => s.copySettings(),
                     'paste' => s.pasteSettings(),
@@ -227,12 +209,12 @@ class _MobileEditorState extends State<MobileEditor> {
                     _ => null,
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'copy', child: ListTile(leading: Icon(Icons.copy), title: Text('Sao chép chỉnh sửa'), contentPadding: EdgeInsets.zero)),
-                    PopupMenuItem(value: 'paste', enabled: s.clipboard != null, child: const ListTile(leading: Icon(Icons.paste), title: Text('Dán chỉnh sửa'), contentPadding: EdgeInsets.zero)),
-                    if (s.lastLook != null) const PopupMenuItem(value: 'last', child: ListTile(leading: Icon(Icons.history), title: Text('Chỉnh như ảnh vừa lưu'), contentPadding: EdgeInsets.zero)),
+                    const PopupMenuItem(value: 'copy', child: ListTile(leading: Icon(Ic.copySimple), title: Text('Sao chép chỉnh sửa'), contentPadding: EdgeInsets.zero)),
+                    PopupMenuItem(value: 'paste', enabled: s.clipboard != null, child: const ListTile(leading: Icon(Ic.clipboardText), title: Text('Dán chỉnh sửa'), contentPadding: EdgeInsets.zero)),
+                    if (s.lastLook != null) const PopupMenuItem(value: 'last', child: ListTile(leading: Icon(Ic.clockCounterClockwise), title: Text('Chỉnh như ảnh vừa lưu'), contentPadding: EdgeInsets.zero)),
                     if (s.photos.length > 1)
-                      PopupMenuItem(value: 'all', enabled: s.edited, child: ListTile(leading: const Icon(Icons.library_add_check_outlined), title: Text('Áp cho cả ${s.photos.length} ảnh'), contentPadding: EdgeInsets.zero)),
-                    const PopupMenuItem(value: 'reset', child: ListTile(leading: Icon(Icons.restart_alt), title: Text('Bỏ mọi chỉnh sửa'), contentPadding: EdgeInsets.zero)),
+                      PopupMenuItem(value: 'all', enabled: s.edited, child: ListTile(leading: const Icon(Ic.checks), title: Text('Áp cho cả ${s.photos.length} ảnh'), contentPadding: EdgeInsets.zero)),
+                    const PopupMenuItem(value: 'reset', child: ListTile(leading: Icon(Ic.arrowCounterClockwise), title: Text('Bỏ mọi chỉnh sửa'), contentPadding: EdgeInsets.zero)),
                   ],
                 ),
                 Padding(
@@ -329,12 +311,12 @@ class _ToolPicker extends StatelessWidget {
               children: [
                 // Một chạm: chuẩn hóa ảnh gốc (cân trắng, phơi sáng, tương phản). Da có công cụ riêng.
                 if (s.group == ToolGroup.adjust) ...[
-                  _ActionPill(icon: Icons.auto_awesome, label: 'Tự động', filled: true, busy: s.busy, onTap: s.autoAll),
+                  _ActionPill(icon: Ic.sparkle, label: 'Tự động', filled: true, busy: s.busy, onTap: s.autoAll),
                   Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 6), color: tk.border)),
                 ],
                 for (final t in list)
                   _RoundTool(
-                    icon: toolIcons[t.id] ?? Icons.tune,
+                    icon: toolIcons[t.id] ?? Ic.slidersHorizontal,
                     label: t.short,
                     dot: touched.contains(t.id),
                     onTap: () => s.openMobileTool(t),
@@ -425,7 +407,8 @@ class _ToolPanel extends StatelessWidget {
         boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
       ),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        // Điều khiển riêng của công cụ (kiểu trang điểm, tỉ lệ cắt, đường cong, vòng màu…).
+        if (beautyTools.contains(t.id)) BeautyPanel(key: ValueKey(t.id), tool: t) else ...[
+        // Điều khiển riêng của công cụ (tỉ lệ cắt, đường cong, vòng màu…).
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxH),
           child: SingleChildScrollView(
@@ -453,17 +436,17 @@ class _ToolPanel extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             children: [
               // Nút hành động (Tự động, Xóa…) là viên thuốc, tách khỏi các nút thông số bằng vạch.
-              if (hasAuto(t)) _ActionPill(icon: Icons.auto_awesome, label: t.primary, filled: true, busy: s.busy, onTap: () => s.runPrimary(t)),
-              if (t.id == 'erase') _ActionPill(icon: Icons.auto_fix_high, label: 'Xóa', filled: true, busy: s.busy, onTap: s.eraseSelection),
+              if (hasAuto(t)) _ActionPill(icon: Ic.sparkle, label: t.primary, filled: true, busy: s.busy, onTap: () => s.runPrimary(t)),
+              if (t.id == 'erase') _ActionPill(icon: Ic.eraser, label: 'Xóa', filled: true, busy: s.busy, onTap: s.eraseSelection),
               if (secondary != null) _ActionPill(icon: _secondaryIcon(t.id), label: secondary, filled: t.id == 'norm' && s.grayPicking, onTap: () => runSecondary(context, s, t)),
               if ((hasAuto(t) || t.id == 'erase' || secondary != null) && !custom && sliders.length > 1)
                 Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 8), color: tk.border)),
               if (t.id == 'crop') ...[
                 Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 8), color: tk.border)),
                 for (final (icon, label, on) in [
-                  (Icons.rotate_left, 'Xoay trái', () => s.rotateCrop(right: false)),
-                  (Icons.rotate_right, 'Xoay phải', () => s.rotateCrop(right: true)),
-                  (Icons.flip, 'Lật ngang', s.flipCrop),
+                  (Ic.arrowArcLeft, 'Xoay trái', () => s.rotateCrop(right: false)),
+                  (Ic.arrowArcRight, 'Xoay phải', () => s.rotateCrop(right: true)),
+                  (Ic.flipHorizontal, 'Lật ngang', s.flipCrop),
                 ])
                   _RoundTool(icon: icon, label: label, size: 42, onTap: on),
               ],
@@ -471,7 +454,7 @@ class _ToolPanel extends StatelessWidget {
               if (!custom && sliders.length > 1)
                 for (final d in sliders)
                   _RoundTool(
-                    icon: paramIcons[d.id] ?? Icons.tune,
+                    icon: paramIcons[d.id] ?? Ic.slidersHorizontal,
                     label: d.label,
                     size: 42,
                     selected: d.id == current?.id,
@@ -481,11 +464,12 @@ class _ToolPanel extends StatelessWidget {
             ],
           ),
         ),
+        ],
         Container(
           height: 50,
           decoration: BoxDecoration(border: Border(top: BorderSide(color: tk.border))),
           child: Row(children: [
-            IconButton(tooltip: 'Hủy', onPressed: () => s.closeMobileTool(cancel: true), icon: const Icon(Icons.close)),
+            IconButton(tooltip: 'Hủy', onPressed: () => s.closeMobileTool(cancel: true), icon: const Icon(Ic.x)),
             Expanded(
               child: Center(
                 child: t.modes.isEmpty
@@ -493,7 +477,7 @@ class _ToolPanel extends StatelessWidget {
                     : FittedBox(fit: BoxFit.scaleDown, child: ModeToggle(labels: [for (final m in t.modes) m.label], selected: mode, onSelect: (m) => s.setMode(t.id, m))),
               ),
             ),
-            IconButton(tooltip: 'Xong', onPressed: s.closeMobileTool, icon: Icon(Icons.check, color: tk.accent)),
+            IconButton(tooltip: 'Xong', onPressed: s.closeMobileTool, icon: Icon(Ic.check, color: tk.accent)),
           ]),
         ),
         SizedBox(height: bottomGap(context)),
@@ -502,12 +486,9 @@ class _ToolPanel extends StatelessWidget {
   }
 
   IconData _secondaryIcon(String id) => switch (id) {
-        'norm' => Icons.colorize,
-        'match' => Icons.add_photo_alternate_outlined,
-        'blemish' => Icons.brush,
-        'makeup' => Icons.cleaning_services_outlined,
-        'erase' => Icons.deselect,
-        _ => Icons.restart_alt,
+        'norm' => Ic.eyedropper,
+        'erase' => Ic.selectionSlash,
+        _ => Ic.arrowCounterClockwise,
       };
 }
 
@@ -556,7 +537,7 @@ class _SaveSheet extends StatelessWidget {
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(48)),
                 onPressed: () => Navigator.pop(context, _SaveChoice.save),
-                icon: const Icon(Icons.download),
+                icon: const Icon(Ic.downloadSimple),
                 label: const Text('Lưu vào Ảnh'),
               ),
             ),
@@ -565,7 +546,7 @@ class _SaveSheet extends StatelessWidget {
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(foregroundColor: tk.text, side: BorderSide(color: tk.border), minimumSize: const Size.fromHeight(48)),
                 onPressed: () => Navigator.pop(context, _SaveChoice.share),
-                icon: const Icon(Icons.ios_share),
+                icon: const Icon(Ic.export),
                 label: const Text('Chia sẻ'),
               ),
             ),
@@ -613,7 +594,7 @@ class _PhotoStrip extends StatelessWidget {
                   border: Border.all(color: sel ? tk.accent : Colors.transparent, width: 2),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: im == null ? (ph.error == null ? null : Icon(Icons.broken_image_outlined, size: 18, color: tk.muted)) : RgbaImageView(image: im, fit: BoxFit.cover),
+                child: im == null ? (ph.error == null ? null : Icon(Ic.imageBroken, size: 18, color: tk.muted)) : RgbaImageView(image: im, fit: BoxFit.cover),
               ),
             ),
           );
@@ -622,7 +603,7 @@ class _PhotoStrip extends StatelessWidget {
         if (s.edited)
           Padding(
             padding: const EdgeInsets.only(right: 8, top: 4),
-            child: TextButton.icon(onPressed: s.applyToAll, icon: const Icon(Icons.library_add_check_outlined, size: 18), label: Text('Áp cả ${s.photos.length}')),
+            child: TextButton.icon(onPressed: s.applyToAll, icon: const Icon(Ic.checks, size: 18), label: Text('Áp cả ${s.photos.length}')),
           ),
       ]),
     );
@@ -667,7 +648,7 @@ class _FilterStrip extends StatelessWidget {
               showDragHandle: true,
               builder: (_) => const SafeArea(child: Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 16), child: SingleChildScrollView(child: PresetPanel(compact: true)))),
             ),
-            icon: const Icon(Icons.layers_outlined, size: 18),
+            icon: const Icon(Ic.stackSimple, size: 18),
             label: const Text('Preset & .cube'),
           ),
           const SizedBox(width: 6),
@@ -716,12 +697,12 @@ class _FilterStrip extends StatelessWidget {
 }
 
 const _groupIcons = {
-  ToolGroup.adjust: Icons.crop_rotate,
-  ToolGroup.beauty: Icons.face_retouching_natural,
-  ToolGroup.color: Icons.palette_outlined,
-  ToolGroup.correct: Icons.tune,
-  ToolGroup.erase: Icons.auto_fix_high,
-  ToolGroup.preset: Icons.filter_vintage_outlined,
+  ToolGroup.adjust: Ic.crop,
+  ToolGroup.beauty: Ic.skinGlow,
+  ToolGroup.color: Ic.palette,
+  ToolGroup.correct: Ic.slidersHorizontal,
+  ToolGroup.erase: Ic.eraser,
+  ToolGroup.preset: Ic.stack,
 };
 
 /// Thanh nhóm nổi bo tròn, viên chọn trượt theo nhóm đang mở (giống dock của Whale check-in).

@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import 'ai/heal.dart';
 import 'ai/inpaint.dart';
+import 'ai/makeup.dart';
 import 'ai/spatial.dart';
 import 'ai/vision.dart';
 import 'exif.dart';
@@ -112,8 +114,8 @@ void flattenOnWhite(Uint8List px) => _onWhite(px);
 // ── Vẽ lại ──
 
 /// Bước theo vùng, chưa cắt xoay: da, vá, chi tiết. Kết quả được giữ lại giữa các lần kéo.
-Future<RgbaImage> renderDetail(RgbaImage src, ParamMap params, List<ErasePatch> patches, Analysis? ai) async {
-  final base = needsRetouch(params, patches, ai) ? await _retouch(src, params, patches, ai) : src;
+Future<RgbaImage> renderDetail(RgbaImage src, ParamMap params, List<ErasePatch> patches, Analysis? ai, {List<HealSpot> heals = const [], List<PaintStroke> paints = const []}) async {
+  final base = needsRetouch(params, patches, ai, heals: heals, paints: paints) ? await _retouch(src, params, patches, ai, heals, paints) : src;
   final a = SharedImage.from(base), b = SharedImage(base.width, base.height);
   try {
     await detailInto(a.ref, b.ref, params);
@@ -124,7 +126,8 @@ Future<RgbaImage> renderDetail(RgbaImage src, ParamMap params, List<ErasePatch> 
   }
 }
 
-Future<RgbaImage> _retouch(RgbaImage src, ParamMap params, List<ErasePatch> patches, Analysis? ai) => Isolate.run(() => applyRetouch(src, params, patches, ai));
+Future<RgbaImage> _retouch(RgbaImage src, ParamMap params, List<ErasePatch> patches, Analysis? ai, List<HealSpot> heals, List<PaintStroke> paints) =>
+    Isolate.run(() => applyRetouch(src, params, patches, ai, heals: heals, paints: paints));
 
 /// Cắt, xoay, ống kính. Trả về chính [src] nếu không đổi gì.
 Future<RgbaImage> renderGeometry(RgbaImage src, ParamMap params) async {
@@ -176,12 +179,12 @@ const maxRetouchPixels = 26000000;
 /// Vẽ ảnh đủ độ phân giải với mọi chỉnh sửa. [full] được giải phóng sau khi dùng.
 Future<RgbaImage> renderFull(RgbaImage full, ParamMap params, Extras extras, Analysis? ai) async {
   var base = full;
-  if (needsRetouch(params, extras.patches, ai)) {
+  if (needsRetouch(params, extras.patches, ai, heals: extras.heals, paints: extras.paints)) {
     final n = base.width * base.height;
     if (n > maxRetouchPixels) {
       base = await _shrinkBg(base, (math.max(base.width, base.height) * math.sqrt(maxRetouchPixels / n)).floor());
     }
-    base = await _retouch(base, params, extras.patches, ai);
+    base = await _retouch(base, params, extras.patches, ai, extras.heals, extras.paints);
   }
   SharedImage? a = SharedImage.from(base), b;
   try {

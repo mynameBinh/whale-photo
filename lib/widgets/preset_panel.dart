@@ -9,6 +9,7 @@ import '../state/editor_state.dart';
 import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
+import 'ic.dart';
 
 bool get _phone => Platform.isIOS || Platform.isAndroid;
 
@@ -128,7 +129,7 @@ class _PresetPanelState extends State<PresetPanel> {
                 child: InkWell(
                   customBorder: const CircleBorder(),
                   onTap: onRemove,
-                  child: Padding(padding: const EdgeInsets.all(4), child: Icon(Icons.close, size: 14, color: tk.isDark ? tk.bg : Colors.white, semanticLabel: 'Xóa preset $label')),
+                  child: Padding(padding: const EdgeInsets.all(4), child: Icon(Ic.x, size: 14, color: tk.isDark ? tk.bg : Colors.white, semanticLabel: 'Xóa preset $label')),
                 ),
               ),
             ),
@@ -154,7 +155,7 @@ class _PresetPanelState extends State<PresetPanel> {
             onTap: () => _saveLook(s),
             child: Container(
               decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border, width: 1.5)),
-              child: Icon(Icons.add, color: tk.muted),
+              child: Icon(Ic.plus, color: tk.muted),
             ),
           ),
           for (var i = 0; i < s.presets.length; i++)
@@ -179,9 +180,9 @@ class _PresetPanelState extends State<PresetPanel> {
           style: TextStyle(fontSize: 12, color: tk.muted)),
       const SizedBox(height: 10),
       Row(children: [
-        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(importLutFile), icon: const Icon(Icons.file_open_outlined, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Nhập .xmp / .cube', maxLines: 1)))),
+        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(importLutFile), icon: const Icon(Ic.fileArrowDown, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Nhập .xmp / .cube', maxLines: 1)))),
         const SizedBox(width: 8),
-        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(saveLookAsCube), icon: const Icon(Icons.save_alt, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Lưu thành .cube', maxLines: 1)))),
+        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(saveLookAsCube), icon: const Icon(Ic.floppyDisk, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Lưu thành .cube', maxLines: 1)))),
       ]),
     ]);
   }

@@ -9,24 +9,33 @@ import 'package:flutter/services.dart';
 
 import '../theme/tokens.dart';
 import '../video/capture.dart';
+import '../video/project_store.dart';
+import '../widgets/common.dart';
 import 'video_editor.dart';
+import '../widgets/ic.dart';
 
-/// Mở màn quay, quay xong thì đưa thẳng các đoạn vào timeline.
-Future<void> recordVideo(BuildContext context) async {
+/// Mở màn quay. Quay xong thì các đoạn vào daily của ngày hôm đó và mở nó ra chỉnh.
+/// True khi có làm gì đó (quay hoặc chọn clip).
+Future<bool> recordVideo(BuildContext context) async {
   final nav = Navigator.of(context);
   final takes = await nav.push<List<Recorded>>(PageRouteBuilder(
     pageBuilder: (_, __, ___) => const RecordScreen(),
     transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
     transitionDuration: const Duration(milliseconds: 220),
   ));
-  if (takes == null) return;
+  if (takes == null) return false;
   if (takes.isEmpty) {
     // Không có camera: chọn clip sẵn có.
     if (nav.mounted) await newVideoProject(nav.context);
-    return;
+    return false;
   }
-  await nav.push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(recorded: takes)));
+  final id = await VideoProjects.dailyOf(takes.first.at, more: takes.length);
+  await nav.push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(projectId: id, recorded: takes)));
+  return true;
 }
+
+/// Đỏ báo đang quay, giống nhau ở mọi theme.
+const _red = Color(0xFFFF3B30);
 
 class _Take {
   _Take(this.path, this.at, this.seconds);
@@ -55,6 +64,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
   int _limit = 60, _delay = 0, _count = 0;
   double _zoom = 1, _zoomFrom = 1;
   ui.Image? _last;
+  bool _phone = true, _lying = false;
   Offset? _focus;
   Timer? _counting, _focusOff;
 
@@ -92,7 +102,21 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final size = MediaQuery.sizeOf(context);
+    _phone = size.shortestSide < 600;
+    _lying = size.width > size.height;
+    if (!_recording) _freeTurn();
+  }
+
+  /// Màn quay xoay theo máy; đang quay thì đứng yên để hình không lật giữa đoạn.
+  void _freeTurn() => SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp, DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+  void _holdTurn() => SystemChrome.setPreferredOrientations(_lying ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight] : const [DeviceOrientation.portraitUp]);
+
+  @override
   void dispose() {
+    SystemChrome.setPreferredOrientations(_phone ? const [DeviceOrientation.portraitUp] : const []);
     _life.dispose();
     _clock.dispose();
     _counting?.cancel();
@@ -136,9 +160,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
         }
       });
 
-  void _say(String t) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(t), behavior: SnackBarBehavior.floating));
+  void _say(String t) => showSereneMessage(context, t);
 
   // ── Quay ──
   void _press() {
@@ -171,6 +193,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
   void _start() {
     if (!_ready || _recording) return;
     setState(() => _recording = true);
+    _holdTurn();
     HapticFeedback.mediumImpact();
     _then(() async {
       try {
@@ -184,6 +207,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
       } catch (_) {
         if (!mounted) return;
         setState(() => _recording = false);
+        _freeTurn();
         _say('Chưa quay được. Thử lại nhé.');
       }
     });
@@ -214,6 +238,8 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
         unawaited(_ghostOf(path));
       } catch (_) {
         if (mounted) _say('Đoạn vừa rồi chưa lưu được.');
+      } finally {
+        if (mounted && !_recording) _freeTurn();
       }
     });
   }
@@ -260,7 +286,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
     await _queue;
     if (!mounted || _takes.isEmpty) return;
     _leaving = true;
-    Navigator.of(context).pop<List<Recorded>>([for (final t in _takes) (path: t.path, at: t.at)]);
+    Navigator.of(context).pop<List<Recorded>>([for (final t in _takes) (path: t.path, at: t.at, seconds: t.seconds)]);
   }
 
   Future<void> _close() async {
@@ -287,8 +313,30 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
 
   void _setZoom(double z) {
     final (lo, hi) = _cam.zoomRange;
-    setState(() => _zoom = z.clamp(lo, math.min(hi, 10)));
+    setState(() => _zoom = z.clamp(lo, hi));
     _cam.setZoom(_zoom).ignore();
+  }
+
+  /// Bấm một mốc tiêu cự: phóng trong ống kính đang dùng, hoặc đổi sang ống kính góc rộng, tele.
+  void _pickStop(double z) {
+    HapticFeedback.selectionClick();
+    if (!_cam.otherLens(z)) return _setZoom(z);
+    if (_recording) return;
+    _then(() async {
+      if (!mounted || !_ready) return;
+      setState(() {
+        _ready = false;
+        _zoom = z;
+      });
+      try {
+        await _cam.useLens(z);
+        _torch = false;
+        if (mounted) setState(() => _ready = true);
+      } catch (_) {
+        // Xếp sau việc này, không chờ ở đây.
+        unawaited(_open());
+      }
+    });
   }
 
   void _focusAt(TapUpDetails d, Size size) {
@@ -307,7 +355,7 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
           if (!done) _close();
         },
         child: Scaffold(
-          backgroundColor: Colors.black,
+          backgroundColor: context.tk.bg,
           body: _problem != null ? _failed(context) : _camera(context),
         ),
       );
@@ -317,164 +365,269 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
           child: Padding(
             padding: const EdgeInsets.all(32),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.videocam_off_outlined, color: Colors.white70, size: 44),
+              Icon(Ic.videoCameraSlash, color: context.tk.muted, size: 48),
               const SizedBox(height: 14),
-              Text(_problem!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, height: 1.5)),
+              Text(_problem!, textAlign: TextAlign.center, style: TextStyle(color: context.tk.text, height: 1.5)),
               const SizedBox(height: 20),
               FilledButton(onPressed: _open, child: const Text('Thử lại')),
               const SizedBox(height: 8),
-              TextButton(style: TextButton.styleFrom(foregroundColor: Colors.white), onPressed: () => Navigator.of(context).pop(const <Recorded>[]), child: const Text('Chọn clip có sẵn')),
-              TextButton(style: TextButton.styleFrom(foregroundColor: Colors.white70), onPressed: () => Navigator.of(context).pop(), child: const Text('Quay lại')),
+              TextButton(onPressed: () => Navigator.of(context).pop(const <Recorded>[]), child: const Text('Chọn clip có sẵn')),
+              TextButton(style: TextButton.styleFrom(foregroundColor: context.tk.muted), onPressed: () => Navigator.of(context).pop(), child: const Text('Quay lại')),
             ]),
           ),
         ),
       );
 
   Widget _camera(BuildContext context) {
-    final tk = context.tk;
     final busy = _recording || _count > 0;
-    return Stack(fit: StackFit.expand, children: [
-      if (_ready)
-        LayoutBuilder(builder: (context, box) {
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) => _focusAt(d, box.biggest),
-            onDoubleTap: busy ? null : _flip,
-            onScaleStart: (_) => _zoomFrom = _zoom,
-            onScaleUpdate: (d) {
-              if (d.pointerCount > 1) _setZoom(_zoomFrom * d.scale);
-            },
-            child: ClipRect(child: FittedBox(fit: BoxFit.cover, child: SizedBox(width: 360, child: _cam.preview()))),
-          );
-        })
-      else
-        const Center(child: CircularProgressIndicator(color: Colors.white)),
-      // Khung cuối đoạn trước, mờ mờ, để đứng đúng chỗ rồi quay tiếp.
-      if (_ghost && _last != null && !_recording) IgnorePointer(child: Opacity(opacity: .32, child: RawImage(image: _last, fit: BoxFit.cover))),
-      if (_grid) const IgnorePointer(child: CustomPaint(painter: _GridPainter())),
-      if (_focus case final f?)
-        Positioned(
-          left: f.dx - 32,
-          top: f.dy - 32,
-          child: IgnorePointer(child: Container(width: 64, height: 64, decoration: BoxDecoration(border: Border.all(color: tk.accent, width: 2), borderRadius: BorderRadius.circular(kRadius)))),
-        ),
-      if (_count > 0) IgnorePointer(child: Center(child: Text('$_count', style: const TextStyle(color: Colors.white, fontSize: 120, fontWeight: FontWeight.w800, shadows: [Shadow(blurRadius: 24)])))),
-      const IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x80000000), Color(0x00000000), Color(0x00000000), Color(0x99000000)], stops: [0, .18, .68, 1])),
-        ),
+    final ghost = _last != null && (_last!.width > _last!.height) == _lying;
+    final view = Center(child: AspectRatio(aspectRatio: _lying ? 16 / 9 : 9 / 16, child: _viewfinder(busy, ghost)));
+    return SafeArea(child: _lying ? _across(view, busy) : _upright(view, busy));
+  }
+
+  /// Khung ngắm: đúng tỉ lệ video sẽ quay, bo góc, viền theo theme, đang quay thì viền đỏ.
+  Widget _viewfinder(bool busy, bool ghost) {
+    final tk = context.tk;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: _recording ? _red : tk.panel,
+        borderRadius: BorderRadius.circular(kRadius + 3),
+        boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.second).withValues(alpha: tk.isDark ? .45 : .22), blurRadius: 26, offset: const Offset(0, 10))],
       ),
-      SafeArea(
-        child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: SizedBox(
-              height: 5,
-              child: ValueListenableBuilder(valueListenable: _live, builder: (context, v, _) => CustomPaint(size: Size.infinite, painter: _BarPainter([for (final t in _takes) t.seconds], _recording ? v : 0, _limit.toDouble(), tk.accent))),
-            ),
-          ),
-          SizedBox(
-            height: 56,
-            child: Row(children: [
-              const SizedBox(width: 4),
-              IconButton(tooltip: 'Đóng', onPressed: _close, icon: const Icon(Icons.close, color: Colors.white, size: 28)),
-              const Spacer(),
-              ValueListenableBuilder(
-                valueListenable: _live,
-                builder: (context, v, _) => Text('${(_taken + (_recording ? v : 0)).toStringAsFixed(1)} / $_limit giây', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontFeatures: [ui.FontFeature.tabularFigures()])),
-              ),
-              const Spacer(),
-              const SizedBox(width: 52),
-            ]),
-          ),
-          Expanded(
-            child: Align(
-              alignment: Alignment.topRight,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 160),
-                opacity: busy ? 0 : 1,
-                child: IgnorePointer(
-                  ignoring: busy,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      if (_ready && _cam.canFlip) _Side(Icons.cameraswitch_outlined, 'Đổi camera', _flip),
-                      if (_ready && _cam.hasTorch)
-                        _Side(_torch ? Icons.flash_on : Icons.flash_off, 'Đèn', () {
-                          setState(() => _torch = !_torch);
-                          _cam.setTorch(_torch).ignore();
-                        }, on: _torch),
-                      _Side(Icons.timer_outlined, _delay == 0 ? 'Hẹn giờ' : '$_delay giây', () => setState(() => _delay = switch (_delay) { 0 => 3, 3 => 10, _ => 0 }), on: _delay > 0),
-                      _Side(Icons.grid_3x3, 'Lưới', () => setState(() => _grid = !_grid), on: _grid),
-                      if (_last != null) _Side(Icons.layers_outlined, 'Khớp cảnh', () => setState(() => _ghost = !_ghost), on: _ghost),
-                    ]),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          if (_ready && _cam.zoomRange.$2 > 1.5)
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              for (final z in [if (_cam.zoomRange.$1 < .8) _cam.zoomRange.$1, 1.0, 2.0, if (_cam.zoomRange.$2 >= 5) 5.0])
-                _Pill(z < 1 ? '.${(z * 10).round()}x' : '${z.round()}x', (_zoom - z).abs() < .06, () => _setZoom(z)),
-              if (![1.0, 2.0, 5.0, _cam.zoomRange.$1].any((z) => (_zoom - z).abs() < .06)) _Pill('${_zoom.toStringAsFixed(1)}x', true, () {}),
-            ]),
-          const SizedBox(height: 10),
-          if (!busy)
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              for (final (v, label) in const [(15, '15 giây'), (60, '1 phút'), (180, '3 phút')])
-                if (v >= _taken) _Pill(label, _limit == v, () => setState(() => _limit = v)),
-            ])
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(kRadius),
+        child: Stack(fit: StackFit.expand, children: [
+          ColoredBox(color: tk.photo),
+          if (_ready)
+            LayoutBuilder(builder: (context, box) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) => _focusAt(d, box.biggest),
+                onDoubleTap: busy ? null : _flip,
+                onScaleStart: (_) => _zoomFrom = _zoom,
+                onScaleUpdate: (d) {
+                  if (d.pointerCount > 1) _setZoom(_zoomFrom * d.scale);
+                },
+                child: ClipRect(child: FittedBox(fit: BoxFit.cover, child: SizedBox(width: 360, child: _cam.preview()))),
+              );
+            })
           else
-            const SizedBox(height: 34),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
-            child: Row(children: [
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _takes.isEmpty || busy
-                      ? null
-                      : TextButton.icon(style: TextButton.styleFrom(foregroundColor: Colors.white), onPressed: _dropLast, icon: const Icon(Icons.backspace_outlined, size: 20), label: const Text('Xóa đoạn')),
-                ),
-              ),
-              Semantics(
-                button: true,
-                label: _recording ? 'Dừng quay' : 'Quay',
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (_) => _down(),
-                  onPointerUp: (_) => _up(),
-                  onPointerCancel: (_) => _up(),
-                  child: SizedBox(
-                    width: 84,
-                    height: 84,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 4)),
-                      child: Center(
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
-                          width: _recording ? 34 : 66,
-                          height: _recording ? 34 : 66,
-                          decoration: BoxDecoration(color: _ready ? const Color(0xFFFF3B30) : const Color(0x66FF3B30), borderRadius: BorderRadius.circular(_recording ? kRadius : 33)),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _takes.isEmpty || busy ? null : FilledButton(style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(84, 46)), onPressed: _done, child: const Text('Tiếp')),
-                ),
-              ),
-            ]),
+            Center(child: CircularProgressIndicator(color: tk.accent)),
+          // Khung cuối đoạn trước, mờ mờ, để đứng đúng chỗ rồi quay tiếp.
+          if (_ghost && ghost && !_recording) IgnorePointer(child: Opacity(opacity: .32, child: RawImage(image: _last, fit: BoxFit.cover))),
+          if (_grid) const IgnorePointer(child: CustomPaint(painter: _GridPainter())),
+          if (_focus case final f?)
+            Positioned(
+              left: f.dx - 32,
+              top: f.dy - 32,
+              child: IgnorePointer(child: Container(width: 64, height: 64, decoration: BoxDecoration(border: Border.all(color: tk.accent, width: 2), borderRadius: BorderRadius.circular(kRadius)))),
+            ),
+          if (_count > 0) IgnorePointer(child: Center(child: Text('$_count', style: const TextStyle(color: Colors.white, fontSize: 120, fontWeight: FontWeight.w800, shadows: [Shadow(blurRadius: 24)])))),
+          Positioned(left: 8, top: 8, child: _Glass(child: _Tool(Ic.x, 'Đóng', _close))),
+          Positioned(right: 8, top: 8, left: _lying ? 64 : null, bottom: _lying ? null : 64, child: Align(alignment: Alignment.topRight, child: _tools(busy, ghost))),
+          Positioned(left: 60, right: 60, top: 14, child: Align(alignment: _lying ? Alignment.topLeft : Alignment.topCenter, child: _counter())),
+          Positioned(left: 8, right: 8, bottom: 10, child: _lenses()),
+        ]),
+      ),
+    );
+  }
+
+  /// Cầm dọc: thời lượng và nút quay nằm dưới khung ngắm.
+  Widget _upright(Widget view, bool busy) => Column(children: [
+        Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 14), child: view)),
+        SizedBox(height: 40, child: Center(child: busy ? null : _limits(Axis.horizontal))),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+          child: Row(children: [
+            Expanded(child: Align(alignment: Alignment.centerLeft, child: _eraser(busy))),
+            _shutter(),
+            Expanded(child: Align(alignment: Alignment.centerRight, child: _next(busy))),
+          ]),
+        ),
+      ]);
+
+  /// Cầm ngang: nút quay bên phải, ngay dưới ngón cái.
+  Widget _across(Widget view, bool busy) => Row(children: [
+        Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(12, 10, 6, 10), child: view)),
+        SizedBox(
+          width: 116,
+          child: Column(children: [
+            Expanded(child: Center(child: _next(busy) ?? (busy ? null : _limits(Axis.vertical)))),
+            _shutter(),
+            Expanded(child: Center(child: _eraser(busy))),
+          ]),
+        ),
+        const SizedBox(width: 4),
+      ]);
+
+  /// Đã quay được bao lâu: chỉ hiện khi đang quay hoặc đã có đoạn.
+  Widget _counter() {
+    if (!_recording && _takes.isEmpty) return const SizedBox.shrink();
+    final tk = context.tk;
+    String say(double v) => '${v ~/ 60}:${(v.floor() % 60).toString().padLeft(2, '0')}';
+    return _Glass(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (_recording) Container(width: 8, height: 8, margin: const EdgeInsets.only(right: 6), decoration: BoxDecoration(color: _red, shape: BoxShape.circle)),
+          ValueListenableBuilder(
+            valueListenable: _live,
+            builder: (context, v, _) => Text.rich(
+              TextSpan(text: say(_taken + (_recording ? v : 0)), children: [TextSpan(text: ' / ${say(_limit.toDouble())}', style: TextStyle(color: tk.muted, fontWeight: FontWeight.w600))]),
+              style: TextStyle(color: tk.text, fontSize: 13, height: 1.2, fontWeight: FontWeight.w800, fontFeatures: const [ui.FontFeature.tabularFigures()]),
+            ),
           ),
         ]),
       ),
-    ]);
+    );
+  }
+
+  Widget _tools(bool busy, bool ghost) => AnimatedOpacity(
+        duration: const Duration(milliseconds: 160),
+        opacity: busy ? 0 : 1,
+        child: IgnorePointer(
+          ignoring: busy,
+          child: _Glass(
+            child: SingleChildScrollView(
+              scrollDirection: _lying ? Axis.horizontal : Axis.vertical,
+              child: Flex(direction: _lying ? Axis.horizontal : Axis.vertical, mainAxisSize: MainAxisSize.min, children: [
+                if (_ready && _cam.canFlip) _Tool(Ic.cameraRotate, 'Đổi camera', _flip),
+                if (_ready && _cam.hasTorch)
+                  _Tool(_torch ? Ic.lightning : Ic.lightningSlash, 'Đèn', () {
+                    setState(() => _torch = !_torch);
+                    _cam.setTorch(_torch).ignore();
+                  }, on: _torch),
+                _Tool(Ic.timer, 'Hẹn giờ', () => setState(() => _delay = switch (_delay) { 0 => 3, 3 => 10, _ => 0 }), on: _delay > 0, value: _delay > 0 ? '$_delay' : null),
+                _Tool(Ic.gridNine, 'Lưới', () => setState(() => _grid = !_grid), on: _grid),
+                if (ghost) _Tool(Ic.stackSimple, 'Khớp cảnh', () => setState(() => _ghost = !_ghost), on: _ghost),
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  /// Hàng ống kính: mốc đang dùng hiện đúng mức phóng hiện tại.
+  Widget _lenses() {
+    final stops = _cam.stops;
+    if (stops.length < 2) return const SizedBox.shrink();
+    final tk = context.tk;
+    var now = 0;
+    for (final (i, z) in stops.indexed) {
+      if (z <= _zoom + .06) now = i;
+    }
+    String say(double z) => z < 1 ? '.${(z * 10).round()}' : (z == z.roundToDouble() ? '${z.round()}' : z.toStringAsFixed(1));
+    return Center(
+      child: _Glass(
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          for (final (i, z) in stops.indexed)
+            Semantics(
+              button: true,
+              selected: i == now,
+              label: 'Tiêu cự ${say(i == now ? _zoom : z)}',
+              excludeSemantics: true,
+              child: GestureDetector(
+                key: ValueKey('zoom$z'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickStop(z),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: 46,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: i == now ? tk.accent : tk.accent.withValues(alpha: 0), borderRadius: BorderRadius.circular(kRadius)),
+                  child: Opacity(
+                    // Đang quay thì không đổi được sang ống kính khác.
+                    opacity: _recording && _cam.otherLens(z) ? .35 : 1,
+                    child: Text(i == now ? '${say(double.parse(_zoom.toStringAsFixed(1)))}x' : say(z), style: TextStyle(color: i == now ? tk.onAccent : tk.text, fontSize: 13, fontWeight: i == now ? FontWeight.w800 : FontWeight.w600)),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _limits(Axis way) {
+    final tk = context.tk;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
+      child: Flex(direction: way, mainAxisSize: MainAxisSize.min, children: [
+        for (final (v, label) in const [(15, '15 giây'), (60, '1 phút'), (180, '3 phút')])
+          if (v >= _taken)
+            Semantics(
+              button: true,
+              selected: _limit == v,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _limit = v);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: 78,
+                  height: 32,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _limit == v ? tk.panel : tk.panel.withValues(alpha: 0),
+                    borderRadius: BorderRadius.circular(kRadius - 3),
+                    boxShadow: [if (_limit == v) const BoxShadow(color: Color(0x1F000000), blurRadius: 6, offset: Offset(0, 1))],
+                  ),
+                  child: Text(label, style: TextStyle(color: _limit == v ? tk.accent : tk.muted, fontSize: 13, fontWeight: _limit == v ? FontWeight.w800 : FontWeight.w600)),
+                ),
+              ),
+            ),
+      ]),
+    );
+  }
+
+  Widget? _eraser(bool busy) => _takes.isEmpty || busy
+      ? null
+      : IconButton.filled(
+          tooltip: 'Xóa đoạn',
+          style: IconButton.styleFrom(backgroundColor: context.tk.sunk, foregroundColor: context.tk.text, fixedSize: const Size.square(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius))),
+          onPressed: _dropLast,
+          icon: const Icon(Ic.backspace, size: 25),
+        );
+
+  Widget? _next(bool busy) => _takes.isEmpty || busy ? null : FilledButton(style: FilledButton.styleFrom(backgroundColor: context.tk.accent, foregroundColor: context.tk.onAccent, minimumSize: const Size(84, 52)), onPressed: _done, child: const Text('Tiếp'));
+
+  /// Nút quay: vòng ngoài chạy theo thời lượng, mỗi đoạn một khúc.
+  Widget _shutter() {
+    final tk = context.tk;
+    return Semantics(
+      button: true,
+      label: _recording ? 'Dừng quay' : 'Quay',
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (_) => _down(),
+        onPointerUp: (_) => _up(),
+        onPointerCancel: (_) => _up(),
+        child: SizedBox.square(
+          dimension: 92,
+          child: ValueListenableBuilder(
+            valueListenable: _live,
+            builder: (context, v, core) => CustomPaint(painter: _RingPainter([for (final t in _takes) t.seconds], _recording ? v : 0, _limit.toDouble(), tk.accent, tk.accent.withValues(alpha: .22)), child: core),
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                width: _recording ? 36 : 70,
+                height: _recording ? 36 : 70,
+                decoration: BoxDecoration(
+                  color: (_recording ? _red : tk.accent).withValues(alpha: _ready ? 1 : .4),
+                  borderRadius: BorderRadius.circular(_recording ? kRadius : 35),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _flip() {
@@ -485,62 +638,60 @@ class _RecordScreenState extends State<RecordScreen> with SingleTickerProviderSt
   }
 }
 
-class _Side extends StatelessWidget {
-  const _Side(this.icon, this.label, this.onTap, {this.on = false});
+/// Nền của các nút đặt trên khung ngắm: cùng màu với dock của app.
+class _Glass extends StatelessWidget {
+  const _Glass({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.tk.panel.withValues(alpha: .9),
+          borderRadius: BorderRadius.circular(kRadius),
+          boxShadow: const [BoxShadow(color: Color(0x26000000), blurRadius: 10, offset: Offset(0, 3))],
+        ),
+        child: ClipRRect(borderRadius: BorderRadius.circular(kRadius), child: child),
+      );
+}
+
+class _Tool extends StatelessWidget {
+  const _Tool(this.icon, this.label, this.onTap, {this.on = false, this.value});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool on;
 
+  /// Số nhỏ ở góc: hẹn giờ mấy giây.
+  final String? value;
+
   @override
   Widget build(BuildContext context) {
-    final color = on ? context.tk.accent : Colors.white;
+    final tk = context.tk, color = on ? tk.accent : tk.text;
     return Semantics(
       button: true,
       selected: on,
-      child: InkResponse(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: SizedBox(
-          width: 72,
-          height: 60,
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, color: color, size: 25, shadows: const [Shadow(blurRadius: 6, color: Color(0x99000000))]),
-            const SizedBox(height: 3),
-            FittedBox(child: Text(label, maxLines: 1, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600, shadows: const [Shadow(blurRadius: 6, color: Color(0x99000000))]))),
-          ]),
+      value: value,
+      child: Tooltip(
+        message: label,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Container(
+            width: 44,
+            height: 44,
+            color: on ? tk.accent.withValues(alpha: .14) : null,
+            child: Stack(alignment: Alignment.center, children: [
+              Icon(icon, color: color, size: 25),
+              if (value != null) Positioned(right: 4, bottom: 3, child: Text(value!, style: TextStyle(color: color, fontSize: 10.5, height: 1, fontWeight: FontWeight.w800))),
+            ]),
+          ),
         ),
       ),
     );
   }
-}
-
-class _Pill extends StatelessWidget {
-  const _Pill(this.label, this.on, this.onTap);
-  final String label;
-  final bool on;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        selected: on,
-        child: GestureDetector(
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            height: 34,
-            constraints: const BoxConstraints(minWidth: 44),
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(color: on ? const Color(0xB3000000) : const Color(0x00000000), borderRadius: BorderRadius.circular(kRadius)),
-            child: Text(label, style: TextStyle(color: on ? Colors.white : const Color(0xCCFFFFFF), fontSize: 12.5, fontWeight: on ? FontWeight.w700 : FontWeight.w500, shadows: const [Shadow(blurRadius: 6, color: Color(0x99000000))])),
-          ),
-        ),
-      );
 }
 
 class _GridPainter extends CustomPainter {
@@ -558,25 +709,30 @@ class _GridPainter extends CustomPainter {
   bool shouldRepaint(_GridPainter old) => false;
 }
 
-/// Thanh thời lượng: mỗi đoạn một khúc.
-class _BarPainter extends CustomPainter {
-  _BarPainter(this.takes, this.live, this.limit, this.color);
+/// Vòng thời lượng quanh nút quay: mỗi đoạn một khúc.
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.takes, this.live, this.limit, this.color, this.track);
   final List<double> takes;
   final double live, limit;
-  final Color color;
+  final Color color, track;
 
   @override
   void paint(Canvas c, Size s) {
-    c.clipRRect(RRect.fromRectAndRadius(Offset.zero & s, const Radius.circular(3)));
-    c.drawRect(Offset.zero & s, Paint()..color = const Color(0x55FFFFFF));
-    var x = 0.0;
+    const w = 5.0;
+    final box = (Offset.zero & s).deflate(w / 2);
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w;
+    c.drawOval(box, p..color = track);
+    var at = -math.pi / 2;
+    p.color = color;
     for (final t in [...takes, if (live > 0) live]) {
-      final w = t / limit * s.width;
-      c.drawRect(Rect.fromLTWH(x, 0, math.max(1, w - 2), s.height), Paint()..color = color);
-      x += w;
+      final turn = t / limit * 2 * math.pi;
+      c.drawArc(box, at, math.max(.03, turn - .05), false, p);
+      at += turn;
     }
   }
 
   @override
-  bool shouldRepaint(_BarPainter old) => old.live != live || old.takes.length != takes.length || old.limit != limit || old.color != color;
+  bool shouldRepaint(_RingPainter old) => old.live != live || old.takes.length != takes.length || old.limit != limit || old.color != color || old.track != track;
 }

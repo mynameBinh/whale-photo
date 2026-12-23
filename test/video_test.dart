@@ -2,7 +2,10 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'dart:ui' show Color;
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serene/video/notes.dart';
 import 'package:serene/video/composer.dart';
 import 'package:serene/video/media.dart';
 import 'package:serene/video/music.dart';
@@ -10,6 +13,36 @@ import 'package:serene/video/scenes.dart';
 import 'package:serene/video/speed.dart';
 
 void main() {
+  test('chữ: tùy biến lưu và mở lại đủ, dự án cũ thiếu mục mới vẫn mở được', () {
+    final n = TextNote('xin chào', NoteLook.subtitle)
+      ..font = NoteFont.hand
+      ..align = 1
+      ..plate = const Color(0xCC1D1D1F)
+      ..opacity = .4
+      ..wide = .3
+      ..scale = 6;
+    final m = n.toJson(), b = TextNote.fromJson(m);
+    expect((b.font, b.align, b.plate, b.opacity, b.wide, b.scale), (n.font, n.align, n.plate, n.opacity, n.wide, n.scale));
+    expect(b.toJson(), n.copy().toJson());
+    final old = TextNote.fromJson({...m}..removeWhere((k, _) => const {'font', 'align', 'plate', 'opacity', 'wide'}.contains(k)));
+    expect((old.font, old.align, old.plate, old.opacity, old.wide), (null, null, null, 1.0, null));
+  });
+
+  test('nhạc nhịp ba và đoạn hay nhất', () {
+    final beats = [for (var i = 0; i < 160; i++) .3 + i * .5];
+    // Điệp khúc to hẳn lên từ giây 40.
+    final m = VideoMusic(path: '', name: '', seconds: 80, beats: beats, bar: 4, down: 1, peaks: [for (var i = 0; i < 800; i++) i < 400 ? .3 : .9]);
+    final at = m.best(15);
+    expect(at, closeTo(40, 1.1));
+    expect(m.whole.isDownbeat(m.whole.indexAt(at)), isTrue);
+
+    final waltz = BeatGrid([for (var i = 0; i < 200; i++) i * .5], barLength: 3);
+    final tl = buildTimeline([for (var i = 0; i < 4; i++) MediaItem('$i.jpg')], 4, waltz);
+    for (final s in tl.shots) {
+      expect(waltz.isDownbeat(waltz.indexAt(s.end)), isTrue);
+    }
+  });
+
   test('dòng thời gian: mỗi cảnh bắt đầu và kết thúc đúng phách', () {
     final grid = BeatGrid.fromBpm(120, 60);
     for (final layout in SceneLayout.values) {

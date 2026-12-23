@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../widgets/ic.dart';
 
 /// Nhóm chuyển cảnh trong bảng chọn.
 enum TransitionGroup {
@@ -17,31 +18,31 @@ enum TransitionGroup {
 /// Chuyển cảnh. [kind] là số của kiểu trong shaders/transition.frag, 0 = cắt thẳng.
 /// Tên (name) được lưu trong dự án: đừng đổi.
 enum VideoTransition {
-  cut('Cắt thẳng', 0, 0, TransitionGroup.basic, Icons.add),
-  fade('Mờ dần', 1, .5, TransitionGroup.basic, Icons.gradient),
-  blur('Nhòe mềm', 2, .6, TransitionGroup.basic, Icons.blur_on),
-  black('Qua đen', 3, .7, TransitionGroup.basic, Icons.contrast),
-  zoom('Lao tới', 4, .55, TransitionGroup.motion, Icons.zoom_in),
-  pull('Lùi ra', 5, .55, TransitionGroup.motion, Icons.zoom_out),
-  whip('Lia ngang', 6, .5, TransitionGroup.motion, Icons.double_arrow),
-  whipUp('Lia dọc', 7, .5, TransitionGroup.motion, Icons.keyboard_double_arrow_up),
-  spin('Xoay lốc', 8, .6, TransitionGroup.motion, Icons.cyclone),
-  shake('Rung máy', 9, .45, TransitionGroup.motion, Icons.vibration),
-  slide('Đẩy nảy', 10, .5, TransitionGroup.motion, Icons.arrow_forward),
-  slices('Chia lát', 11, .7, TransitionGroup.motion, Icons.view_week_outlined),
-  cube('Khối 3D', 12, .7, TransitionGroup.motion, Icons.view_in_ar),
-  flash('Chớp trắng', 13, .4, TransitionGroup.light, Icons.flash_on),
-  burn('Cháy film', 14, .8, TransitionGroup.light, Icons.local_fire_department_outlined),
-  bloom('Lóa mộng', 15, .8, TransitionGroup.light, Icons.flare),
-  glitch('Nhiễu màu', 16, .45, TransitionGroup.light, Icons.broken_image_outlined),
-  flicker('Nháy hình', 17, .4, TransitionGroup.light, Icons.bolt),
-  page('Lật trang', 18, .9, TransitionGroup.creative, Icons.auto_stories_outlined),
-  tear('Xé giấy', 19, .9, TransitionGroup.creative, Icons.content_cut),
-  ink('Loang mực', 20, .9, TransitionGroup.creative, Icons.water_drop_outlined),
-  morph('Hòa hình', 21, .7, TransitionGroup.creative, Icons.waves),
-  ripple('Gợn nước', 22, .9, TransitionGroup.creative, Icons.water),
-  iris('Vòng tròn', 23, .6, TransitionGroup.creative, Icons.circle_outlined),
-  pixel('Vỡ ô', 24, .5, TransitionGroup.creative, Icons.grid_view);
+  cut('Cắt thẳng', 0, 0, TransitionGroup.basic, Ic.plus),
+  fade('Mờ dần', 1, .5, TransitionGroup.basic, Ic.gradient),
+  blur('Nhòe mềm', 2, .6, TransitionGroup.basic, Ic.circleDashed),
+  black('Qua đen', 3, .7, TransitionGroup.basic, Ic.circleHalf),
+  zoom('Lao tới', 4, .55, TransitionGroup.motion, Ic.magnifyingGlassPlus),
+  pull('Lùi ra', 5, .55, TransitionGroup.motion, Ic.magnifyingGlassMinus),
+  whip('Lia ngang', 6, .5, TransitionGroup.motion, Ic.caretDoubleRight),
+  whipUp('Lia dọc', 7, .5, TransitionGroup.motion, Ic.caretDoubleUp),
+  spin('Xoay lốc', 8, .6, TransitionGroup.motion, Ic.spiral),
+  shake('Rung máy', 9, .45, TransitionGroup.motion, Ic.vibrate),
+  slide('Đẩy nảy', 10, .5, TransitionGroup.motion, Ic.arrowRight),
+  slices('Chia lát', 11, .7, TransitionGroup.motion, Ic.columns),
+  cube('Khối 3D', 12, .7, TransitionGroup.motion, Ic.cube),
+  flash('Chớp trắng', 13, .4, TransitionGroup.light, Ic.lightning),
+  burn('Cháy film', 14, .8, TransitionGroup.light, Ic.fire),
+  bloom('Lóa mộng', 15, .8, TransitionGroup.light, Ic.sunDim),
+  glitch('Nhiễu màu', 16, .45, TransitionGroup.light, Ic.imageBroken),
+  flicker('Nháy hình', 17, .4, TransitionGroup.light, Ic.lightningA),
+  page('Lật trang', 18, .9, TransitionGroup.creative, Ic.bookOpen),
+  tear('Xé giấy', 19, .9, TransitionGroup.creative, Ic.scissors),
+  ink('Loang mực', 20, .9, TransitionGroup.creative, Ic.drop),
+  morph('Hòa hình', 21, .7, TransitionGroup.creative, Ic.intersect),
+  ripple('Gợn nước', 22, .9, TransitionGroup.creative, Ic.waveSine),
+  iris('Vòng tròn', 23, .6, TransitionGroup.creative, Ic.circle),
+  pixel('Vỡ ô', 24, .5, TransitionGroup.creative, Ic.gridFour);
 
   const VideoTransition(this.label, this.kind, this.seconds, this.group, this.icon);
   final String label;

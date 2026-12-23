@@ -3,28 +3,29 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../widgets/ic.dart';
 
 /// Hiệu ứng phủ lên cảnh. [kind] là số của kiểu trong shaders/effect.frag. Tên được lưu trong dự án: đừng đổi.
 enum ClipEffect {
-  none('Không', 0, Icons.block),
-  pulse('Phóng nhịp', 1, Icons.zoom_in_map),
-  split('Tách màu', 2, Icons.filter_b_and_w),
-  jolt('Rung nhịp', 3, Icons.vibration),
-  strobe('Chớp nhịp', 4, Icons.flash_on),
-  dream('Lóa mơ', 5, Icons.blur_on),
-  sun('Nắng xiên', 6, Icons.wb_sunny_outlined),
-  sparkle('Lấp lánh', 7, Icons.auto_awesome),
-  hearts('Tim bay', 8, Icons.favorite_border),
-  snow('Tuyết rơi', 9, Icons.ac_unit),
-  rain('Mưa trên kính', 10, Icons.water_drop_outlined),
-  vhs('Băng VHS', 11, Icons.videocam_outlined),
-  old('Phim cũ', 12, Icons.movie_filter_outlined),
-  fisheye('Mắt cá', 13, Icons.panorama_fish_eye),
-  mirror('Soi gương', 14, Icons.flip),
-  triple('Ba màn hình', 15, Icons.table_rows_outlined),
-  comic('Truyện tranh', 16, Icons.brush_outlined),
-  neon('Viền neon', 17, Icons.lightbulb_outline),
-  focus('Nhòe viền', 18, Icons.center_focus_strong);
+  none('Không', 0, Ic.prohibit),
+  pulse('Phóng nhịp', 1, Ic.arrowsInSimple),
+  split('Tách màu', 2, Ic.circlesThree),
+  jolt('Rung nhịp', 3, Ic.vibrate),
+  strobe('Chớp nhịp', 4, Ic.lightning),
+  dream('Lóa mơ', 5, Ic.cloud),
+  sun('Nắng xiên', 6, Ic.sun),
+  sparkle('Lấp lánh', 7, Ic.sparkle),
+  hearts('Tim bay', 8, Ic.heart),
+  snow('Tuyết rơi', 9, Ic.snowflake),
+  rain('Mưa trên kính', 10, Ic.drop),
+  vhs('Băng VHS', 11, Ic.cassetteTape),
+  old('Phim cũ', 12, Ic.filmStrip),
+  fisheye('Mắt cá', 13, Ic.sphere),
+  mirror('Soi gương', 14, Ic.flipHorizontal),
+  triple('Ba màn hình', 15, Ic.rows),
+  comic('Truyện tranh', 16, Ic.paintBrush),
+  neon('Viền neon', 17, Ic.lightbulb),
+  focus('Nhòe viền', 18, Ic.crosshairSimple);
 
   const ClipEffect(this.label, this.kind, this.icon);
   final String label;
@@ -73,19 +74,19 @@ abstract final class EffectPainter {
 
 /// Chuyển động của cả cảnh: vào cảnh ([loop] = false) hoặc chạy suốt cảnh.
 enum ClipMotion {
-  none('Không', false, Icons.block),
-  zoomIn('Phóng vào', false, Icons.zoom_in),
-  zoomOut('Thu ra', false, Icons.zoom_out),
-  slideLeft('Trượt ngang', false, Icons.arrow_back),
-  slideUp('Trượt lên', false, Icons.arrow_upward),
-  drop('Rơi nảy', false, Icons.sports_basketball_outlined),
-  spinIn('Xoay vào', false, Icons.rotate_right),
-  pop('Bật ra', false, Icons.open_in_full),
-  push('Tiến chậm', true, Icons.trending_flat),
-  breathe('Thở nhẹ', true, Icons.air),
-  sway('Đung đưa', true, Icons.waves),
-  hand('Cầm tay', true, Icons.back_hand_outlined),
-  bounce('Nhún nhịp', true, Icons.graphic_eq);
+  none('Không', false, Ic.prohibit),
+  zoomIn('Phóng vào', false, Ic.magnifyingGlassPlus),
+  zoomOut('Thu ra', false, Ic.magnifyingGlassMinus),
+  slideLeft('Trượt ngang', false, Ic.arrowLeft),
+  slideUp('Trượt lên', false, Ic.arrowUp),
+  drop('Rơi nảy', false, Ic.basketball),
+  spinIn('Xoay vào', false, Ic.arrowArcRight),
+  pop('Bật ra', false, Ic.arrowsOutSimple),
+  push('Tiến chậm', true, Ic.arrowRight),
+  breathe('Thở nhẹ', true, Ic.wind),
+  sway('Đung đưa', true, Ic.waveSine),
+  hand('Cầm tay', true, Ic.hand),
+  bounce('Nhún nhịp', true, Ic.waveform);
 
   const ClipMotion(this.label, this.loop, this.icon);
   final String label;

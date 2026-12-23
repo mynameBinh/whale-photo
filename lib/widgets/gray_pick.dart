@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
+import 'ic.dart';
 
 /// Dòng hướng dẫn khi đang chấm điểm xám, kèm nút Xong.
 class GrayPickBar extends StatelessWidget {
@@ -123,7 +124,7 @@ class _Mark extends StatelessWidget {
           border: Border.all(color: Colors.white, width: 2.5),
           boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 6)],
         ),
-        child: const Icon(Icons.check, size: 15, color: Colors.white),
+        child: const Icon(Ic.check, size: 15, color: Colors.white),
       );
 }
 

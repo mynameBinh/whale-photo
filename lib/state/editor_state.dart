@@ -6,15 +6,20 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../engine/ai/heal.dart';
 import '../engine/ai/inpaint.dart';
+import '../engine/ai/makeup.dart';
 import '../engine/ai/models.dart';
 import '../engine/ai/raster.dart';
+import '../engine/ai/region.dart';
 import '../engine/ai/select.dart';
 import '../engine/ai/skin.dart';
 import '../engine/ai/spatial.dart';
+import '../engine/ai/view_map.dart';
 import '../engine/ai/vision.dart';
 import '../engine/auto.dart';
 import '../engine/white_balance.dart';
@@ -27,6 +32,8 @@ import '../engine/xmp.dart';
 import '../model/tools.dart';
 import '../widgets/text_layer.dart';
 import 'edits_store.dart';
+
+part 'beauty_state.dart';
 
 /// Kết quả trung gian của một lần vẽ, giữ lại để lần kéo sau chỉ chạy bước bị đổi.
 class _Stages {
@@ -79,11 +86,13 @@ class Photo {
     final s = <String>{};
     params.forEach((k, v) {
       final id = k.split('.').first;
-      if (!tools.any((t) => t.id == id)) return;
+      if (!tools.any((t) => t.id == id) || k.contains('.c_') || k.contains('.s_') || k == 'blemish.moles') return;
       if (v != _defaultOf(k)) s.add(id);
     });
     if (extras.match != null && (params['match.strength'] ?? 0) > 0) s.add('match');
     if (extras.patches.isNotEmpty) s.add('erase');
+    if (extras.heals.isNotEmpty) s.add('blemish');
+    if (extras.paints.isNotEmpty) s.add('makeup');
     return s;
   }
 }
@@ -129,7 +138,22 @@ class EditorState extends ChangeNotifier {
   String? message;
 
   RgbaImage? reference;
-  String? referenceName;
+  String? referenceKey;
+  final List<RefPhoto> refs = [];
+  bool _refsLoaded = false;
+
+  // Làm đẹp (phần xử lý ở beauty_state.dart).
+  final Map<String, String> beautyItem = {};
+  final BrushSet brush = BrushSet();
+
+  /// Đường kính cọ chấm trên màn hình.
+  double healSize = 30;
+  double? sizing;
+  final List<LiveStroke> live = [];
+  int _healTry = 0, _healTryOf = -1;
+  ViewMap? _viewMap;
+  String? _viewMapKey;
+
   LightReading? light;
   (ParamMap, Extras)? clipboard;
 
@@ -297,6 +321,8 @@ class EditorState extends ChangeNotifier {
     eraseMask = null;
     eraseOverlay = null;
     selectedText = null;
+    live.clear();
+    _healTryOf = -1;
     // Đang mở một công cụ mà chuyển ảnh: Hủy chỉ trả lại ảnh mới.
     if (activeTool != null) _session = (Map.of(ph.params), ph.extras.copy());
     _keepRecent(ph);
@@ -370,7 +396,8 @@ class EditorState extends ChangeNotifier {
   /// Vào / ra công cụ Cắt: ảnh hiện cả khung hoặc phần đã cắt.
   void _afterTool(bool wasCropping) {
     final ph = photo;
-    if (wasCropping != cropping && ph != null) {
+    live.clear();
+    if (ph != null && (wasCropping != cropping || ph.params.keys.any((k) => k.startsWith('frame.')))) {
       _schedule(ph);
     } else {
       notifyListeners();
@@ -383,25 +410,6 @@ class EditorState extends ChangeNotifier {
       final sl = toolById(toolId).slidersFor(m);
       activeParam = sl.isEmpty ? null : sl.first.id;
     }
-    final ph = photo;
-    if (toolId == 'makeup' && ph != null) {
-      _snapshot(ph);
-      ph.params['makeup.mode'] = m.toDouble();
-      _schedule(ph);
-      return;
-    }
-    notifyListeners();
-  }
-
-  /// Mở công cụ Xóa vật ở chế độ tô tay (dùng cho "Tô vùng cần xóa" của Khuyết điểm).
-  void openBrushFor(String from) {
-    openTool = 'erase';
-    group = ToolGroup.erase;
-    activeTool = 'erase';
-    activeParam = 'brush';
-    modeOf['erase'] = 1;
-    final ph = photo;
-    if (ph != null && from == 'blemish') ph.params['erase.brush'] = 18;
     notifyListeners();
   }
 
@@ -626,6 +634,8 @@ class EditorState extends ChangeNotifier {
     if (t.id == 'mixer') ph.extras.mixer = List.generate(8, (_) => [0.0, 0.0, 0.0]);
     if (t.id == 'grading') ph.extras.grading = List.generate(3, (_) => [0.0, 0.0]);
     if (t.id == 'match') ph.extras.match = null;
+    if (t.id == 'blemish') ph.extras.heals = [];
+    if (t.id == 'makeup') ph.extras.paints = [];
     _schedule(ph);
   }
 
@@ -645,7 +655,7 @@ class EditorState extends ChangeNotifier {
     return [
       for (final k in ks) '$k=${p[k]}',
       x.curveRgb, x.curveR, x.curveG, x.curveB, x.mixer, x.grading, //
-      identityHashCode(x.lut), identityHashCode(x.match), Object.hashAll(x.patches),
+      identityHashCode(x.lut), identityHashCode(x.match), Object.hashAll(x.patches), Object.hashAll(x.heals), Object.hashAll(x.paints),
       for (final t in x.texts) t.toJson(),
     ].join(';');
   }
@@ -726,17 +736,14 @@ class EditorState extends ChangeNotifier {
           _say('Không thấy vùng da nào đủ rõ trong ảnh này.');
           return;
         }
+        if (t.id == 'blemish') return _autoBlemish(ph, pv, a);
         _snapshot(ph);
         if (skin != null) ph.params.addAll(skin);
-        if (t.id == 'blemish') {
-          ph.params['blemish.auto'] = 1;
-          ph.params['blemish.eyeBags'] = ph.params['blemish.eyeBags'] ?? 40.0;
-        }
         if (t.id == 'makeup') {
-          ph.params['makeup.mode'] = 0;
-          modeOf['makeup'] = 0;
-          ph.params['makeup.look'] = ph.params['makeup.look'] ?? _suggestLook(pv, a).toDouble();
-          ph.params['makeup.autoAmount'] = ph.params['makeup.autoAmount'] ?? 50.0;
+          final look = suggestMakeup(pv, a.faces.first);
+          ph.params
+            ..removeWhere((k, _) => k.startsWith('makeup.'))
+            ..addAll(look);
         }
         _schedule(ph);
       case 'shape':
@@ -826,14 +833,6 @@ class EditorState extends ChangeNotifier {
 
   /// Ảnh đang xem đã có chỉnh sửa chưa.
   bool get edited => photo?.touchedTools.isNotEmpty ?? false;
-
-  int _suggestLook(RgbaImage pv, Analysis a) {
-    final f = a.faces.first;
-    final x = (f.u(205) * pv.width).round().clamp(0, pv.width - 1), y = (f.v(205) * pv.height).round().clamp(0, pv.height - 1);
-    final o = (y * pv.width + x) * 4;
-    final l = (.299 * pv.pixels[o] + .587 * pv.pixels[o + 1] + .114 * pv.pixels[o + 2]) / 255;
-    return l > .62 ? 1 : 0;
-  }
 
   // ── Xóa vật: vùng chọn ──
   /// Mặt nạ vùng cần xóa, cùng cỡ ảnh xem trước (0..1).
@@ -1158,17 +1157,25 @@ class EditorState extends ChangeNotifier {
     _schedule(ph);
   }
 
+  /// Nhập một ảnh mẫu mới, nhớ bản thu nhỏ cho lần sau rồi match ngay.
   Future<void> setReference(String path) async {
+    final RgbaImage im;
     try {
-      final l = await loadPhoto(path);
-      reference = l.preview;
-      referenceName = path.split(Platform.pathSeparator).last;
-      notifyListeners();
-      final t = toolById('match');
-      await runPrimary(t);
+      im = (await loadPhoto(path)).preview;
     } catch (e) {
       _say('Không mở được ảnh mẫu: $e');
+      return;
     }
+    final small = await _shrinkBg(im, 640);
+    await loadRefs();
+    var key = '${DateTime.now().millisecondsSinceEpoch}.jpg';
+    try {
+      key = '${(await _refDir()).path}${Platform.pathSeparator}$key';
+    } catch (_) {}
+    final r = RefPhoto(key, small, file: File(key));
+    refs.insert(0, r);
+    unawaited(_keepRef(r, small));
+    await matchWith(small, key);
   }
 
   // ── Lô ảnh ──
@@ -1184,6 +1191,8 @@ class EditorState extends ChangeNotifier {
     final x = look.$2.copy();
     ph.extras = x
       ..patches = ph.extras.patches
+      ..heals = ph.extras.heals
+      ..paints = ph.extras.paints
       ..texts = ph.extras.texts;
     ph.edited = DateTime.now();
     ph.stale = true;
@@ -1407,6 +1416,8 @@ class EditorState extends ChangeNotifier {
     final x = ph.extras.copy()
       ..match = null
       ..patches = []
+      ..heals = []
+      ..paints = []
       ..texts = [];
     presets.add(UserPreset(name, Map.of(ph.params)..removeWhere((k, _) => !_lookTools.contains(k.split('.').first)), x, mine: true, swatch: 0xFFA88A7A, full: true));
     presetIndex = presets.length - 1;
@@ -1713,7 +1724,10 @@ class EditorState extends ChangeNotifier {
       'app': 'SERENE',
       'version': 2,
       'current': current,
-      if (lastLook case final l?) 'last': st.toJson(l.$1, l.$2.copy()..patches = [], embed: embed),
+      if (lastLook case final l?) 'last': st.toJson(l.$1, l.$2.copy()
+        ..patches = []
+        ..heals = []
+        ..paints = [], embed: embed),
       'photos': [
         for (final ph in photos) {'path': ph.path, 'edited': ph.edited.millisecondsSinceEpoch, ...st.toJson(ph.params, ph.extras, embed: embed)}
       ],
@@ -1792,7 +1806,7 @@ class EditorState extends ChangeNotifier {
     if (cropping && identical(ph, photo)) {
       p.removeWhere((k, _) => k.startsWith('frame.') || const {'crop.l', 'crop.t', 'crop.r', 'crop.b', 'crop.ratio'}.contains(k));
     }
-    if (grayPicking && identical(ph, photo)) p.removeWhere((k, _) => k.startsWith('frame.'));
+    if ((grayPicking || touchTool != null) && identical(ph, photo)) p.removeWhere((k, _) => k.startsWith('frame.'));
     return p;
   }
 
@@ -1805,9 +1819,9 @@ class EditorState extends ChangeNotifier {
     final partial = crop || params.length != ph.params.length;
     final src = draft ? ph._half ??= await _shrinkBg(pv, previewMaxSide ~/ 2) : pv;
     final st = draft ? ph._draft : ph._full;
-    final dk = _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
+    final dk = _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), Object.hashAll(extras.heals), Object.hashAll(extras.paints), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
     if (st.detailKey != dk || st.detail == null) {
-      st.detail = await renderDetail(src, params, extras.patches, ph.ai);
+      st.detail = await renderDetail(src, params, extras.patches, ph.ai, heals: extras.heals, paints: extras.paints);
       st.detailKey = dk;
       st.geoKey = null;
     }
@@ -1818,8 +1832,11 @@ class EditorState extends ChangeNotifier {
     }
     final out = await renderPreview(st.geo!, params, extras);
     if (ph.loaded == null) return; // ảnh đã được trả bộ nhớ trong lúc vẽ
+    // Vừa chấm thêm đốm trong lúc vẽ: ảnh đang hiện đã có đốm đó, bản này thì chưa. Đợi bản kế tiếp.
+    if (_want != null && identical(ph, _want) && extras.heals.length < ph.extras.heals.length) return;
     ph.rendered = out;
     ph.wholeFrame = crop;
+    live.removeWhere((s) => s.until != null && (s.until! <= extras.paints.length || ph.extras.paints.length < s.until!));
     if (!draft) {
       _fullMs = w.elapsedMilliseconds;
       if (_print(ph.params, ph.extras) == now && !partial) {
@@ -1834,6 +1851,8 @@ class EditorState extends ChangeNotifier {
     final ks = p.keys.where(want).toList()..sort();
     return [for (final k in ks) '$k=${p[k]}', ...more].join(';');
   }
+
+  void _tell() => notifyListeners();
 
   void _say(String m) {
     message = m;

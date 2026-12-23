@@ -17,6 +17,7 @@ import '../widgets/photo_stage.dart';
 import '../widgets/preset_panel.dart';
 import '../widgets/tool_body.dart';
 import 'settings_screen.dart';
+import '../widgets/ic.dart';
 
 final photoExtensions = ['jpg', 'jpeg', 'png', 'tif', 'tiff', 'webp', 'bmp', 'heic', 'heif', ...rawExtensions];
 
@@ -214,10 +215,10 @@ class _DesktopEditorState extends State<DesktopEditor> {
         const SizedBox(width: 6),
         OutlinedButton(style: ghost(), onPressed: () => s.toggleOpen('preset'), child: const Text('Preset & LUT')),
         const SizedBox(width: 12),
-        IconButton(tooltip: 'Hoàn tác (Ctrl+Z)', onPressed: s.photo?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Icons.undo)),
-        IconButton(tooltip: 'Làm lại (Ctrl+Y)', onPressed: s.photo?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Icons.redo)),
+        IconButton(tooltip: 'Hoàn tác (Ctrl+Z)', onPressed: s.photo?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Ic.arrowUUpLeft)),
+        IconButton(tooltip: 'Làm lại (Ctrl+Y)', onPressed: s.photo?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Ic.arrowUUpRight)),
         const SizedBox(width: 6),
-        Tooltip(message: 'Chuẩn hóa ảnh: cân trắng, phơi sáng, tương phản', child: FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Icons.auto_awesome, size: 17), label: const Text('Tự động'))),
+        Tooltip(message: 'Chuẩn hóa ảnh: cân trắng, phơi sáng, tương phản', child: FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Ic.sparkle, size: 17), label: const Text('Tự động'))),
         const Spacer(),
         OutlinedButton(
           style: ghost().copyWith(backgroundColor: WidgetStatePropertyAll(_compare ? tk.sunk : null), side: WidgetStatePropertyAll(BorderSide(color: _compare ? tk.accent : tk.border))),
@@ -233,7 +234,7 @@ class _DesktopEditorState extends State<DesktopEditor> {
           child: const Text('Xuất ảnh'),
         ),
         const SizedBox(width: 4),
-        IconButton(tooltip: 'Cài đặt', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen())), icon: const Icon(Icons.settings_outlined)),
+        IconButton(tooltip: 'Cài đặt', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen())), icon: const Icon(Ic.gearSix)),
       ]),
     );
   }
@@ -304,7 +305,7 @@ class _Thumb extends StatelessWidget {
               Container(
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(8), border: isCur ? Border.all(color: tk.accent, width: 2) : null),
-                child: ph.thumb == null ? (ph.error == null ? null : Icon(Icons.broken_image_outlined, color: tk.muted)) : RgbaImageView(image: ph.thumb, fit: BoxFit.cover),
+                child: ph.thumb == null ? (ph.error == null ? null : Icon(Ic.imageBroken, color: tk.muted)) : RgbaImageView(image: ph.thumb, fit: BoxFit.cover),
               ),
               Positioned(
                 top: 4,
@@ -318,7 +319,7 @@ class _Thumb extends StatelessWidget {
                       width: 22,
                       height: 22,
                       decoration: BoxDecoration(shape: BoxShape.circle, color: sel ? tk.accent : const Color(0x59141210), border: Border.all(color: Colors.white, width: 2)),
-                      child: sel ? Icon(Icons.check, size: 13, color: tk.onAccent) : null,
+                      child: sel ? Icon(Ic.check, size: 13, color: tk.onAccent) : null,
                     ),
                   ),
                 ),
@@ -433,7 +434,7 @@ class _Section extends StatelessWidget {
                   decoration: BoxDecoration(border: Border.all(color: tk.border), borderRadius: BorderRadius.circular(4)),
                   child: Text(shortcut!, style: TextStyle(fontSize: 10.5, color: tk.muted)),
                 ),
-              AnimatedRotation(turns: open ? .5 : 0, duration: const Duration(milliseconds: 180), child: Icon(Icons.expand_more, size: 18, color: tk.muted)),
+              AnimatedRotation(turns: open ? .5 : 0, duration: const Duration(milliseconds: 180), child: Icon(Ic.caretDown, size: 18, color: tk.muted)),
               const SizedBox(width: 8),
             ]),
           ),
@@ -449,7 +450,7 @@ class _Section extends StatelessWidget {
                   alignment: Alignment.centerRight,
                   child: TextButton.icon(
                     onPressed: () => s.resetTool(toolById(id)),
-                    icon: Icon(Icons.restart_alt, size: 15, color: tk.muted),
+                    icon: Icon(Ic.arrowCounterClockwise, size: 15, color: tk.muted),
                     label: Text('Đặt lại ${toolById(id).name}', style: TextStyle(fontSize: 12.5, color: tk.muted)),
                   ),
                 ),

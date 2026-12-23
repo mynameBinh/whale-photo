@@ -10,6 +10,7 @@ import 'common.dart';
 import 'crop_overlay.dart';
 import 'gray_pick.dart';
 import 'text_layer.dart';
+import 'touch_layer.dart';
 
 /// Khung ảnh đang chỉnh. Hỗ trợ xem gốc, so sánh trước/sau và chấm điểm xám.
 class PhotoStage extends StatefulWidget {
@@ -58,7 +59,7 @@ class _PhotoStageState extends State<PhotoStage> {
       _zoomPath = path;
       _zoom.value = Matrix4.identity();
     }
-    final own = widget.eraseMode || widget.grayPicking || widget.textMode || widget.localMode;
+    final own = widget.eraseMode || widget.grayPicking || widget.textMode || widget.localMode || context.read<EditorState>().touchTool != null;
     return GestureDetector(
       onDoubleTapDown: own ? null : (d) => _tapAt = d.localPosition,
       onDoubleTap: own
@@ -205,6 +206,7 @@ class _PhotoStageState extends State<PhotoStage> {
               child: img,
             );
           }
+          if (s.touchTool != null && !s.showOriginal) return TouchLayer(image: after, zoom: _zoom, child: img);
           if (widget.grayPicking) return GrayPickLayer(zoom: _zoom, child: img);
           return GestureDetector(
             onHorizontalDragUpdate: widget.compare ? (d) => setState(() => _split = (d.localPosition.dx / c.maxWidth).clamp(0.02, .98)) : null,

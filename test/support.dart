@@ -42,6 +42,7 @@ Future<void> fakeDevice(Directory dir) async {
   // Tên tệp viết hoa khác nhau giữa các hệ điều hành.
   final icons = Directory('$root/bin/cache/artifacts/material_fonts').listSync().map((f) => f.path).where((f) => f.toLowerCase().endsWith('materialicons-regular.otf'));
   await font('MaterialIcons', [icons.first]);
+  await font('WhaleIcons', ['assets/fonts/WhaleIcons.ttf']);
   await font('WhaleSerif', ['assets/fonts/Lora.ttf']);
   await font('WhaleHand', ['assets/fonts/DancingScript.ttf']);
   await font('WhaleCond', ['assets/fonts/Oswald.ttf']);

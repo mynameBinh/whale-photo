@@ -19,8 +19,10 @@ import '../video/speed.dart';
 import '../video/templates.dart';
 import '../video/transitions.dart';
 import '../video/video_state.dart';
+import 'color_pick.dart';
 import 'common.dart';
 import 'video_timeline.dart';
+import 'ic.dart';
 
 /// Khung chung của một bảng công cụ: tiêu đề, nút phụ, nút xong; nội dung bên dưới.
 class ToolPanel extends StatelessWidget {
@@ -43,7 +45,7 @@ class ToolPanel extends StatelessWidget {
           const SizedBox(width: 16),
           Expanded(child: heading ?? Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: tk.text))),
           for (final a in actions) Padding(padding: const EdgeInsets.only(left: 6), child: a),
-          if (onClose == null) const SizedBox(width: 12) else IconButton(tooltip: 'Xong', onPressed: onClose, icon: Icon(Icons.check, color: tk.text)),
+          if (onClose == null) const SizedBox(width: 12) else IconButton(tooltip: 'Xong', onPressed: onClose, icon: Icon(Ic.check, color: tk.text)),
         ]),
       ),
       Expanded(child: child),
@@ -60,6 +62,20 @@ class AutoPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
+    void go() {
+      HapticFeedback.mediumImpact();
+      onTap();
+    }
+
+    // Máy hẹp: chỉ còn biểu tượng.
+    if (MediaQuery.sizeOf(context).width < 360) {
+      return IconButton.filled(
+        style: IconButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(38, 34), padding: EdgeInsets.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius))),
+        tooltip: label,
+        onPressed: go,
+        icon: const Icon(Ic.sparkle, size: 16),
+      );
+    }
     return FilledButton.icon(
       style: FilledButton.styleFrom(
         backgroundColor: tk.accent,
@@ -69,11 +85,8 @@ class AutoPill extends StatelessWidget {
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 12.5),
       ),
-      onPressed: () {
-        HapticFeedback.mediumImpact();
-        onTap();
-      },
-      icon: const Icon(Icons.auto_awesome, size: 15),
+      onPressed: go,
+      icon: const Icon(Ic.sparkle, size: 15),
       label: Text(label),
     );
   }
@@ -346,9 +359,7 @@ class _TransitionPanelState extends State<TransitionPanel> {
             text: '${d.toStringAsFixed(1)} giây',
             onChanged: (v) => s.setTransitionSeconds(m!, v),
             onEnd: (_) => _show(shot),
-          )
-        else
-          Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 0), child: Text('Cắt thẳng: hai cảnh nối gắt, không hiệu ứng.', style: TextStyle(fontSize: 12, color: tk.muted))),
+          ),
       ]),
     );
   }
@@ -413,29 +424,14 @@ class _EffectPanelState extends State<EffectPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.state, shot = widget.scene, tk = context.tk;
+    final s = widget.state, shot = widget.scene;
     if (shot == null) return ToolPanel(title: widget.motion ? 'Chuyển động' : 'Hiệu ứng', onClose: widget.onClose, child: const _NoScene());
     final lead = s.items[shot.items.first], scene = _all ? null : lead;
     void play() => _all ? widget.onPlay(0, math.min(s.duration, 5)) : widget.onPlay(shot.start, math.min(shot.end, shot.start + 3));
     ui.Image? still() => _stills.of(s, shot, shot.start + shot.length * .6);
     return ToolPanel(
       title: '',
-      heading: Align(
-        alignment: Alignment.centerLeft,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Row(children: [
-            for (final (v, label) in const [(false, 'Hiệu ứng'), (true, 'Chuyển động')])
-              InkWell(
-                onTap: () => setState(() => _motion = v),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 14, 10),
-                  child: Text(label, style: TextStyle(fontSize: 15, fontWeight: _motion == v ? FontWeight.w700 : FontWeight.w500, color: _motion == v ? tk.text : tk.muted)),
-                ),
-              ),
-          ]),
-        ),
-      ),
+      heading: _Heads(labels: const ['Hiệu ứng', 'Chuyển động'], selected: _motion ? 1 : 0, onPick: (i) => setState(() => _motion = i == 1)),
       onClose: widget.onClose,
       actions: [_ScopePick(_all, (v) => setState(() => _all = v))],
       child: ListView(padding: EdgeInsets.only(top: 6, bottom: 8 + bottomGap(context)), children: [
@@ -459,10 +455,6 @@ class _EffectPanelState extends State<EffectPanel> {
               play();
             },
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: Text(lead.motion.loop ? 'Chạy suốt cảnh.' : 'Bảy kiểu đầu chạy lúc vào cảnh, các kiểu sau chạy suốt cảnh.', style: TextStyle(fontSize: 12, color: tk.muted)),
-          ),
         ] else ...[
           LiveStrip<ClipEffect>(
             values: ClipEffect.values,
@@ -479,9 +471,7 @@ class _EffectPanelState extends State<EffectPanel> {
             },
           ),
           if (lead.effect != ClipEffect.none)
-            _SliderRow(label: 'Mức độ', value: lead.effectAmount, text: '${(lead.effectAmount * 100).round()}%', onChanged: (v) => s.setEffectAmount(v, scene: scene))
-          else
-            Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 0), child: Text('Các kiểu nhịp sẽ nhún theo phách khi có nhạc.', style: TextStyle(fontSize: 12, color: tk.muted))),
+            _SliderRow(label: 'Mức độ', value: lead.effectAmount, text: '${(lead.effectAmount * 100).round()}%', onChanged: (v) => s.setEffectAmount(v, scene: scene)),
         ],
       ]),
     );
@@ -527,6 +517,7 @@ class _LayoutPanelState extends State<LayoutPanel> {
     final shows = {for (final l in SceneLayout.values) l: _sample(s, l, from)};
     return ToolPanel(
       title: 'Kiểu ghép',
+      heading: Align(alignment: Alignment.centerLeft, child: _ScopePick(_all, (v) => setState(() => _all = v))),
       onClose: widget.onClose,
       actions: [
         AutoPill(
@@ -538,7 +529,6 @@ class _LayoutPanelState extends State<LayoutPanel> {
             widget.onPlay(0, math.min(s.duration, 6));
           },
         ),
-        _ScopePick(_all, (v) => setState(() => _all = v)),
       ],
       child: ListView(padding: EdgeInsets.only(top: 6, bottom: 8 + bottomGap(context)), children: [
         LiveStrip<SceneLayout>(
@@ -611,9 +601,8 @@ class _LayoutPanelState extends State<LayoutPanel> {
 }
 
 class _SwitchRow extends StatelessWidget {
-  const _SwitchRow(this.title, this.value, this.onChanged, {this.note});
+  const _SwitchRow(this.title, this.value, this.onChanged);
   final String title;
-  final String? note;
   final bool value;
   final ValueChanged<bool> onChanged;
 
@@ -622,7 +611,6 @@ class _SwitchRow extends StatelessWidget {
         dense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16),
         title: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-        subtitle: note == null ? null : Text(note!, style: TextStyle(fontSize: 12, color: context.tk.muted)),
         value: value,
         activeThumbColor: context.tk.onAccent,
         activeTrackColor: context.tk.accent,
@@ -854,7 +842,6 @@ class SpeedPanel extends StatelessWidget {
           },
           onEnd: (_) => onPlay(),
         ),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text('Giọng nói giữ nguyên độ cao khi đổi tốc độ.', style: TextStyle(fontSize: 12, color: tk.muted))),
       ]),
     );
   }
@@ -876,12 +863,7 @@ class ClipSoundPanel extends StatelessWidget {
           ? Center(child: Text('Clip này không có tiếng.', style: TextStyle(color: context.tk.muted)))
           : ListView(padding: EdgeInsets.only(top: 4, bottom: 8 + bottomGap(context)), children: [
               _SliderRow(label: 'Âm lượng', value: m.volume, max: 2, text: '${(m.volume * 100).round()}%', onChanged: (v) => state.editItem(m, (x) => x.volume = (v - 1).abs() < .04 ? 1 : v)),
-              _SwitchRow('Lọc ồn, rõ giọng', m.clean, (v) => state.editItem(m, (x) => x.clean = v), note: 'Giảm tiếng ù, tiếng gió và kéo giọng nói lên đều'),
-              if (state.music != null && state.clipVolume < .99)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                  child: Text('Tiếng gốc cả video đang ở ${(state.clipVolume * 100).round()}% vì có nhạc nền. Chỉnh ở mục Nhạc.', style: TextStyle(fontSize: 12, color: context.tk.muted)),
-                ),
+              _SwitchRow('Lọc ồn, rõ giọng', m.clean, (v) => state.editItem(m, (x) => x.clean = v)),
             ]),
     );
   }
@@ -927,10 +909,9 @@ class FramePanel extends StatelessWidget {
             ..flip = false)),
       ],
       child: ListView(padding: EdgeInsets.only(bottom: 8 + bottomGap(context)), children: [
-        Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 2), child: Text('Kéo, chụm trên video để chọn phần giữ trong khung.', style: TextStyle(fontSize: 12, color: tk.muted))),
         _SliderRow(label: 'Phóng', value: m.zoom, min: 1, max: 4, text: '${m.zoom.toStringAsFixed(1)}x', onChanged: (v) => s.editItem(m, (x) => x.zoom = v)),
         if (m.isVideo && m.source.total > 0 && m == lead) ...[
-          Padding(padding: const EdgeInsets.fromLTRB(16, 2, 16, 4), child: Text('Đoạn dùng: ${fmtTenth(m.start)} đến ${fmtTenth(m.start + len * m.rate)} trong ${fmtTenth(m.source.total)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: tk.text))),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 2, 16, 4), child: Text('${fmtTenth(m.start)} – ${fmtTenth(m.start + len * m.rate)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: tk.text))),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: RangeTrim(state: s, item: m, onShow: (t) {
@@ -957,62 +938,80 @@ String fmtTenth(double s) => '${s ~/ 60}:${(s % 60).toStringAsFixed(1).padLeft(4
 
 // ───────────────────────── Chữ ─────────────────────────
 
-/// Chọn kiểu chữ daily để thêm tại vạch phát.
-class TextPanel extends StatelessWidget {
-  const TextPanel({super.key, required this.state, required this.onAdd, required this.onClose, required this.time});
-  final VideoState state;
-  final ValueChanged<NoteLook> onAdd;
-  final VoidCallback? onClose;
-  final double time;
+/// Thẻ các kiểu chữ, viết bằng chính câu của người dùng.
+class LookStrip extends StatefulWidget {
+  const LookStrip({super.key, required this.note, required this.onPick, this.size = const Size(92, 84)});
+  final TextNote note;
+  final ValueChanged<NoteLook> onPick;
+  final Size size;
+
+  @override
+  State<LookStrip> createState() => _LookStripState();
+}
+
+class _LookStripState extends State<LookStrip> {
+  late final _scroll = ScrollController(initialScrollOffset: math.max(0, (widget.note.look.index - 1) * (widget.size.width + 8)));
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final tk = context.tk;
-    final now = DateTime.now(), wide = MediaQuery.sizeOf(context).width >= 900;
-    return ToolPanel(
-      title: 'Thêm chữ',
-      onClose: onClose,
-      actions: [Text('vào giây ${fmtTenth(time)}', style: TextStyle(fontSize: 12, color: tk.muted))],
-      child: GridView.count(
-        crossAxisCount: wide ? 3 : 2,
-        scrollDirection: wide ? Axis.vertical : Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(16, 2, 16, 10 + bottomGap(context)),
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: wide ? 1.35 : .62,
-        children: [
-          for (final look in NoteLook.values)
-            Semantics(
-              button: true,
-              label: 'Thêm chữ kiểu ${look.label}',
-              excludeSemantics: true,
-              child: GestureDetector(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onAdd(look);
-                },
-                child: ClipRRect(borderRadius: BorderRadius.circular(kRadius), child: CustomPaint(painter: _LookPainter(look, now, tk))),
+    final tk = context.tk, n = widget.note;
+    return SizedBox(
+      height: widget.size.height,
+      child: ListView.separated(
+        controller: _scroll,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: NoteLook.values.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, i) {
+          final look = NoteLook.values[i], on = look == n.look;
+          return Semantics(
+            button: true,
+            selected: on,
+            label: 'Kiểu chữ ${look.label}',
+            excludeSemantics: true,
+            child: GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                widget.onPick(look);
+              },
+              child: Container(
+                width: widget.size.width,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius)),
+                foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: on ? tk.accent : Colors.transparent, width: 2.5)),
+                child: CustomPaint(size: widget.size, painter: _LookPainter(look, n.text, n.at, n.number)),
               ),
             ),
-        ],
+          );
+        },
       ),
     );
   }
 }
 
 class _LookPainter extends CustomPainter {
-  _LookPainter(this.look, this.now, this.tk);
+  _LookPainter(this.look, this.text, this.at, this.number);
   final NoteLook look;
-  final DateTime now;
-  final SereneTokens tk;
+  final String text;
+  final DateTime at;
+  final int number;
 
   @override
   void paint(Canvas c, Size size) {
     c.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF3B424B));
-    final n = TextNote(look.sample, look, at: now)
+    // Câu dài thì chỉ lấy vài chữ đầu cho còn đọc được trên thẻ nhỏ.
+    final own = text.trim().replaceAll('\n', ' '), chars = own.characters;
+    final n = TextNote(own.isEmpty || own == NoteLook.subtitle.sample ? look.sample : (chars.length > 22 ? '${chars.take(21)}…' : own), look, at: at)
       ..x = .5
       ..y = .43
-      ..number = 1;
+      ..number = number;
     // Chữ dài mấy cũng vừa thẻ.
     const full = Size(1080, 1920);
     final want = noteSize(n, full), k = math.min(size.width * .86 / want.width, size.height * .62 / want.height).clamp(.05, .30);
@@ -1021,95 +1020,301 @@ class _LookPainter extends CustomPainter {
     c.scale(k);
     paintNote(c, full, n, n.start, settled: true);
     c.restore();
-    final tp = TextPainter(text: TextSpan(text: look.label, style: const TextStyle(fontFamily: 'WhaleSans', fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xCCFFFFFF))), textDirection: TextDirection.ltr)..layout(maxWidth: size.width - 8);
+    final tp = TextPainter(text: TextSpan(text: look.label, style: const TextStyle(fontFamily: 'WhaleSans', fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xCCFFFFFF))), textDirection: TextDirection.ltr, maxLines: 1, ellipsis: '…')..layout(maxWidth: size.width - 8);
     tp.paint(c, Offset((size.width - tp.width) / 2, size.height - tp.height - 5));
     tp.dispose();
   }
 
   @override
-  bool shouldRepaint(_LookPainter old) => old.look != look || old.tk != tk;
+  bool shouldRepaint(_LookPainter old) => old.look != look || old.text != text || old.at != at || old.number != number;
 }
 
-/// Kiểu, màu, chuyển động của dòng chữ đang chọn.
-class NotePanel extends StatelessWidget {
-  const NotePanel({super.key, required this.state, required this.note, required this.onClose, required this.onEdit, required this.onPlay});
+/// Kiểu, màu, chuyển động, giờ của dòng chữ đang chọn. Cỡ, chỗ đặt, độ nghiêng thì kéo thẳng trên hình.
+class NotePanel extends StatefulWidget {
+  const NotePanel({super.key, required this.state, required this.note, required this.onClose, this.page = 0});
   final VideoState state;
   final TextNote note;
   final VoidCallback? onClose;
-  final VoidCallback onEdit, onPlay;
+  final int page;
+
+  @override
+  State<NotePanel> createState() => _NotePanelState();
+}
+
+class _NotePanelState extends State<NotePanel> {
+  late int _page = widget.page;
+
+  static List<int> _ints(Iterable<Color> cs) => [for (final c in cs) c.toARGB32() & 0xFFFFFF];
 
   @override
   Widget build(BuildContext context) {
-    final s = state, n = note, tk = context.tk;
-    Widget title(String t) => Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 6), child: Text(t, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: tk.muted)));
-    return ToolPanel(
-      title: 'Kiểu chữ',
-      onClose: onClose,
-      actions: [_SmallButton('Sửa chữ', onEdit)],
-      child: ListView(padding: EdgeInsets.only(bottom: 10 + bottomGap(context)), children: [
-        LookChips(look: n.look, onPick: (v) => s.editNote(n, (x) => x.look = v)),
-        title('Màu'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            PickChip(label: 'Theo kiểu', selected: n.color == null, onTap: () => s.editNote(n, (x) => x.color = null)),
-            for (final c in noteColors) ColorDot(color: c, selected: n.color == c, onTap: () => s.editNote(n, (x) => x.color = c)),
-          ]),
-        ),
-        title('Cách hiện'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final a in NoteAnim.values)
-              PickChip(label: a.label, selected: n.anim == a, onTap: () {
-                s.editNote(n, (x) => x.anim = a);
-                onPlay();
-              }),
-          ]),
-        ),
-        const SizedBox(height: 6),
-        _SliderRow(label: 'Cỡ chữ', value: n.scale, min: .3, max: 3, text: '${(n.scale * 100).round()}%', onChanged: (v) => s.editNote(n, (x) => x.scale = v)),
-        if (n.look == NoteLook.number)
-          _SliderRow(label: 'Số', value: n.number.toDouble().clamp(1, 20), min: 1, max: 20, text: '${n.number}', onChanged: (v) => s.editNote(n, (x) => x.number = v.round())),
-        if (n.look.timed)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-            child: Wrap(spacing: 8, children: [
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final d = await showDatePicker(context: context, initialDate: n.at, firstDate: DateTime(2000), lastDate: DateTime(2100));
-                  if (d != null) s.editNote(n, (x) => x.at = DateTime(d.year, d.month, d.day, x.at.hour, x.at.minute));
-                },
-                icon: const Icon(Icons.event, size: 17),
-                label: Text('${n.at.day}.${n.at.month}.${n.at.year}'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(n.at));
-                  if (t != null) s.editNote(n, (x) => x.at = DateTime(x.at.year, x.at.month, x.at.day, t.hour, t.minute));
-                },
-                icon: const Icon(Icons.schedule, size: 17),
-                label: Text(clockOf(n.at)),
-              ),
-            ]),
+    final s = widget.state, n = widget.note, tk = context.tk;
+    if (_page == 3 && !n.look.timed) _page = 0;
+    Widget colors(String label, Color? now, void Function(TextNote n, Color? c) set, {int alpha = 255}) => Row(children: [
+          Padding(padding: const EdgeInsets.only(left: 16), child: SizedBox(width: 44, child: Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: tk.text)))),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(right: 16),
+              child: Row(children: [
+                Semantics(
+                  button: true,
+                  selected: now == null,
+                  label: '$label theo kiểu',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => s.editNote(n, (x) => set(x, null)),
+                    child: SizedBox(
+                      width: 38,
+                      height: 40,
+                      child: Center(
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: now == null ? tk.accent : tk.border, width: 2)),
+                          child: Icon(Ic.prohibit, size: 17, color: now == null ? tk.accent : tk.muted),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SwatchRow(
+                  colors: _ints(noteColors),
+                  selected: now == null ? null : now.toARGB32() & 0xFFFFFF,
+                  onPick: (c) => s.editNote(n, (x) => set(x, Color(alpha << 24 | c))),
+                  onCustom: (c, live) => s.editNote(n, (x) => set(x, Color(alpha << 24 | c)), key: 'color'),
+                ),
+              ]),
+            ),
           ),
-      ]),
+        ]);
+    return ToolPanel(
+      title: '',
+      heading: _Heads(labels: ['Kiểu', 'Màu', 'Chuyển động', if (n.look.timed) 'Ngày giờ'], selected: _page, onPick: (i) => setState(() => _page = i)),
+      onClose: widget.onClose,
+      child: ListView(padding: EdgeInsets.only(top: 4, bottom: 10 + bottomGap(context)), children: switch (_page) {
+        0 => [
+            LookStrip(note: n, onPick: (v) => s.editNote(n, (x) => x.look = v)),
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                for (final (a, icon, label) in const [(0.0, Ic.textAlignLeft, 'Canh trái'), (.5, Ic.textAlignCenter, 'Canh giữa'), (1.0, Ic.textAlignRight, 'Canh phải')])
+                  _Square(label: label, on: n.align == a, onTap: () => s.editNote(n, (x) => x.align = x.align == a ? null : a), child: Icon(icon, size: 20, color: tk.text)),
+                Container(width: 1, height: 24, margin: const EdgeInsets.fromLTRB(4, 0, 12, 0), color: tk.border),
+                for (final f in NoteFont.values)
+                  _Square(label: 'Phông ${f.label}', on: n.font == f, onTap: () => s.editNote(n, (x) => x.font = x.font == f ? null : f), child: Text('Aa', style: TextStyle(fontFamily: f.family, fontSize: 19, height: 1.1, color: tk.text))),
+              ]),
+            ),
+            if (n.look == NoteLook.number)
+              _SliderRow(label: 'Số', value: n.number.toDouble().clamp(1, 20), min: 1, max: 20, text: '${n.number}', onChanged: (v) => s.editNote(n, (x) => x.number = v.round())),
+          ],
+        1 => [
+            colors('Chữ', n.color, (x, c) => x.color = c),
+            const SizedBox(height: 6),
+            colors('Nền', n.plate, (x, c) => x.plate = c, alpha: 0xCC),
+            const SizedBox(height: 4),
+            _SliderRow(label: 'Độ rõ', value: n.opacity, min: .1, text: '${(n.opacity * 100).round()}%', onChanged: (v) => s.editNote(n, (x) => x.opacity = v)),
+          ],
+        2 => [
+            LiveStrip<NoteAnim>(
+              values: NoteAnim.values,
+              selected: n.anim,
+              label: (a) => a.label,
+              size: const Size(92, 84),
+              repaint: s.repaint,
+              paint: (c, size, a, t) {
+                c.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF3B424B));
+                final x = TextNote(a.label, NoteLook.subtitle, length: 2.4)
+                  ..anim = a
+                  ..x = .5
+                  ..y = .5
+                  ..scale = 2.6;
+                paintNote(c, size, x, t % 2.8, beat: _fakeBeat(t));
+              },
+              onTap: (a) => s.editNote(n, (x) => x.anim = a),
+            ),
+          ],
+        _ => [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Row(children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+                    onPressed: () async {
+                      final d = await showDatePicker(context: context, initialDate: n.at, firstDate: DateTime(2000), lastDate: DateTime(2100));
+                      if (d != null) s.editNote(n, (x) => x.at = DateTime(d.year, d.month, d.day, x.at.hour, x.at.minute));
+                    },
+                    icon: const Icon(Ic.calendarDots, size: 18),
+                    label: Text('${n.at.day}/${n.at.month}/${n.at.year}'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+                    onPressed: () async {
+                      final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(n.at));
+                      if (t != null) s.editNote(n, (x) => x.at = DateTime(x.at.year, x.at.month, x.at.day, t.hour, t.minute));
+                    },
+                    icon: const Icon(Ic.clock, size: 18),
+                    label: Text(clockOf(n.at)),
+                  ),
+                ),
+              ]),
+            ),
+          ],
+      }),
     );
   }
 }
 
-class LookChips extends StatelessWidget {
-  const LookChips({super.key, required this.look, required this.onPick});
-  final NoteLook look;
-  final ValueChanged<NoteLook> onPick;
+/// Các trang của một bảng, nằm ngay ở chỗ tiêu đề.
+class _Heads extends StatelessWidget {
+  const _Heads({required this.labels, required this.selected, required this.onPick});
+  final List<String> labels;
+  final int selected;
+  final ValueChanged<int> onPick;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 38,
-        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-          for (final v in NoteLook.values) Padding(padding: const EdgeInsets.only(right: 8), child: PickChip(label: v.label, selected: v == look, onTap: () => onPick(v))),
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(children: [
+          for (final (i, label) in labels.indexed)
+            Semantics(
+              button: true,
+              selected: i == selected,
+              child: InkWell(
+                onTap: () => onPick(i),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 10, 16, 10),
+                  child: Text(label, style: TextStyle(fontSize: 15, fontWeight: i == selected ? FontWeight.w700 : FontWeight.w500, color: i == selected ? tk.text : tk.muted)),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _Square extends StatelessWidget {
+  const _Square({required this.label, required this.on, required this.onTap, required this.child});
+  final String label;
+  final bool on;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Semantics(
+        button: true,
+        selected: on,
+        label: label,
+        excludeSemantics: true,
+        child: GestureDetector(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Container(
+            width: 44,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: on ? tk.accent : Colors.transparent, width: 2)),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ───────────────────────── Nhạc ─────────────────────────
+
+class MusicPanel extends StatelessWidget {
+  const MusicPanel({super.key, required this.state, required this.onChoose, required this.onRestart, required this.onPause, required this.onClose});
+  final VideoState state;
+
+  /// Mở bộ chọn video để lấy nhạc.
+  final VoidCallback onChoose;
+  final VoidCallback onRestart, onPause;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state, tk = context.tk, m = s.music;
+    final voices = s.items.any((x) => x.isVideo && x.source.hasAudio);
+    final clip = voices ? _SliderRow(label: 'Tiếng gốc', value: s.clipVolume, text: '${(s.clipVolume * 100).round()}%', onChanged: s.setClipVolume) : null;
+    if (s.loadingMusic || m == null) {
+      return ToolPanel(
+        title: 'Nhạc',
+        onClose: onClose,
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          if (s.loadingMusic)
+            const CircularProgressIndicator()
+          else
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(220, 48)),
+              onPressed: onChoose,
+              icon: const Icon(Ic.filmStrip),
+              label: const Text('Chọn video có nhạc'),
+            ),
+          if (clip != null && !s.loadingMusic) ...[const SizedBox(height: 14), clip],
+          SizedBox(height: 12 + bottomGap(context)),
         ]),
       );
+    }
+    return ToolPanel(
+      title: m.name,
+      onClose: onClose,
+      actions: [
+        AutoPill(
+          label: 'Đoạn hay',
+          onTap: () {
+            s.setMusicOffset(m.best(s.duration));
+            onRestart();
+          },
+        ),
+        IconButton(visualDensity: VisualDensity.compact, tooltip: 'Đổi nhạc', onPressed: onChoose, icon: const Icon(Ic.arrowsLeftRight, size: 22)),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          tooltip: 'Bỏ nhạc',
+          onPressed: () {
+            onPause();
+            s.removeMusic();
+          },
+          icon: Icon(Ic.trash, size: 21, color: tk.danger),
+        ),
+      ],
+      child: ListView(padding: EdgeInsets.only(top: 2, bottom: 10 + bottomGap(context)), children: [
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: MusicWave(state: s, onDone: onRestart)),
+        const SizedBox(height: 10),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Padding(padding: const EdgeInsets.only(right: 8), child: PickChip(label: 'Khớp nhịp', selected: s.beatSync, onTap: () => s.setBeatSync(!s.beatSync))),
+            Container(width: 1, height: 24, margin: const EdgeInsets.only(right: 8), color: tk.border),
+            for (final (n, label) in const [(1, 'Mỗi phách'), (2, '2 phách'), (4, '1 ô nhịp'), (8, '2 ô nhịp')])
+              Padding(padding: const EdgeInsets.only(right: 8), child: PickChip(label: label, selected: s.beatSync && s.effectiveBeats == n, onTap: () => s.setBeats(n))),
+          ]),
+        ),
+        const SizedBox(height: 4),
+        _SliderRow(label: 'Nhạc', value: m.volume, text: '${(m.volume * 100).round()}%', onChanged: s.setMusicVolume),
+        if (clip != null) ...[clip, _SwitchRow('Nhường giọng nói', s.duck, s.setDuck)],
+      ]),
+    );
+  }
 }
 
 /// Gõ chữ ngay trên khung hình thật: thấy đúng kiểu, đúng chỗ trong lúc gõ. Trả về false khi hủy.
@@ -1170,7 +1375,7 @@ class _NoteEntryState extends State<NoteEntry> {
               ),
             ),
           ),
-          ListenableBuilder(listenable: s, builder: (context, _) => LookChips(look: n.look, onPick: (v) => s.editNote(n, (x) => x.look = v))),
+          ListenableBuilder(listenable: s, builder: (context, _) => LookStrip(note: n, size: const Size(84, 64), onPick: (v) => s.editNote(n, (x) => x.look = v))),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             child: TextField(

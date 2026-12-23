@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'color_science.dart';
 
+import 'ai/heal.dart';
+import 'ai/makeup.dart';
 import 'ai/inpaint.dart';
 
 /// Thông số của một ảnh: khóa dạng 'công_cụ.thông_số' → giá trị.
@@ -21,7 +23,11 @@ class Extras {
     this.match,
     List<ErasePatch>? patches,
     List<TextItem>? texts,
+    List<HealSpot>? heals,
+    List<PaintStroke>? paints,
   })  : patches = patches ?? [],
+        heals = heals ?? [],
+        paints = paints ?? [],
         texts = texts ?? [],
         curveRgb = curveRgb ?? identityCurve(),
         mixer = mixer ?? List.generate(8, (_) => [0.0, 0.0, 0.0]),
@@ -40,8 +46,14 @@ class Extras {
   CubeLut? lut;
   MatchTransfer? match;
 
-  /// Miếng vá Xóa vật / Khuyết điểm (theo thứ tự đã xóa).
+  /// Miếng vá Xóa vật (theo thứ tự đã xóa).
   List<ErasePatch> patches;
+
+  /// Các đốm đã chấm bằng công cụ Khuyết điểm.
+  List<HealSpot> heals;
+
+  /// Nét cọ trang điểm.
+  List<PaintStroke> paints;
 
   /// Chữ đặt trên ảnh (vẽ sau cùng, kể cả sau khung).
   List<TextItem> texts;
@@ -65,6 +77,8 @@ class Extras {
         match: match,
         patches: [...patches],
         texts: [for (final t in texts) t.copy()],
+        heals: [...heals],
+        paints: [...paints],
       );
 }
 

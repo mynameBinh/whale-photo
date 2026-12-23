@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -8,26 +7,21 @@ import '../engine/pipeline.dart';
 import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
+import 'beauty_panel.dart';
 import 'common.dart';
 import 'crop_overlay.dart';
 import 'text_layer.dart';
+import 'ic.dart';
 
 /// Nút phụ (bên phải) của từng công cụ: chấm điểm xám, chọn ảnh mẫu, bỏ chọn, tô vùng, đặt lại.
 Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t) async {
   switch (t.id) {
     case 'norm':
       s.grayPicking ? s.stopGrayPick() : await s.startGrayPick();
-    case 'match':
-      final r = await FilePicker.platform.pickFiles(type: FileType.image, allowCompression: false);
-      final path = r?.files.single.path;
-      if (path != null) await s.setReference(path);
     case 'preset':
       break;
     case 'erase':
       s.clearSelection();
-    case 'blemish':
-      // Tô tay vùng cần xóa: chuyển sang công cụ Xóa vật, chế độ cọ nhỏ.
-      s.openBrushFor('blemish');
     default:
       s.resetTool(t);
   }
@@ -49,7 +43,7 @@ class ToolBody extends StatefulWidget {
 }
 
 class _ToolBodyState extends State<ToolBody> {
-  int _channel = 0, _mixColor = 1, _part = 0;
+  int _channel = 0, _mixColor = 1;
 
   ToolDef get t => widget.tool;
 
@@ -74,6 +68,14 @@ class _ToolBodyState extends State<ToolBody> {
         mainAxisSize: MainAxisSize.min,
         children: [for (var i = 0; i < kids.length; i++) ...[if (i > 0) const SizedBox(height: 10), kids[i]]],
       );
+    }
+    if (beautyTools.contains(t.id)) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        Text(t.desc, style: TextStyle(fontSize: 12.5, height: 1.5, color: tk.muted)),
+        const SizedBox(height: 10),
+        if (t.modes.isNotEmpty) ...[Center(child: ModeToggle(labels: [for (final m in t.modes) m.label], selected: mode, onSelect: (m) => s.setMode(t.id, m))), const SizedBox(height: 8)],
+        BeautyPanel(tool: t, wide: true),
+      ]);
     }
     final children = <Widget>[
       if (!widget.compact) Text(t.desc, style: TextStyle(fontSize: 12.5, height: 1.5, color: tk.muted)),
@@ -127,7 +129,7 @@ class _ToolBodyState extends State<ToolBody> {
     } else if (ph.analyzing || a == null) {
       text = 'Đang tìm khuôn mặt và dáng người…';
     } else if (a.problem != null && !a.hasFace) {
-      text = t.id == 'skin' ? 'Chưa dò được mặt, app tìm da theo màu. (${a.problem})' : 'Bộ tìm khuôn mặt chưa chạy được: ${a.problem}. Bấm Tự động để thử lại.';
+      text = t.id == 'skin' ? 'Chưa dò được mặt, app tìm da theo màu.' : 'Bộ tìm khuôn mặt chưa chạy được. Bấm Tự động để thử lại.';
     } else {
       final f = a.faces.length;
       text = f == 0 && a.pose == null
@@ -182,24 +184,6 @@ class _ToolBodyState extends State<ToolBody> {
               ]),
             ),
         ];
-      case 'match':
-        return [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border)),
-            child: Row(children: [
-              Container(
-                width: 48,
-                height: 60,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(6)),
-                child: s.reference == null ? Icon(Icons.image_outlined, color: tk.muted) : RgbaImageView(image: s.reference, fit: BoxFit.cover),
-              ),
-              const SizedBox(width: 12),
-              Expanded(child: Text(s.referenceName ?? 'Chưa có ảnh mẫu. Bấm "Chọn ảnh mẫu" hoặc kéo ảnh vào đây.', style: TextStyle(fontSize: 12.5, color: tk.muted))),
-            ]),
-          ),
-        ];
       case 'crop':
         final ratio = _pv(s, 'crop.ratio').round(), free = s.photo?.params.containsKey('crop.r') ?? false;
         final sel = ratio > 0 ? ratio : (free ? 0 : -1);
@@ -211,9 +195,9 @@ class _ToolBodyState extends State<ToolBody> {
           _wrap(chips),
           if (!widget.panel) Row(children: [
             for (final (i, (icon, label, on)) in [
-              (Icons.rotate_left, 'Xoay trái', () => s.rotateCrop(right: false)),
-              (Icons.rotate_right, 'Xoay phải', () => s.rotateCrop(right: true)),
-              (Icons.flip, 'Lật ngang', s.flipCrop),
+              (Ic.arrowArcLeft, 'Xoay trái', () => s.rotateCrop(right: false)),
+              (Ic.arrowArcRight, 'Xoay phải', () => s.rotateCrop(right: true)),
+              (Ic.flipHorizontal, 'Lật ngang', s.flipCrop),
             ].indexed) ...[
               if (i > 0) const SizedBox(width: 6),
               Expanded(
@@ -257,15 +241,15 @@ class _ToolBodyState extends State<ToolBody> {
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(38)),
                 onPressed: () => input(),
-                icon: const Icon(Icons.add, size: 18),
+                icon: const Icon(Ic.plus, size: 18),
                 label: const Text('Thêm chữ'),
               ),
             ),
             if (cur != null) ...[
               const SizedBox(width: 6),
-              Expanded(child: OutlinedButton.icon(style: btn, onPressed: () => input(initial: cur.text), icon: const Icon(Icons.edit, size: 16), label: const Text('Sửa'))),
+              Expanded(child: OutlinedButton.icon(style: btn, onPressed: () => input(initial: cur.text), icon: const Icon(Ic.pencilSimple, size: 16), label: const Text('Sửa'))),
               const SizedBox(width: 6),
-              Expanded(child: OutlinedButton.icon(style: btn, onPressed: s.removeText, icon: const Icon(Icons.delete_outline, size: 16), label: const Text('Xóa'))),
+              Expanded(child: OutlinedButton.icon(style: btn, onPressed: s.removeText, icon: const Icon(Ic.trash, size: 16), label: const Text('Xóa'))),
             ],
           ]),
           if (cur == null)
@@ -338,48 +322,6 @@ class _ToolBodyState extends State<ToolBody> {
             ]),
           if (s.canEraseAgain && !s.hasPick)
             _wrap([PickChip(label: 'Chưa ưng? Vẽ lại kiểu khác', selected: false, onTap: s.eraseAgain)]),
-        ];
-      case 'blemish':
-        return [
-          _wrap([
-            for (final (k, label) in const [('acne', 'Mụn'), ('marks', 'Vết thâm'), ('red', 'Đốm đỏ')])
-              PickChip(label: label, hue: hue, selected: _pv(s, 'blemish.$k', 1) > 0, onTap: () => s.setValue('blemish', k, _pv(s, 'blemish.$k', 1) > 0 ? 0 : 1, record: true)),
-            PickChip(label: 'Tự xóa khuyết điểm', hue: hue, selected: _pv(s, 'blemish.auto') > 0, onTap: () => s.setValue('blemish', 'auto', _pv(s, 'blemish.auto') > 0 ? 0 : 1, record: true)),
-          ]),
-        ];
-      case 'makeup':
-        if (mode == 0) {
-          return [
-            _wrap([
-              for (final (i, (n, c)) in const [('Tự nhiên', 0xFFC98A7A), ('Trong veo', 0xFFE3A2A6), ('Cô dâu', 0xFFC4566A), ('Tiệc tối', 0xFF8E2F45)].indexed)
-                PickChip(label: n, swatch: Color(c), hue: hue, selected: s.photo?.params['makeup.look']?.round() == i, onTap: () => s.setValue('makeup', 'look', i.toDouble(), record: true)),
-            ]),
-          ];
-        }
-        return [
-          Text('Chọn màu cho', style: TextStyle(fontSize: 12, color: tk.muted)),
-          _wrap([for (final (i, n) in ['Son môi', 'Má hồng', 'Phấn mắt'].indexed) PickChip(label: n, selected: i == _part, onTap: () => setState(() => _part = i))]),
-          Row(children: [
-            for (final (i, (n, c)) in const [('Đỏ gạch', 0xFFA8453A), ('Hồng đất', 0xFFB8676B), ('Cam đào', 0xFFD98A6C), ('Đỏ rượu', 0xFF7E2D3C), ('Nude', 0xFFC79C86)].indexed)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: Tooltip(
-                  message: n,
-                  child: GestureDetector(
-                    onTap: () => s.setValue('makeup', 'c_${const ['lip', 'blush', 'eye'][_part]}', i.toDouble(), record: true),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: Color(c),
-                        shape: BoxShape.circle,
-                        border: i == _pv(s, 'makeup.c_${const ['lip', 'blush', 'eye'][_part]}', 1).round() ? Border.all(color: tk.text, width: 2) : null,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ]),
         ];
       case 'curve':
         final channels = [('RGB', tk.text), ('Đỏ', const Color(0xFFD64A3B)), ('Lục', const Color(0xFF4F9A45)), ('Lam', const Color(0xFF4A74D0))];

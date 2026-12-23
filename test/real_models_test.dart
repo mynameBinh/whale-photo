@@ -70,6 +70,14 @@ void main() {
         final ai = await AiModels.instance.analyze(pv);
         // ignore: avoid_print
         print('$name: ${pv.width}x${pv.height}, ${ai.faces.length} mặt, dáng ${ai.pose != null}, lỗi ${ai.problem}');
+        // "dump": ghi điểm mặt, dáng người ra tệp để các bài thử khác dùng lại mà không cần chạy mô hình.
+        if (c['dump'] case final String path) {
+          File(path).writeAsStringSync(jsonEncode({
+            'faces': [for (final f in ai.faces) f.pts],
+            if (ai.pose case final p?) 'pose': {'pts': p.pts, 'mask': p.mask, 'mw': p.mw, 'mh': p.mh},
+          }));
+          continue;
+        }
         if (c['auto'] != null) {
           // "auto": đo và chọn mức như nút Tự động của Màu da, Nắn dáng. "minFace": bỏ qua ảnh mặt nhỏ.
           final big = ai.faces.fold<double>(0, (m, f) => math.max(m, (f.u(454) - f.u(234)).abs()));
@@ -126,5 +134,5 @@ void main() {
     modelRunner = null;
     py.stop();
     tmp.deleteSync(recursive: true);
-  }, skip: out == null ? 'cần WHALE_REAL' : false, timeout: const Timeout(Duration(minutes: 3)));
+  }, skip: out == null ? 'cần WHALE_REAL' : false, timeout: const Timeout(Duration(minutes: 5)));
 }

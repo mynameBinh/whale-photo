@@ -20,11 +20,13 @@ import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
 import 'package:serene/theme/tokens.dart';
 import 'package:serene/video/capture.dart';
+import 'package:serene/video/project_store.dart';
 import 'package:serene/video/transitions.dart';
 import 'package:serene/video/video_state.dart';
 import 'package:serene/widgets/common.dart';
 import 'package:serene/widgets/photo_stage.dart';
 import 'package:serene/widgets/video_panels.dart';
+import 'package:serene/video/notes.dart';
 import 'package:serene/widgets/video_timeline.dart';
 
 import 'support.dart';
@@ -320,11 +322,29 @@ void main() {
     });
     for (final (size, tag) in [(small, '_nho'), (phone, '')]) {
       await show(t, s, HomeScreen(key: UniqueKey()), size);
-      await t.tap(find.text('Quay video'));
+      await t.tap(find.byTooltip('Quay video'));
       await t.pump();
-      await waitFor(t, () => t.any(find.text('Lưới')));
+      await waitFor(t, () => t.any(find.byTooltip('Lưới')));
       await shoot(t, 'quay$tag');
       if (tag != '') {
+        // Đổi ống kính: tele, rồi về ống kính chính.
+        await t.tap(find.byKey(const ValueKey('zoom3.0')));
+        await waitFor(t, () => cam.lens == 2 && t.any(find.text('3x')));
+        await t.tap(find.byKey(const ValueKey('zoom2.0')));
+        await waitFor(t, () => cam.lens == 1 && cam.at == 2 && t.any(find.text('2x')));
+        // Xoay ngang máy: đủ nút, không tràn.
+        for (final (wideSize, name) in const [(Size(844, 390), 'quay_ngang'), (Size(568, 320), 'quay_ngang_nho')]) {
+          await t.pumpWidget(const SizedBox());
+          await show(t, s, const RecordScreen(), wideSize);
+          await waitFor(t, () => t.any(find.byTooltip('Lưới')));
+          await shoot(t, name);
+          expect(find.byTooltip('Đổi camera'), findsOneWidget);
+        }
+        await t.pumpWidget(const SizedBox());
+        await show(t, s, HomeScreen(key: UniqueKey()), size);
+        await t.tap(find.byTooltip('Quay video'));
+        await t.pump();
+        await waitFor(t, () => t.any(find.byTooltip('Lưới')));
         await t.tap(find.byTooltip('Đóng'));
         await t.pump();
         await t.pump(const Duration(milliseconds: 500));
@@ -346,10 +366,10 @@ void main() {
 
     await take();
     await take();
-    await waitFor(t, () => t.any(find.text('Khớp cảnh')));
+    await waitFor(t, () => t.any(find.byTooltip('Khớp cảnh')));
     await shoot(t, 'quay_xong');
     expect(cam.files.length, 2);
-    await t.tap(find.text('Xóa đoạn'));
+    await t.tap(find.byTooltip('Xóa đoạn'));
     await t.pump();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     expect(File(cam.files.last).existsSync(), isFalse);
@@ -362,14 +382,51 @@ void main() {
     expect(v.duration, closeTo(6, .1));
     expect(File(cam.files.first).existsSync(), isFalse, reason: 'chuyển hẳn vào dự án, không để hai bản');
     await shoot(t, 'quay_timeline');
-    await t.tap(find.text('Viết chữ').last);
-    await t.pump(const Duration(milliseconds: 600));
-    expect(find.text('Thêm chữ'), findsWidgets);
+    // Vào daily của hôm nay, đặt được tên.
+    final now = DateTime.now();
+    expect(find.text('Daily ${dmy(now)}'), findsOneWidget);
+    v.rename('Đi biển');
+    final first = v.id;
+    // Đóng màn: dự án tự ghi lần cuối.
+    await t.pumpWidget(const SizedBox());
+    for (var i = 0; i < 40; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    VideoProjects.reset();
+
+    // Quay thêm trong ngày: nối vào đúng daily đó, tên giữ nguyên.
+    await t.runAsync(() async {
+      final clip = File('${dir.path}/goc.mp4').copySync('${dir.path}/them.mp4');
+      final id = await VideoProjects.dailyOf(now);
+      expect(id, first);
+      expect(await VideoProjects.dailyOf(now.add(const Duration(days: 1))), isNull);
+      expect(await VideoProjects.dailyOf(now, more: 60), isNull, reason: 'đầy thì sang daily khác');
+      final w = VideoState();
+      await w.record([(path: clip.path, at: now, seconds: 6.0)], projectId: id);
+      expect(w.items.length, 2);
+      expect(w.label, 'Đi biển');
+      expect(w.arrived, w.items.last);
+      await w.save();
+      w.dispose();
+      final info = (await VideoProjects.list()).single;
+      expect((info.daily, info.named, info.count), (DateTime(now.year, now.month, now.day), true, 2));
+    });
+    VideoProjects.reset();
+    await show(t, s, HomeScreen(key: UniqueKey()), phone);
+    await t.tap(find.text('Video'));
+    await waitFor(t, () => t.any(find.text('Đi biển')));
+    expect(find.text(dmy(now)), findsOneWidget);
+    await shoot(t, 'home_daily');
+    await t.tap(find.textContaining('Đang chỉnh'));
+    await t.pump(const Duration(milliseconds: 400));
+    await shoot(t, 'home_dangchinh');
+    expect(find.text('Tạo video mới'), findsOneWidget);
 
     // Có cuộc gọi giữa lúc quay: giữ đoạn đang quay, trả camera, quay lại thì mở lại.
     await t.pumpWidget(const SizedBox());
     await show(t, s, RecordScreen(key: UniqueKey()), phone);
-    await waitFor(t, () => t.any(find.text('Lưới')) && cam.isOpen);
+    await waitFor(t, () => t.any(find.byTooltip('Lưới')) && cam.isOpen);
     await t.tap(button);
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
     await t.pump(const Duration(milliseconds: 100));
@@ -395,12 +452,31 @@ void main() {
     for (final (size, tag) in [(phone, ''), (small, '_nho'), (pc, '_pc')]) {
       await show(t, s, VideoEditorScreen(key: UniqueKey(), paths: [for (final p in s.photos) p.path], templateId: 'cut'), size);
       await shoot(t, 'video$tag');
-      for (final tab in ['Kiểu ghép', 'Hiệu ứng', 'Chữ', 'Nhạc', 'Màu', 'Mẫu', if (tag != '_pc') 'Timeline']) {
+      // Chữ, hiệu ứng, nhạc nằm trong timeline nên không có ở thanh dưới; Mẫu đứng cuối.
+      expect(find.text('Hiệu ứng'), findsNothing);
+      expect(t.getCenter(find.text('Mẫu')).dx, greaterThan(t.getCenter(find.text('Tỉ lệ')).dx));
+      for (final tab in ['Kiểu ghép', 'Màu', 'Tỉ lệ', 'Mẫu']) {
         await t.tap(find.text(tab).last);
         await t.pump(const Duration(milliseconds: 1300));
         // Ô xem trước bộ màu phải hiện hình thật.
         if (tab == 'Màu') await waitFor(t, () => t.widgetList(find.descendant(of: find.byType(ColorPanel), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null))).length >= 4);
         await shoot(t, 'video_$tab$tag');
+        if (tag != '_pc') {
+          await t.tap(find.byTooltip('Xong'));
+          await t.pump(const Duration(milliseconds: 400));
+          expect(find.byType(VideoTimeline), findsOneWidget);
+        }
+      }
+      await t.tap(find.byTooltip('Thêm nhạc'));
+      await shoot(t, 'video_Nhạc$tag');
+      expect(find.text('Chọn video có nhạc'), findsOneWidget);
+      if (tag == '_nho') {
+        await t.tap(find.byTooltip('Xong'));
+        await t.pump(const Duration(milliseconds: 400));
+        await t.tap(find.byTooltip('Thêm chữ'));
+        await shoot(t, 'video_Chữ$tag');
+        await t.tap(find.text('Xong'));
+        await shoot(t, 'video_chonchu$tag');
       }
     }
     await close(t, s);
@@ -434,10 +510,16 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(v.picked, v.items[0]);
     final len = v.secondsOf(v.items[0]);
-    await t.dragFrom(Offset(box.center.dx + len * 56 + 6, y), const Offset(-40, 0));
+    // Mép phải phải nằm trong tầm tay, không ở dưới các nút ghim.
+    final play = t.widget<VideoTimeline>(find.byType(VideoTimeline)).time;
+    play.value = len - 1.5;
+    await t.pump();
+    await t.dragFrom(Offset(box.center.dx + 1.5 * 56 + 6, y), const Offset(-40, 0));
     await t.pump();
     expect(v.items[0].length, isNotNull);
     expect(v.items[0].length!, lessThan(len));
+    expect(play.value, closeTo(len - 1.5, .01), reason: 'kéo mép xong vạch phát vẫn ở chỗ cũ');
+    await shoot(t, 'tl_catmep');
     await t.tap(find.byTooltip('Hoàn tác'));
     await t.pump();
     expect(v.items[0].length, isNull);
@@ -473,9 +555,11 @@ void main() {
     expect(v.cut, isNull);
 
     // Thêm chữ daily ở vạch phát, gõ, kéo trên hình.
-    await t.tap(find.text('Thêm chữ'));
-    await shoot(t, 'tl_kieuchu');
-    await t.tap(find.bySemanticsLabel('Thêm chữ kiểu Tiêu đề daily'));
+    await t.tap(find.byTooltip('Thêm chữ'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    final card = find.bySemanticsLabel('Kiểu chữ Tiêu đề daily');
+    await t.tap(card);
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     await t.enterText(find.byType(TextField), 'một ngày thảnh thơi');
@@ -489,11 +573,45 @@ void main() {
     await t.dragFrom(Offset(box.center.dx + (note.start + .8 - time.value) * 56, box.top + 100), const Offset(-30, 0));
     await t.pump();
     expect(note.start, isNot(x0));
-    await t.tap(find.text('Kiểu chữ'));
+    // Kéo góc để phóng, xoay; kéo cạnh để đổi bề ngang; chạm dấu xóa.
+    Offset grip(NoteGrip g) {
+      final r = t.getRect(find.byKey(const ValueKey('hinh')));
+      return r.topLeft + noteGrips(note, previewFrame(r.size, v.aspect.ratio), r.size)[g]!;
+    }
+
+    time.value = note.start + .5;
+    await t.pump();
+    final wide0 = noteSize(note, const Size(400, 711));
+    await t.dragFrom(grip(NoteGrip.wide), const Offset(50, 0));
+    await t.pump();
+    expect(note.wide, isNotNull);
+    expect(noteSize(note, const Size(400, 711)).height, greaterThan(wide0.height), reason: 'hẹp lại thì xuống hàng');
+    final k0 = note.scale;
+    await t.dragFrom(grip(NoteGrip.turn), const Offset(26, 60));
+    await t.pump();
+    expect(note.scale, greaterThan(k0 * 1.15));
+    expect(note.angle, isNot(0));
+    await shoot(t, 'tl_taynam');
+    for (final page in ['Kiểu', 'Màu', 'Chuyển động']) {
+      expect(t.getRect(find.text(page).first).right, lessThan(345), reason: 'thấy hết mục, không phải cuộn');
+      await t.tap(find.text(page).first);
+      await t.pump(const Duration(milliseconds: 1300));
+      await shoot(t, 'tl_chu_$page');
+      await t.tap(find.byTooltip('Xong'));
+      await t.pump(const Duration(milliseconds: 400));
+      // Bảng cũ mờ hết rồi mới bấm tiếp.
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    final had = v.notes.length;
+    v.copyNote(note);
+    time.value = v.note!.start + .1;
+    await t.pump();
+    final copy = v.note!, r = t.getRect(find.byKey(const ValueKey('hinh')));
+    await t.tapAt(r.topLeft + noteGrips(copy, previewFrame(r.size, v.aspect.ratio), r.size)[NoteGrip.remove]!);
     await t.pump(const Duration(milliseconds: 400));
-    await shoot(t, 'tl_kieu');
-    await t.tap(find.byTooltip('Xong'));
-    await t.pump(const Duration(milliseconds: 400));
+    expect(v.notes.length, had);
+    v.pickNote(note);
+    await t.pump();
     v.pickNote(null);
     time.value = .7;
     await t.pump();
@@ -532,7 +650,7 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
     }
-    await t.tap(find.text('Nhạc').last);
+    await t.tap(find.byTooltip('Nhạc'));
     await shoot(t, 'tl_tabnhac');
     final n = v.items.length;
     await t.pumpWidget(const SizedBox());
@@ -541,6 +659,8 @@ void main() {
     for (final (size, tag) in [(phone, ''), (small, '_nho'), (pc, '_pc')]) {
       await show(t, s, HomeScreen(key: UniqueKey()), size);
       await t.tap(find.text('Video'));
+      await t.pump(const Duration(milliseconds: 400));
+      if (tag != '_pc') await t.tap(find.text('Đang chỉnh'));
       await waitFor(t, () => t.any(find.textContaining('$n cảnh')));
       await shoot(t, 'duan$tag');
     }
@@ -568,7 +688,7 @@ class FakeCapture implements Capture {
   }
 
   @override
-  Widget preview() => const AspectRatio(aspectRatio: 9 / 16, child: ColoredBox(color: Color(0xFF46608A)));
+  Widget preview() => const AspectRatio(aspectRatio: 9 / 16, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF7FA6D8), Color(0xFFE2C9A4), Color(0xFF5B6B4A)]))));
   @override
   bool get canFlip => true;
   @override
@@ -576,9 +696,22 @@ class FakeCapture implements Capture {
   @override
   bool get hasSound => true;
   @override
-  (double, double) get zoomRange => (.5, 8);
+  List<double> get stops => const [.5, 1, 2, 3];
+  double at = 1;
+  int lens = 1;
+  static int _of(double z) => z < 1 ? 0 : (z < 3 ? 1 : 2);
   @override
-  Future<void> setZoom(double z) async {}
+  (double, double) get zoomRange => const [(.5, 1.0), (1.0, 10.0), (3.0, 10.0)][lens];
+  @override
+  bool otherLens(double z) => _of(z) != lens;
+  @override
+  Future<void> useLens(double z) async {
+    lens = _of(z);
+    at = z;
+  }
+
+  @override
+  Future<void> setZoom(double z) async => at = z;
   @override
   Future<void> setTorch(bool on) async {}
   @override

@@ -54,7 +54,7 @@ class FrameStore {
         '-y', '-ss', '${c * chunkSeconds}', '-t', '${n * chunkSeconds}', '-i', path, '-an', //
         '-vf', lookFilter(short, cube), '-frames:v', '${n * _per}', '-q:v', '$quality', '-start_number', '${c * _per}', '${dir.path}/f_%06d.jpg',
       ]);
-      if (_closed) return _wipe();
+      if (_closed) return;
       if (!ok && _done.isEmpty && !File(_name(c * _per)).existsSync()) throw const FormatException('Không đọc được clip này.');
       for (var k = 0; k < n; k++) {
         _done.add(c + k);
@@ -83,11 +83,23 @@ class FrameStore {
     return null;
   }
 
-  void _wipe() => dir.delete(recursive: true).ignore();
-
+  /// Xóa thư mục khung hình. Đợi lượt tách đang chạy xong đã: xóa lúc còn ghi dở thì sẽ sót lại.
   void close() {
+    if (_closed) return;
     _closed = true;
-    _wipe();
+    _tail.catchError((_) {}).then((_) => _wipe()).ignore();
+  }
+
+  Future<void> _wipe() async {
+    for (var i = 0; i < 5; i++) {
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+        return;
+      } catch (_) {
+        // Có nơi còn đang đọc một khung: chờ chút rồi xóa lại.
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
+    }
   }
 }
 

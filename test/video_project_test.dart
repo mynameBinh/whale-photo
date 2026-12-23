@@ -76,7 +76,11 @@ void main() {
       expect(s.message, isNull);
       expect(s.music!.bpm, closeTo(120, 4));
       s.setMusicOffset(1);
-      expect(s.music!.span, closeTo(5, .2));
+      // Nhạc vào đúng đầu ô nhịp gần chỗ chọn nhất.
+      final at = s.music!.offset;
+      expect((at - 1).abs(), lessThan(s.music!.bar * .5));
+      expect(s.music!.grid.isDownbeat(0), isTrue);
+      expect(s.music!.span, closeTo(6 - at, .2));
       final mute = await sampleClip(dir, 'cam.mp4', sound: false);
       final had = s.music;
       await s.musicFrom(mute, 'câm');
@@ -100,7 +104,7 @@ void main() {
       expect(z.message, isNull);
       expect(z.title, 'Đà Lạt');
       expect(z.aspect, VideoAspect.square);
-      expect(z.music!.offset, 1);
+      expect(z.music!.offset, closeTo(at, .001));
       for (final (i, x) in z.timeline.shots.indexed) {
         expect(x.end, closeTo(want[i], .01));
       }
@@ -136,7 +140,8 @@ void main() {
       final path = await sampleClip(dir, 'a.mp4');
       final photo = samplePhoto(dir, 'anh.jpg', w: 300, h: 400);
       final s = VideoState();
-      await s.addMedia([path, photo, path, photo], whole: true);
+      await s.addMedia([path, photo, path, photo]);
+      s.setRange(s.items.first, 0, s.items.first.source.total);
       expect(s.items.first.length, closeTo(6, .1));
       // Tốc độ gấp đôi rồi đường cong: vẫn đúng đoạn hình ấy.
       s.setSpeed(s.items.first, speed: 2);

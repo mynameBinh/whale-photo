@@ -6,7 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// Một dự án video đang làm, như hiện ở trang Video.
 class VideoProjectInfo {
-  const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover, this.bytes);
+  const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover, this.bytes, {this.daily, this.named = true});
   final String id, name;
   final DateTime edited;
   final double seconds;
@@ -15,7 +15,21 @@ class VideoProjectInfo {
 
   /// Dung lượng dự án chiếm trong app.
   final int bytes;
+
+  /// Ngày của daily; null là dự án thường.
+  final DateTime? daily;
+
+  /// Người dùng đã tự đặt tên.
+  final bool named;
 }
+
+/// Một đoạn vừa quay trong app: tệp, lúc bấm quay và độ dài.
+typedef Recorded = ({String path, DateTime at, double seconds});
+
+/// Ngày viết kiểu 05/12/2026.
+String dmy(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+String dayKey(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 /// Kho dự án video: mỗi dự án một thư mục gồm project.json, cover.png, nhạc và (trên điện thoại) bản chép ảnh, clip.
 abstract final class VideoProjects {
@@ -60,12 +74,30 @@ abstract final class VideoProjects {
               (m['items'] as List?)?.length ?? 0,
               cover.existsSync() ? await cover.readAsBytes() : null,
               await sizeOf(d),
+              daily: DateTime.tryParse(m['daily'] as String? ?? ''),
+              named: m['named'] as bool? ?? false,
             ));
           } catch (_) {
             // Thư mục dở dang hoặc hỏng: bỏ qua, không chặn các dự án khác.
           }
         }
         return out..sort((a, b) => b.edited.compareTo(a.edited));
+      });
+
+  /// Daily của ngày [day] còn chỗ cho [more] đoạn nữa. Null khi ngày đó chưa có.
+  static Future<String?> dailyOf(DateTime day, {int more = 1, int most = 60}) => _run(() async {
+        String? best;
+        var newest = -1;
+        for (final d in (await _root()).listSync().whereType<Directory>()) {
+          try {
+            final m = jsonDecode(await File('${d.path}/project.json').readAsString()) as Map<String, dynamic>;
+            final at = m['edited'] as int? ?? 0;
+            if (m['daily'] != dayKey(day) || (m['items'] as List).length + more > most || at <= newest) continue;
+            newest = at;
+            best = d.path.split(RegExp(r'[/\\]')).last;
+          } catch (_) {}
+        }
+        return best;
       });
 
   static Future<Map<String, dynamic>> read(String id) =>

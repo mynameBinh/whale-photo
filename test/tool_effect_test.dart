@@ -6,6 +6,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:serene/engine/ai/heal.dart';
+import 'package:serene/engine/ai/makeup.dart';
+import 'package:serene/engine/ai/raster.dart';
 import 'package:serene/engine/ai/vision.dart';
 import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/pipeline.dart';
@@ -42,10 +45,6 @@ void main() {
     const partner = <String, ParamMap>{
       'match.keepSkin': {'match.strength': 100},
       'skin.pores': {'skin.smooth': 100},
-      'blemish.sensitivity': {'blemish.auto': 1},
-      'makeup.autoAmount': {'makeup.look': 3},
-      'makeup.natural': {'makeup.look': 3, 'makeup.autoAmount': 100},
-      'makeup.gloss': {'makeup.lip': 100},
       'shape.keepBg': {'shape.slim': 100},
       'bokeh.feather': {'bokeh.amount': 80},
       'local.size': {'local.shape': 1, 'local.exposure': -70},
@@ -56,8 +55,8 @@ void main() {
       'effects.grainSize': {'effects.grain': 100},
       'frame.round': {'frame.size': 20},
     };
-    // Không phải thông số vẽ ảnh: cỡ cọ, cách nút "Tự động" đo sáng.
-    const notRendered = {'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser'};
+    // Không phải thông số vẽ ảnh: cỡ cọ, cách nút "Tự động" đo sáng. Người mẫu vẽ ngậm miệng nên không có răng để làm trắng.
+    const notRendered = {'makeup.teeth', 'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser'};
 
     final dead = <String>[];
     Future<void> check(String name, ParamMap from, ParamMap to, {Extras? x, Extras? y}) async {
@@ -67,15 +66,28 @@ void main() {
       if (n < 25) dead.add(name);
     }
 
-    await check('trang điểm tự động', {}, {'makeup.look': 3, 'makeup.autoAmount': 100});
-    await check('xóa mụn tự động', {}, {'blemish.auto': 1, 'blemish.sensitivity': 100});
+    await check('trang điểm tự động', {}, suggestMakeup(src, faces.first));
+    for (final m in makeupPartList) {
+      for (var i = 1; i < m.styles.length; i++) {
+        await check('kiểu ${m.id} $i', {'makeup.${m.id}': 100}, {'makeup.${m.id}': 100, 'makeup.s_${m.id}': i.toDouble()});
+      }
+    }
+    // Chấm khuyết điểm và nét cọ.
+    final pl = Planes.of(src), spots = findSpots(pl, faces);
+    // ignore: avoid_print
+    print('Tìm thấy ${spots.length} đốm trên mặt mẫu.');
+    if (spots.isEmpty) dead.add('tìm đốm');
+    await check('xóa đốm', {}, {}, x: Extras(), y: Extras(heals: planHeals(pl, [for (final s in spots) (u: s.u, v: s.v, r: s.r, kind: 1)])));
+    for (var k = 0; k < 3; k++) {
+      await check('cọ $k', {}, {}, x: Extras(), y: Extras(paints: [PaintStroke(kind: k, color: 0x8E2436, size: .03, opacity: 1, pts: [.4, .2, .6, .25])]));
+    }
+    await check('tẩy son', {'makeup.lip': 100}, {'makeup.lip': 100}, x: Extras(), y: Extras(paints: [PaintStroke(kind: 3, color: 0, size: .08, opacity: 1, pts: [faces.first.u(13), faces.first.v(13)])]));
     for (final t in tools) {
       for (final s in t.allSliders) {
         final id = '${t.id}.${s.id}';
         if (notRendered.contains(id)) continue;
         final v = s.max != s.def ? s.max : s.min;
         final from = <String, double>{...?partner[id]};
-        if (t.id == 'makeup' && t.modes[1].sliders.contains(s)) from['makeup.mode'] = 1;
         Extras? x, y;
         if (t.id == 'match') x = Extras(match: match);
         if (t.id == 'mixer') {
@@ -98,8 +110,8 @@ void main() {
         File('$out/$name.jpg').writeAsBytesSync(img.encodeJpg(im, quality: 90));
       }
       await save('0_goc', {});
-      await save('1_da', {'skin.amount': 100, 'skin.smooth': 100, 'skin.even': 100, 'blemish.auto': 1});
-      await save('2_trangdiem', {'makeup.mode': 1, 'makeup.lip': 100, 'makeup.blush': 100, 'makeup.eye': 100, 'makeup.brow': 100, 'makeup.contour': 100});
+      await save('1_da', {'skin.amount': 100, 'skin.smooth': 100, 'skin.even': 100, 'blemish.wrinkles': 100});
+      await save('2_trangdiem', {'makeup.lip': 100, 'makeup.blush': 100, 'makeup.eye': 100, 'makeup.brow': 100, 'makeup.contour': 100});
       await save('3_matto', {'shape.eyes': 100, 'shape.face': 60});
       await save('4_than', {'shape.slim': 100, 'shape.waist': 100});
       await save('5_chan', {'shape.legs': 100});

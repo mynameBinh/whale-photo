@@ -3,8 +3,12 @@ import 'dart:typed_data';
 
 import '../parallel.dart';
 import '../pipeline.dart';
+import 'heal.dart';
 import 'inpaint.dart';
+import 'makeup.dart';
 import 'raster.dart';
+import 'region.dart';
+import 'reshape.dart';
 import 'skin.dart';
 import 'vision.dart';
 
@@ -27,18 +31,6 @@ const lidLowerLeft = [263, 249, 390, 373, 374, 380, 381, 382, 362];
 const jawRight = [132, 58, 172, 136, 150, 149, 176];
 const jawLeft = [361, 288, 397, 365, 379, 378, 400];
 
-/// Bảng màu chọn tay (Tự chỉnh) và các kiểu trang điểm (Tự động).
-const makeupSwatches = [0xFFA8453A, 0xFFB8676B, 0xFFD98A6C, 0xFF7E2D3C, 0xFFC79C86];
-const makeupParts = ['lip', 'blush', 'brow', 'eye', 'contour'];
-
-/// Kiểu: màu son, độ đậm son, màu má, độ đậm má, mày, màu mắt, độ đậm mắt, tạo khối.
-const makeupLooks = [
-  (0xFFC98A7A, .45, 0xFFE8A090, .25, .25, 0xFFB08A78, .20, .20),
-  (0xFFE3A2A6, .50, 0xFFF0A8B0, .35, .20, 0xFFD9A0A0, .25, .10),
-  (0xFFC4566A, .65, 0xFFE08F98, .35, .35, 0xFFA0707A, .35, .30),
-  (0xFF8E2F45, .75, 0xFFC9707A, .30, .45, 0xFF5E3A48, .50, .40),
-];
-
 /// Các khóa thông số ảnh hưởng tới bước theo vùng (đổi các khóa khác thì không cần chạy lại bước này).
 bool isSpatialKey(String k) {
   final t = k.split('.').first;
@@ -53,42 +45,54 @@ double _p(ParamMap m, String k, [double d = 0]) => m[k] ?? d;
 /// Khóa chỉ đổi hình học (cắt, xoay, ống kính, biến đổi): không phải làm lại da / chi tiết.
 bool isGeometryKey(String k) => k.startsWith('crop.') || k.startsWith('transform.') || k.startsWith('lens.');
 
+/// Các thông số chăm da mặt (sau khi đã chấm khuyết điểm).
+const _careKeys = ['skin.amount', 'skin.smooth', 'skin.even', 'blemish.wrinkles', 'blemish.eyeBags', 'blemish.shine'];
+bool _careOn(ParamMap p) => _careKeys.any((k) => _p(p, k) > 0);
+
 /// Có bước nào phải chạy trên cả ảnh dạng số thực không (vá, mặt, xóa phông, nắn dáng)?
-bool needsRetouch(ParamMap p, List<ErasePatch> patches, Analysis? ai) {
-  if (patches.isNotEmpty) return true;
+bool needsRetouch(ParamMap p, List<ErasePatch> patches, Analysis? ai, {List<HealSpot> heals = const [], List<PaintStroke> paints = const []}) {
+  if (patches.isNotEmpty || heals.isNotEmpty || paints.isNotEmpty) return true;
   // Da chỉnh được cả khi không thấy mặt (tìm theo màu da).
   if (skinToneOn(p) || skinSmoothOn(p)) return true;
-  bool on(List<String> keys) => keys.any((k) => _p(p, k) != 0);
-  if ((ai?.hasFace ?? false) &&
-      (_beautyOn(p) || on(const ['shape.face', 'shape.jaw', 'shape.eyes']))) {
-    return true;
-  }
-  return ai?.pose != null && on(const ['bokeh.amount', 'bokeh.bgLight', 'shape.slim', 'shape.waist', 'shape.legs']);
+  if ((ai?.hasFace ?? false) && (_careOn(p) || makeupOn(p) || faceShapeOn(p))) return true;
+  return ai?.pose != null && (_p(p, 'bokeh.amount') != 0 || _p(p, 'bokeh.bgLight') != 0 || bodyShapeOn(p));
 }
 
-bool _beautyOn(ParamMap p) =>
-    _p(p, 'blemish.auto') > 0 ||
-    const ['skin.amount', 'skin.smooth', 'skin.even', 'blemish.wrinkles', 'blemish.eyeBags'].any((k) => _p(p, k) > 0) ||
-    p.containsKey('makeup.look') ||
-    (_p(p, 'makeup.mode') > 0 && makeupParts.any((k) => _p(p, 'makeup.$k') > 0));
+/// Miếng vá xóa vật rồi các đốm đã chấm. Tách riêng để giữ lại kết quả giữa các lần kéo thanh trượt.
+RgbaImage applyFixes(RgbaImage src, List<ErasePatch> patches, List<HealSpot> heals) {
+  if (patches.isEmpty && heals.isEmpty) return src;
+  final im = Planes.of(src);
+  for (final pt in patches) {
+    pt.applyTo(im);
+  }
+  applyHeals(im, heals);
+  return im.toImage();
+}
 
-/// Bước 1: vá vùng đã xóa, da, trang điểm, xóa phông, nắn dáng.
-RgbaImage applyRetouch(RgbaImage src, ParamMap p, List<ErasePatch> patches, Analysis? ai) {
-  if (!needsRetouch(p, patches, ai)) return src;
+/// Bước 1: vá vùng đã xóa, chấm đốm, da, trang điểm, cọ vẽ, xóa phông, nắn dáng.
+RgbaImage applyRetouch(RgbaImage src, ParamMap p, List<ErasePatch> patches, Analysis? ai, {List<HealSpot> heals = const [], List<PaintStroke> paints = const []}) {
+  if (!needsRetouch(p, patches, ai, heals: heals, paints: paints)) return src;
   var im = Planes.of(src);
   for (final pt in patches) {
     pt.applyTo(im);
   }
+  applyHeals(im, heals);
   final aspect = src.width / src.height;
   final faces = ai?.faces ?? const <FaceInfo>[];
-  if (_beautyOn(p)) {
+  if (_careOn(p)) {
     for (final f in faces) {
-      _beautyFace(im, f, p, aspect);
+      _careFace(im, f, p, aspect);
     }
   }
   applySkin(im, p, faces, ai?.pose);
+  if (makeupOn(p)) {
+    for (final f in faces) {
+      if (f.frontal(aspect)) applyMakeup(im, f, p, strokes: paints);
+    }
+  }
+  applyPaint(im, paints);
   _bokeh(im, p, ai?.pose);
-  im = _reshape(im, p, faces, ai?.pose, aspect);
+  im = Warp.of(p, ai, im.w, im.h)?.apply(im) ?? im;
   return im.toImage();
 }
 
@@ -165,8 +169,8 @@ Future<void> geometryInto(Geometry g, ImageRef src, ImageRef dst) => forRows(dst
 void Function(int, int) _geometryJob(Geometry g, ImageRef src, ImageRef dst) => (y0, y1) => g.rows(src.pixels, dst.pixels, y0, y1);
 
 /// Cả ba bước, chạy tuần tự trên một luồng (test, công cụ dòng lệnh).
-RgbaImage applySpatial(RgbaImage src, ParamMap p, List<ErasePatch> patches, Analysis? ai) {
-  final a = applyRetouch(src, p, patches, ai);
+RgbaImage applySpatial(RgbaImage src, ParamMap p, List<ErasePatch> patches, Analysis? ai, {List<HealSpot> heals = const [], List<PaintStroke> paints = const []}) {
+  final a = applyRetouch(src, p, patches, ai, heals: heals, paints: paints);
   final im = Planes.of(a);
   _detail(im, p, math.max(a.width, a.height) / 1600);
   final b = im.toImage();
@@ -223,128 +227,84 @@ void _bokeh(Planes im, ParamMap p, PoseInfo? pose) {
 
 // ── Da, khuyết điểm, trang điểm ──
 
-class _Region {
-  _Region(this.x0, this.y0, this.w, this.h);
-  final int x0, y0, w, h;
-}
-
-double _fx(FaceInfo f, int i, int W) => f.u(i) * W;
-double _fy(FaceInfo f, int i, int H) => f.v(i) * H;
-
-void _poly(Float32List m, _Region r, FaceInfo f, List<int> idx, int W, int H, {double value = 1}) {
-  fillPolygon(m, r.w, r.h, [for (final i in idx) _fx(f, i, W) - r.x0], [for (final i in idx) _fy(f, i, H) - r.y0], value: value);
-}
-
-Float32List _crop(Float32List c, int W, _Region r) {
-  final out = Float32List(r.w * r.h);
-  for (var y = 0; y < r.h; y++) {
-    out.setRange(y * r.w, (y + 1) * r.w, c, (r.y0 + y) * W + r.x0);
-  }
-  return out;
-}
-
-void _blendBack(Float32List dst, int W, _Region r, Float32List v, Float32List alpha) {
-  for (var y = 0; y < r.h; y++) {
-    for (var x = 0; x < r.w; x++) {
-      final a = alpha[y * r.w + x];
-      if (a <= 0) continue;
-      final i = (r.y0 + y) * W + r.x0 + x;
-      dst[i] += (v[y * r.w + x] - dst[i]) * a.clamp(0.0, 1.0);
-    }
-  }
-}
-
-void _beautyFace(Planes im, FaceInfo f, ParamMap p, double aspect) {
-  final W = im.w, H = im.h;
-  final fs = math.sqrt(math.pow(_fx(f, 454, W) - _fx(f, 234, W), 2) + math.pow(_fy(f, 454, H) - _fy(f, 234, H), 2));
+void _careFace(Planes im, FaceInfo f, ParamMap p, double aspect) {
+  final W = im.w, H = im.h, fs = faceSize(f, W, H);
   if (fs < 24) return;
-  final frontal = f.frontal(aspect);
-
-  // Khung làm việc quanh mặt.
-  var x0 = W.toDouble(), y0 = H.toDouble(), x1 = 0.0, y1 = 0.0;
-  for (final i in faceOval) {
-    x0 = math.min(x0, _fx(f, i, W));
-    x1 = math.max(x1, _fx(f, i, W));
-    y0 = math.min(y0, _fy(f, i, H));
-    y1 = math.max(y1, _fy(f, i, H));
-  }
-  final pad = fs * .25;
-  final r = _Region((x0 - pad).floor().clamp(0, W - 1), (y0 - pad).floor().clamp(0, H - 1), 0, 0);
-  final rw = ((x1 + pad).ceil().clamp(0, W) - r.x0), rh = ((y1 + pad).ceil().clamp(0, H) - r.y0);
-  if (rw < 8 || rh < 8) return;
-  final reg = _Region(r.x0, r.y0, rw, rh);
-  final n = rw * rh;
+  final reg = Region.of(f, faceOval, W, H, fs * .1);
+  if (reg == null || reg.w < 8 || reg.h < 8) return;
+  final rw = reg.w, rh = reg.h, n = reg.n;
 
   // Mặt nạ da: hình mặt trừ mắt, mày, môi.
-  final skin = Float32List(n);
-  _poly(skin, reg, f, faceOval, W, H);
-  final holes = Float32List(n);
+  final skin = Float32List(n), holes = Float32List(n);
+  fillFace(skin, reg, f, faceOval, W, H);
   for (final part in [eyeLeft, eyeRight, browLeft, browRight, lipsOuter]) {
-    _poly(holes, reg, f, part, W, H);
+    fillFace(holes, reg, f, part, W, H);
   }
   final holesGrown = boxBlur(holes, rw, rh, math.max(1, (fs * .02).round()));
   for (var i = 0; i < n; i++) {
     skin[i] *= holesGrown[i] > .02 ? 0 : 1;
   }
-  final ch = [_crop(im.r, W, reg), _crop(im.g, W, reg), _crop(im.b, W, reg)];
+  final ch = [for (final c in im.ch) reg.crop(c, W)];
   // Chỉ giữ điểm có màu gần màu da (loại kính, tóc, râu, bóng tối gắt).
   _skinColorGate(skin, ch, n);
   final skinSoft = gaussBlur(skin, rw, rh, fs * .02);
-
-  // 1. Khuyết điểm tự động.
-  if (_p(p, 'blemish.auto') > 0) {
-    final sens = _p(p, 'blemish.sensitivity', 50) / 100;
+  Float32List light() {
     final y = Float32List(n);
     for (var i = 0; i < n; i++) {
       y[i] = .299 * ch[0][i] + .587 * ch[1][i] + .114 * ch[2][i];
     }
-    final yb = gaussBlur(y, rw, rh, fs * .03);
-    final rb = gaussBlur(ch[0], rw, rh, fs * .03);
-    final spot = Float32List(n);
-    final darkThr = .055 - .035 * sens, redThr = .07 - .045 * sens;
-    final dark = _p(p, 'blemish.acne', 1) > 0 || _p(p, 'blemish.marks', 1) > 0;
-    final red = _p(p, 'blemish.red', 1) > 0 || _p(p, 'blemish.acne', 1) > 0;
+    return y;
+  }
+
+  // 1. Bóng dầu: phần sáng vượt hẳn da xung quanh được hạ xuống và trả lại màu da.
+  final shine = _p(p, 'blemish.shine') / 100;
+  if (shine > 0) {
+    final y = light(), low = [for (final c in ch) gaussBlur(c, rw, rh, fs * .11)], near = fineBlur(y, rw, rh, math.max(.8, fs * .012));
     for (var i = 0; i < n; i++) {
-      if (skin[i] < .5) continue;
-      var s = 0.0;
-      if (dark) s = math.max(s, smoothstep(darkThr, darkThr * 1.8, yb[i] - y[i]));
-      if (red) {
-        final redness = (ch[0][i] - (ch[1][i] + ch[2][i]) / 2) - (rb[i] - yb[i]);
-        s = math.max(s, smoothstep(redThr, redThr * 1.8, redness));
-      }
-      spot[i] = s;
-    }
-    final spotGrown = gaussBlur(boxBlur(spot, rw, rh, math.max(1, (fs * .012).round())), rw, rh, fs * .006);
-    for (var i = 0; i < n; i++) {
-      spotGrown[i] = (spotGrown[i] * 3).clamp(0.0, 1.0) * skinSoft[i];
-    }
-    for (var c = 0; c < 3; c++) {
-      final base = gaussBlur(ch[c], rw, rh, fs * .03), fine = gaussBlur(ch[c], rw, rh, math.max(.8, fs * .003));
-      final healed = Float32List(n);
-      for (var i = 0; i < n; i++) {
-        healed[i] = base[i] + (ch[c][i] - fine[i]);
-      }
-      for (var i = 0; i < n; i++) {
-        ch[c][i] += (healed[i] - ch[c][i]) * spotGrown[i];
+      final a = skinSoft[i] * shine;
+      if (a <= .004) continue;
+      final ly = .299 * low[0][i] + .587 * low[1][i] + .114 * low[2][i], over = near[i] - ly - .015;
+      if (over <= 0) continue;
+      final to = math.max(.05, y[i] - over * .82), k = to / math.max(.05, ly), t = smoothstep(0, .12, over) * .75;
+      for (var c = 0; c < 3; c++) {
+        final v = ch[c][i] * to / math.max(.05, y[i]);
+        ch[c][i] += (v + (low[c][i] * k - v) * t - ch[c][i]) * a;
       }
     }
   }
 
-  // 2. Làm mịn và đều màu da.
+  // 2. Nếp nhăn: chỉ nâng các rãnh sẫm hẹp lên bằng da hai bên, kết cấu mịn trên da giữ nguyên.
+  final wrinkles = _p(p, 'blemish.wrinkles') / 100;
+  if (wrinkles > 0) {
+    final y = light();
+    // Cổng màu ở trên có thể loại cả rãnh nhăn sâu: lấp lại bằng vùng da quanh nó.
+    final around = gaussBlur(skin, rw, rh, fs * .03);
+    for (final (thin, wide, much) in const [(.005, .015, .45), (.009, .032, .8)]) {
+      final a = fineBlur(y, rw, rh, math.max(.6, fs * thin)), b = fineBlur(y, rw, rh, math.max(1.2, fs * wide));
+      for (var i = 0; i < n; i++) {
+        final m = holesGrown[i] > .02 ? 0.0 : smoothstep(.3, .75, around[i]);
+        if (m <= .01) continue;
+        final d = b[i] - a[i];
+        // Rãnh thì nâng nhiều, gờ sáng cạnh rãnh thì hạ nhẹ.
+        final add = (d > 0 ? d : d * .35) * much * m * wrinkles, k = (y[i] + add) / math.max(.03, y[i]);
+        for (final c in ch) {
+          c[i] = (c[i] * k).clamp(0.0, 1.0);
+        }
+        y[i] += add;
+      }
+    }
+  }
+
+  // 3. Làm mịn và đều màu da.
   final smooth = _p(p, 'skin.smooth') / 100, pores = _p(p, 'skin.pores') / 100, even = _p(p, 'skin.even') / 100;
   // Kéo riêng Làm mịn / Làm đều màu (Cường độ = 0) vẫn có tác dụng.
-  final amount = math.max(_p(p, 'skin.amount') / 100, math.max(smooth, even * .8)), wrinkles = _p(p, 'blemish.wrinkles') / 100;
-  if (amount > 0 || wrinkles > 0) {
-    final rad = math.max(2, (fs * .018 * (.5 + smooth * 1.3 + wrinkles * .5)).round());
-    final eps = math.pow(.015 + .1 * smooth + .03 * wrinkles, 2).toDouble();
+  final amount = math.max(_p(p, 'skin.amount') / 100, math.max(smooth, even * .8));
+  if (amount > 0) {
+    final rad = math.max(2, (fs * .018 * (.5 + smooth * 1.3)).round());
+    final eps = math.pow(.015 + .1 * smooth, 2).toDouble();
     final keep = (.35 - .15 * smooth + pores * .45).clamp(0.0, 1.0);
-    final a = math.min(1.0, amount + wrinkles * .6);
-    final alpha = Float32List(n);
-    for (var i = 0; i < n; i++) {
-      alpha[i] = skinSoft[i] * a;
-    }
+    final a = math.min(1.0, amount);
     var sw = 0.0;
-    final mean = [0.0, 0.0, 0.0];
     for (var i = 0; i < n; i++) {
       sw += skin[i];
     }
@@ -355,65 +315,62 @@ void _beautyFace(Planes im, FaceInfo f, ParamMap p, double aspect) {
         sm[i] += (ch[c][i] - fine[i]) * keep;
       }
       if (even > 0 && sw > 0) {
+        var mean = 0.0;
         for (var i = 0; i < n; i++) {
-          mean[c] += sm[i] * skin[i];
+          mean += sm[i] * skin[i];
         }
-        mean[c] /= sw;
+        mean /= sw;
         final low = gaussBlur(sm, rw, rh, fs * .08);
         for (var i = 0; i < n; i++) {
-          sm[i] += (mean[c] - low[i]) * .35 * even * skinSoft[i];
+          sm[i] += (mean - low[i]) * .35 * even * skinSoft[i];
         }
       }
       for (var i = 0; i < n; i++) {
-        ch[c][i] += (sm[i] - ch[c][i]) * alpha[i];
+        ch[c][i] += (sm[i] - ch[c][i]) * skinSoft[i] * a;
       }
     }
   }
 
-  // 3. Quầng thâm mắt: nâng sáng vùng dưới mắt về độ sáng của má.
+  // 4. Quầng thâm mắt: nâng sáng vùng dưới mắt về độ sáng của má.
   final bags = _p(p, 'blemish.eyeBags') / 100;
-  if (bags > 0 && frontal) {
-    final under = Float32List(n);
-    for (final lid in [lidLowerRight, lidLowerLeft]) {
-      final xs = [for (final i in lid) _fx(f, i, W) - reg.x0];
-      final ys = [for (final i in lid) _fy(f, i, H) - reg.y0];
-      fillPolygon(under, rw, rh, [...xs, ...xs.reversed], [...ys, ...ys.reversed.map((v) => v + fs * .07)]);
-    }
-    final m = gaussBlur(under, rw, rh, fs * .025);
-    var cheek = [0.0, 0.0, 0.0];
-    var cn = 0;
-    for (final ci in [205, 425]) {
-      final cx = (_fx(f, ci, W) - reg.x0).round(), cy = (_fy(f, ci, H) - reg.y0).round();
-      for (var dy = -3; dy <= 3; dy++) {
-        for (var dx = -3; dx <= 3; dx++) {
-          final xx = (cx + dx).clamp(0, rw - 1), yy = (cy + dy).clamp(0, rh - 1);
+  if (bags > 0 && f.frontal(aspect)) {
+    for (final (lid, cheek) in const [(lidLowerRight, 205), (lidLowerLeft, 425)]) {
+      final under = Float32List(n);
+      final xs = [for (final i in lid) f.u(i) * W - reg.x0], ys = [for (final i in lid) f.v(i) * H - reg.y0];
+      fillPolygon(under, rw, rh, [...xs, ...xs.reversed], [...ys, ...ys.reversed.map((v) => v + fs * .085)]);
+      final m = gaussBlur(under, rw, rh, fs * .022);
+      // Má cùng bên: mặt sáng lệch một phía vẫn đúng.
+      final want = [0.0, 0.0, 0.0];
+      final cx = (f.u(cheek) * W - reg.x0).round(), cy = (f.v(cheek) * H - reg.y0).round(), s = math.max(2, (fs * .025).round());
+      var cn = 0;
+      for (var dy = -s; dy <= s; dy++) {
+        for (var dx = -s; dx <= s; dx++) {
+          final i = (cy + dy).clamp(0, rh - 1) * rw + (cx + dx).clamp(0, rw - 1);
           for (var c = 0; c < 3; c++) {
-            cheek[c] += ch[c][yy * rw + xx];
+            want[c] += ch[c][i];
           }
           cn++;
         }
       }
-    }
-    cheek = [for (final v in cheek) v / cn];
-    final cy = .299 * cheek[0] + .587 * cheek[1] + .114 * cheek[2];
-    for (var i = 0; i < n; i++) {
-      final a = m[i] * bags * .8;
-      if (a <= 0) continue;
-      final y = .299 * ch[0][i] + .587 * ch[1][i] + .114 * ch[2][i];
-      final lift = math.max(0.0, cy - y);
       for (var c = 0; c < 3; c++) {
-        ch[c][i] += (lift + (cheek[c] - cy) - (ch[c][i] - y)) * a * .7;
+        want[c] /= cn;
+      }
+      final low = [for (final c in ch) gaussBlur(c, rw, rh, fs * .02)];
+      for (var i = 0; i < n; i++) {
+        final a = m[i] * bags * .85 * (1 - holes[i]);
+        if (a <= .004) continue;
+        for (var c = 0; c < 3; c++) {
+          // Bù phần thiếu của tầng màu thấp, giữ nguyên chi tiết da mỏng dưới mắt.
+          final lack = want[c] - low[c][i];
+          ch[c][i] += (lack > 0 ? lack : lack * .25) * a * .8;
+        }
       }
     }
   }
 
-  // 4. Trang điểm (chỉ khi mặt đủ thẳng).
-  if (frontal) _makeup(ch, reg, f, p, W, H, fs, skinSoft);
-
-  final ones = Float32List(n)..fillRange(0, n, 1);
-  _blendBack(im.r, W, reg, ch[0], ones);
-  _blendBack(im.g, W, reg, ch[1], ones);
-  _blendBack(im.b, W, reg, ch[2], ones);
+  for (var c = 0; c < 3; c++) {
+    reg.put(im.ch[c], W, ch[c]);
+  }
 }
 
 void _skinColorGate(Float32List skin, List<Float32List> ch, int n) {
@@ -439,263 +396,6 @@ void _skinColorGate(Float32List skin, List<Float32List> ch, int n) {
     final w = math.exp(-dc * dc / (2 * .045 * .045)) * math.exp(-math.max(0.0, -dy - .35) * 6);
     skin[i] *= w.clamp(0.0, 1.0);
   }
-}
-
-List<double> _rgb(int c) => [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255];
-
-void _makeup(List<Float32List> ch, _Region reg, FaceInfo f, ParamMap p, int W, int H, double fs, Float32List skinSoft) {
-  final rw = reg.w, rh = reg.h, n = rw * rh;
-  final manual = _p(p, 'makeup.mode') > 0;
-  double amt(String part) => _p(p, 'makeup.$part') / 100;
-  List<double> col(String part) => _rgb(makeupSwatches[_p(p, 'makeup.c_$part', 1).round().clamp(0, makeupSwatches.length - 1)]);
-
-  late double lipA, blushA, browA, eyeA, contourA;
-  late List<double> lipC, blushC, eyeC;
-  var gloss = _p(p, 'makeup.gloss', 30) / 100, natural = .5;
-  if (manual) {
-    lipA = amt('lip');
-    blushA = amt('blush');
-    browA = amt('brow');
-    eyeA = amt('eye');
-    contourA = amt('contour');
-    lipC = col('lip');
-    blushC = col('blush');
-    eyeC = col('eye');
-  } else {
-    if (!p.containsKey('makeup.look')) return;
-    final k = _p(p, 'makeup.autoAmount', 50) / 50;
-    natural = _p(p, 'makeup.natural', 70) / 100;
-    final l = makeupLooks[_p(p, 'makeup.look').round().clamp(0, makeupLooks.length - 1)];
-    lipC = _rgb(l.$1);
-    lipA = l.$2 * k;
-    blushC = _rgb(l.$3);
-    blushA = l.$4 * k;
-    browA = l.$5 * k;
-    eyeC = _rgb(l.$6);
-    eyeA = l.$7 * k;
-    contourA = l.$8 * k;
-    gloss = .3;
-  }
-
-  // Son môi: giữ độ sáng (nếp môi), thay sắc màu.
-  if (lipA > 0) {
-    final m = Float32List(n);
-    _poly(m, reg, f, lipsOuter, W, H);
-    _poly(m, reg, f, lipsInner, W, H, value: 0);
-    final ms = gaussBlur(m, rw, rh, math.max(.8, fs * .006));
-    final ty = .299 * lipC[0] + .587 * lipC[1] + .114 * lipC[2];
-    final y = Float32List(n);
-    for (var i = 0; i < n; i++) {
-      y[i] = .299 * ch[0][i] + .587 * ch[1][i] + .114 * ch[2][i];
-    }
-    final yb = gaussBlur(y, rw, rh, fs * .01);
-    for (var i = 0; i < n; i++) {
-      final a = ms[i] * lipA.clamp(0.0, 1.0);
-      if (a <= 0) continue;
-      final keepY = natural * .6 + .4;
-      final ny = y[i] * keepY + ty * (1 - keepY);
-      final hi = math.max(0.0, y[i] - yb[i]) * gloss * 2.5;
-      for (var c = 0; c < 3; c++) {
-        final target = (lipC[c] - ty) + ny + hi;
-        ch[c][i] += (target - ch[c][i]) * a;
-      }
-    }
-  }
-
-  // Má hồng.
-  if (blushA > 0) {
-    final m = Float32List(n);
-    for (final ci in [205, 425]) {
-      stampCircle(m, rw, rh, _fx(f, ci, W) - reg.x0, _fy(f, ci, H) - reg.y0, fs * .11, soft: 1);
-    }
-    final ms = gaussBlur(m, rw, rh, fs * .04);
-    for (var i = 0; i < n; i++) {
-      final a = ms[i] * skinSoft[i] * blushA * .9;
-      if (a <= 0) continue;
-      for (var c = 0; c < 3; c++) {
-        final v = ch[c][i];
-        ch[c][i] = v + (v * blushC[c] * 1.15 - v) * a + (blushC[c] - v) * a * .2;
-      }
-    }
-  }
-
-  // Kẻ mày: tô đậm phần mày (giữ sợi lông nhờ hòa theo độ tối gốc).
-  if (browA > 0) {
-    final m = Float32List(n);
-    _poly(m, reg, f, browLeft, W, H);
-    _poly(m, reg, f, browRight, W, H);
-    final ms = gaussBlur(m, rw, rh, math.max(.8, fs * .008));
-    const brow = [.23, .17, .14];
-    for (var i = 0; i < n; i++) {
-      final a = ms[i] * browA * .6;
-      if (a <= 0) continue;
-      for (var c = 0; c < 3; c++) {
-        ch[c][i] += (ch[c][i] * brow[c] / .2 * .6 - ch[c][i]) * a;
-      }
-    }
-  }
-
-  // Phấn mắt: vùng mí trên, kéo lên về phía mày.
-  if (eyeA > 0) {
-    final m = Float32List(n);
-    for (final lid in [lidUpperRight, lidUpperLeft]) {
-      final xs = [for (final i in lid) _fx(f, i, W) - reg.x0];
-      final ys = [for (final i in lid) _fy(f, i, H) - reg.y0];
-      fillPolygon(m, rw, rh, [...xs, ...xs.reversed], [...ys, ...ys.reversed.map((v) => v - fs * .06)]);
-    }
-    for (final e in [eyeLeft, eyeRight]) {
-      _poly(m, reg, f, e, W, H, value: 0);
-    }
-    final ms = gaussBlur(m, rw, rh, fs * .015);
-    for (var i = 0; i < n; i++) {
-      final a = ms[i] * eyeA * .6;
-      if (a <= 0) continue;
-      for (var c = 0; c < 3; c++) {
-        ch[c][i] += (ch[c][i] * eyeC[c] * 1.1 - ch[c][i]) * a;
-      }
-    }
-  }
-
-  // Tạo khối: tối nhẹ dưới gò má và hai bên hàm.
-  if (contourA > 0) {
-    final m = Float32List(n);
-    for (final ci in [147, 376, 136, 365]) {
-      stampCircle(m, rw, rh, _fx(f, ci, W) - reg.x0, _fy(f, ci, H) - reg.y0, fs * .09, soft: 1);
-    }
-    final ms = gaussBlur(m, rw, rh, fs * .04);
-    for (var i = 0; i < n; i++) {
-      final a = ms[i] * skinSoft[i] * contourA * .25;
-      if (a <= 0) continue;
-      ch[0][i] *= 1 - a * .9;
-      ch[1][i] *= 1 - a;
-      ch[2][i] *= 1 - a * 1.05;
-    }
-  }
-}
-
-// ── Nắn dáng ──
-
-Planes _reshape(Planes im, ParamMap p, List<FaceInfo> faces, PoseInfo? pose, double aspect) {
-  final faceK = _p(p, 'shape.face') / 100, jawK = _p(p, 'shape.jaw') / 100, eyeK = _p(p, 'shape.eyes') / 100;
-  final slim = _p(p, 'shape.slim') / 100, waist = _p(p, 'shape.waist') / 100, legs = _p(p, 'shape.legs') / 100;
-  final keepBg = _p(p, 'shape.keepBg', 40) / 100;
-  final W = im.w, H = im.h;
-  final hasFace = faces.isNotEmpty && (faceK != 0 || jawK != 0 || eyeK != 0);
-  final hasBody = pose != null && (slim != 0 || waist != 0);
-  if (!hasFace && !hasBody && (pose == null || legs == 0)) return im;
-
-  final dx = Float32List(W * H), dy = Float32List(W * H);
-
-  // Mặt: kéo hàm/má vào tâm, phóng to mắt.
-  if (hasFace) {
-    for (final f in faces) {
-      if (!f.frontal(aspect)) continue;
-      final fs = math.sqrt(math.pow((f.u(454) - f.u(234)) * W, 2) + math.pow((f.v(454) - f.v(234)) * H, 2));
-      final cx = (f.u(1) + f.u(152)) / 2 * W, cy = (f.v(1) + f.v(152)) / 2 * H;
-      final rad = fs * .2;
-      void push(double px, double py, double k) {
-        final vx = cx - px, vy = cy - py, len = math.sqrt(vx * vx + vy * vy) + 1e-6;
-        final mx = vx / len * fs * .06 * k, my = vy / len * fs * .06 * k;
-        final x0 = (px - rad * 3).floor().clamp(0, W - 1), x1 = (px + rad * 3).ceil().clamp(0, W - 1);
-        final y0 = (py - rad * 3).floor().clamp(0, H - 1), y1 = (py + rad * 3).ceil().clamp(0, H - 1);
-        for (var y = y0; y <= y1; y++) {
-          for (var x = x0; x <= x1; x++) {
-            final d2 = (x - px) * (x - px) + (y - py) * (y - py);
-            final wgt = math.exp(-d2 / (2 * rad * rad));
-            dx[y * W + x] -= mx * wgt;
-            dy[y * W + x] -= my * wgt;
-          }
-        }
-      }
-
-      for (final i in [...jawRight, ...jawLeft, 93, 323]) {
-        push(f.u(i) * W, f.v(i) * H, faceK * .7);
-      }
-      for (final i in [172, 136, 150, 149, 397, 365, 379, 378]) {
-        push(f.u(i) * W, f.v(i) * H, jawK * .8);
-      }
-      if (eyeK != 0) {
-        for (final e in [eyeLeft, eyeRight]) {
-          var ex = 0.0, ey = 0.0;
-          for (final i in e) {
-            ex += f.u(i) * W;
-            ey += f.v(i) * H;
-          }
-          ex /= e.length;
-          ey /= e.length;
-          final r = fs * .12;
-          final x0 = (ex - r).floor().clamp(0, W - 1), x1 = (ex + r).ceil().clamp(0, W - 1);
-          final y0 = (ey - r).floor().clamp(0, H - 1), y1 = (ey + r).ceil().clamp(0, H - 1);
-          for (var y = y0; y <= y1; y++) {
-            for (var x = x0; x <= x1; x++) {
-              final ox = x - ex, oy = y - ey, d = math.sqrt(ox * ox + oy * oy);
-              final k = math.pow((1 - d / r).clamp(0.0, 1.0), 2) * eyeK * .3;
-              dx[y * W + x] -= ox * k;
-              dy[y * W + x] -= oy * k;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Thân: co ngang về trục người, mạnh ở eo.
-  if (hasBody) {
-    final sx = (pose.u(11) + pose.u(12)) / 2 * W, sy = (pose.v(11) + pose.v(12)) / 2 * H;
-    final hx = (pose.u(23) + pose.u(24)) / 2 * W, hy = (pose.v(23) + pose.v(24)) / 2 * H;
-    final ax = (pose.u(27) + pose.u(28)) / 2 * W, ay = (pose.v(27) + pose.v(28)) / 2 * H;
-    final torso = math.max(8.0, hy - sy), waistY = sy + torso * .65;
-    final bodyW = math.max(8.0, (pose.u(11) - pose.u(12)).abs() * W);
-    final mask = gaussBlur(pose.mask, pose.mw, pose.mh, math.max(1.0, bodyW / 4 * (1 - keepBg * .7) * pose.mw / W));
-    final top = sy - torso * .3, bottom = math.max(ay, hy) + torso * .2;
-    for (var y = 0; y < H; y++) {
-      if (y < top || y > bottom) continue;
-      double cx;
-      if (y < hy) {
-        cx = sx + (hx - sx) * ((y - sy) / torso).clamp(0.0, 1.0);
-      } else {
-        cx = hx + (ax - hx) * ((y - hy) / math.max(1.0, ay - hy)).clamp(0.0, 1.0);
-      }
-      final edge = smoothstep(top, top + torso * .3, y.toDouble()) * (1 - smoothstep(bottom - torso * .3, bottom, y.toDouble()));
-      final wy = math.exp(-math.pow((y - waistY) / (torso * .2), 2));
-      final k = (slim * .14 + waist * .26 * wy) * edge;
-      if (k == 0) continue;
-      for (var x = 0; x < W; x++) {
-        final mv = sampleBilinear(mask, pose.mw, pose.mh, x / W * pose.mw - .5, y / H * pose.mh - .5);
-        final wgt = math.pow(mv, 1 + keepBg * 2).toDouble();
-        if (wgt < .01) continue;
-        dx[y * W + x] += (x - cx) * k * wgt;
-      }
-    }
-  }
-
-  var out = hasFace || hasBody ? remap(im, W, H, (x, y, o) {
-    final i = y * W + x;
-    o[0] = x + dx[i];
-    o[1] = y + dy[i];
-  }) : im;
-
-  // Kéo dài chân: giãn đoạn từ hông xuống mắt cá, ảnh cao thêm.
-  if (pose != null && legs != 0) {
-    final hy = (pose.v(23) + pose.v(24)) / 2 * H;
-    final fy = math.min(H - 1.0, math.max(pose.v(27), pose.v(28)) * H);
-    if (fy > hy + 8) {
-      final f = 1 + legs * .12;
-      final span = fy - hy, delta = span * (f - 1);
-      final oh = (H + delta).round();
-      out = remap(out, W, oh, (x, y, o) {
-        o[0] = x.toDouble();
-        if (y < hy) {
-          o[1] = y.toDouble();
-        } else if (y < hy + span * f) {
-          o[1] = hy + (y - hy) / f;
-        } else {
-          o[1] = y - delta;
-        }
-      });
-    }
-  }
-  return out;
 }
 
 // ── Chi tiết: giảm nhiễu, làm nét, kết cấu, độ rõ, khử sương ──
@@ -850,6 +550,25 @@ class Geometry {
     }
     final outW = ow.round().clamp(1, 100000), outH = oh.round().clamp(1, 100000);
     return Geometry._(iw, ih, outW, outH, x0 - fw / 2, y0 - fh / 2, zoom, math.cos(-angle), math.sin(-angle), rot90, flip, vert, horiz, sc, dist);
+  }
+
+  /// Một điểm (tâm điểm ảnh) trên ảnh ra lấy màu ở đâu trên ảnh vào.
+  (double, double) source(double x, double y) {
+    final u0 = (x + .5 + _x0) / _zoom, v0 = (y + .5 + _y0) / _zoom;
+    var u = u0 * _co - v0 * _si;
+    final v = u0 * _si + v0 * _co;
+    if (_flip) u = -u;
+    var (sx, sy) = switch (_rot90) { 1 => (v, -u), 2 => (-u, -v), 3 => (-v, u), _ => (u, v) };
+    sx /= _sc;
+    sy /= _sc;
+    sx *= 1 + _vert * .35 * (sy / h);
+    sy *= 1 + _horiz * .35 * (sx / w);
+    if (_dist != 0) {
+      final k = 1 - _dist * .15 * (sx * sx + sy * sy) / (w * w / 4 + h * h / 4);
+      sx *= k;
+      sy *= k;
+    }
+    return (sx + w / 2 - .5, sy + h / 2 - .5);
   }
 
   /// Vẽ các hàng [y0]..[y1) của ảnh ra, lấy mẫu song tuyến từ [src].

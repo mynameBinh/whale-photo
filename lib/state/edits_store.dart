@@ -4,7 +4,9 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../engine/ai/heal.dart';
 import '../engine/ai/inpaint.dart';
+import '../engine/ai/makeup.dart';
 import '../engine/filters.dart';
 import '../engine/pipeline.dart';
 
@@ -51,6 +53,8 @@ class EditsStore {
         if (x.curveG != null) 'curveG': x.curveG,
         if (x.curveB != null) 'curveB': x.curveB,
         if (x.texts.isNotEmpty) 'texts': [for (final t in x.texts) t.toJson()],
+        if (x.heals.isNotEmpty) 'heals': [for (final h in x.heals) h.toJson()],
+        if (x.paints.isNotEmpty) 'paints': [for (final s in x.paints) s.toJson()],
         if (x.match case final m?) 'match': m.toJson(),
         // Bộ lọc dựng sẵn được dựng lại từ preset.filter, chỉ lưu LUT nhập từ ngoài.
         if (x.lut case final l? when (params['preset.filter'] ?? 0) < 1)
@@ -64,6 +68,8 @@ class EditsStore {
   (ParamMap, Extras) fromJson(Map e) {
     List<List<double>> pts(dynamic v) => [for (final p in (v as List)) [for (final x in (p as List)) (x as num).toDouble()]];
     final params = <String, double>{for (final kv in (e['params'] as Map).entries) kv.key as String: (kv.value as num).toDouble()};
+    // Thông số của bản cũ nay không còn (trang điểm theo kiểu có sẵn, tự xóa mụn).
+    params.removeWhere((k, _) => const {'makeup.look', 'makeup.mode', 'makeup.autoAmount', 'makeup.natural', 'makeup.gloss', 'blemish.auto', 'blemish.sensitivity', 'blemish.acne', 'blemish.marks', 'blemish.red'}.contains(k));
     final x = Extras(
       curveRgb: e['curve'] == null ? null : pts(e['curve']),
       mixer: e['mixer'] == null ? null : pts(e['mixer']),
@@ -73,6 +79,8 @@ class EditsStore {
       curveB: e['curveB'] == null ? null : pts(e['curveB']),
       match: e['match'] == null ? null : MatchTransfer.fromJson(e['match'] as Map),
       texts: [for (final t in (e['texts'] as List? ?? const [])) TextItem.fromJson(t as Map)],
+      heals: [for (final h in (e['heals'] as List? ?? const [])) HealSpot.fromJson(h as List)],
+      paints: [for (final s in (e['paints'] as List? ?? const [])) PaintStroke.fromJson(s as Map)],
     );
     x.lut = filterLut((params['preset.filter'] ?? 0).round());
     // Thiếu một tệp dữ liệu thì bỏ riêng phần đó, giữ các chỉnh sửa khác.

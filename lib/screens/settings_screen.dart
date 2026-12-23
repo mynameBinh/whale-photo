@@ -10,6 +10,7 @@ import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/preset_panel.dart';
+import '../widgets/ic.dart';
 
 /// Cài đặt: chế độ giao diện, bộ theme, preset, xuất ảnh.
 class SettingsScreen extends StatefulWidget {
@@ -31,7 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       appBar: AppBar(
         backgroundColor: tk.panel,
         surfaceTintColor: Colors.transparent,
-        leading: IconButton(tooltip: 'Về trang chủ', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.arrow_back)),
+        leading: IconButton(tooltip: 'Về trang chủ', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Ic.arrowLeft)),
         title: Text('Cài đặt', style: serifTitle(context, size: 20)),
       ),
       body: Center(
@@ -76,7 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      Icon(Icons.palette_outlined, color: tk.accent),
+                      Icon(Ic.palette, color: tk.accent),
                       const SizedBox(width: 16),
                       const Expanded(child: Text('Màu chủ đạo', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
                       Text(th.preset.name, style: TextStyle(fontSize: 13.5, color: tk.muted)),
@@ -116,7 +117,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               elevation: 0,
               color: tk.panel,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: BorderSide(color: tk.border)),
-              child: ListTile(leading: const Icon(Icons.add), title: const Text('Nhập preset .xmp / LUT .cube'), onTap: () async {
+              child: ListTile(leading: const Icon(Ic.plus), title: const Text('Nhập preset .xmp / LUT .cube'), onTap: () async {
                 final n = await importLutFile(context);
                 if (n != null && context.mounted) showSereneMessage(context, n);
               }),
@@ -148,7 +149,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 String _modeName(ThemeMode m) => switch (m) { ThemeMode.light => 'Sáng', ThemeMode.dark => 'Tối', _ => 'Theo hệ thống' };
 
-IconData _modeIcon(ThemeMode m) => switch (m) { ThemeMode.light => Icons.light_mode_outlined, ThemeMode.dark => Icons.dark_mode_outlined, _ => Icons.brightness_auto_outlined };
+IconData _modeIcon(ThemeMode m) => switch (m) { ThemeMode.light => Ic.sun, ThemeMode.dark => Ic.moon, _ => Ic.circleHalfTilt };
 
 /// Bảng chọn chế độ hiển thị (giống Whale check-in): chọn xong tự đóng.
 Future<void> _pickMode(BuildContext context, ThemeController th) => showModalBottomSheet<void>(
@@ -172,7 +173,7 @@ Future<void> _pickMode(BuildContext context, ThemeController th) => showModalBot
                       leading: Icon(_modeIcon(m), color: th.mode == m ? tk.accent : tk.muted),
                       title: Text(_modeName(m), style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: m == ThemeMode.system ? const Text('Tự đổi sáng / tối theo máy') : null,
-                      trailing: th.mode == m ? Icon(Icons.check_circle, color: tk.accent) : null,
+                      trailing: th.mode == m ? Icon(Ic.checkCircleFill, color: tk.accent) : null,
                       onTap: () {
                         th.setMode(m);
                         Future.delayed(const Duration(milliseconds: 220), () {
@@ -208,7 +209,7 @@ class _Row extends StatelessWidget {
           Expanded(child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
           Text(value, style: TextStyle(fontSize: 13.5, color: tk.muted)),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right, color: tk.muted),
+          Icon(Ic.caretRight, color: tk.muted),
         ]),
       ),
     );
@@ -236,7 +237,7 @@ class _Solo extends StatelessWidget {
               width: 38,
               height: 38,
               decoration: BoxDecoration(color: preset.swatch, borderRadius: BorderRadius.circular(kRadius)),
-              child: on ? const Icon(Icons.check, color: Colors.white, size: 20) : null,
+              child: on ? const Icon(Ic.check, color: Colors.white, size: 20) : null,
             ),
           ),
         ),

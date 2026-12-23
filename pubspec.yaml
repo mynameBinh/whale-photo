@@ -38,10 +38,14 @@ flutter:
   assets:
     - assets/models/
     - assets/brand/
+    - assets/fonts/ICONS.txt
   shaders:
     - shaders/transition.frag
     - shaders/effect.frag
   fonts:
+    - family: WhaleIcons
+      fonts:
+        - asset: assets/fonts/WhaleIcons.ttf
     - family: WhaleSans
       fonts:
         - asset: assets/fonts/BeVietnamPro-SemiBold.ttf

@@ -181,6 +181,8 @@ class MediaSource {
     }
     _clearFrames();
     frames = FrameStore(path, dir, short: 540, quality: 5, cube: cube);
+    // Màn đã đóng trong lúc mở clip: không giữ lại gì.
+    if (_closed) _clearFrames();
     return first;
   }
 
