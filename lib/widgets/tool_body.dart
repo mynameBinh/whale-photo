@@ -1,4 +1,4 @@
-﻿import 'package:file_picker/file_picker.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -13,10 +13,10 @@ import 'crop_overlay.dart';
 import 'text_layer.dart';
 
 /// Nút phụ (bên phải) của từng công cụ: chấm điểm xám, chọn ảnh mẫu, bỏ chọn, tô vùng, đặt lại.
-Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t, {VoidCallback? onGrayPick}) async {
+Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t) async {
   switch (t.id) {
     case 'norm':
-      onGrayPick?.call();
+      s.grayPicking ? s.stopGrayPick() : await s.startGrayPick();
     case 'match':
       final r = await FilePicker.platform.pickFiles(type: FileType.image, allowCompression: false);
       final path = r?.files.single.path;
@@ -37,15 +37,12 @@ Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t, {VoidC
 /// Nội dung của một công cụ đang mở: nút hành động, điều khiển riêng, thanh trượt.
 /// Dùng chung cho panel Windows và bảng chỉnh trên mobile.
 class ToolBody extends StatefulWidget {
-  const ToolBody({super.key, required this.tool, this.compact = false, this.onGrayPick, this.panel = false});
+  const ToolBody({super.key, required this.tool, this.compact = false, this.panel = false});
   final ToolDef tool;
   final bool compact;
 
   /// Bảng công cụ kiểu điện thoại: chỉ phần điều khiển riêng (nút và thanh trượt do bảng lo).
   final bool panel;
-
-  /// Bật chế độ chấm điểm xám trên ảnh.
-  final VoidCallback? onGrayPick;
 
   @override
   State<ToolBody> createState() => _ToolBodyState();
@@ -56,7 +53,7 @@ class _ToolBodyState extends State<ToolBody> {
 
   ToolDef get t => widget.tool;
 
-  Future<void> _secondary(EditorState s) => runSecondary(context, s, t, onGrayPick: widget.onGrayPick);
+  Future<void> _secondary(EditorState s) => runSecondary(context, s, t);
 
   @override
   Widget build(BuildContext context) {
@@ -142,19 +139,32 @@ class _ToolBodyState extends State<ToolBody> {
         const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
         const SizedBox(width: 8),
       ],
-      Expanded(child: Text(text, style: TextStyle(fontSize: 12, color: tk.muted))),
+      Expanded(child: Text(text, maxLines: widget.panel ? 2 : null, overflow: widget.panel ? TextOverflow.ellipsis : null, style: TextStyle(fontSize: 12, color: tk.muted))),
     ]);
   }
 
   double _pv(EditorState s, String k, [double d = 0]) => s.photo?.params[k] ?? d;
 
-  Widget _wrap(List<Widget> chips) => Wrap(spacing: 6, runSpacing: 6, children: chips);
+  /// Bảng điện thoại: các lựa chọn nằm một hàng vuốt ngang, để bảng thấp và ít che ảnh.
+  Widget _wrap(List<Widget> chips) => widget.panel
+      ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [for (final c in chips) Padding(padding: const EdgeInsets.only(right: 6), child: c)]))
+      : Wrap(spacing: 6, runSpacing: 6, children: chips);
 
   List<Widget> _extras(BuildContext context, EditorState s, Color hue, int mode) {
     final tk = context.tk;
     switch (t.id) {
       case 'norm':
         final l = s.light;
+        if (widget.panel) {
+          return [
+            if (l != null && !s.grayPicking)
+              Row(children: [
+                Container(width: 16, height: 16, decoration: const BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(colors: [Color(0xFFFFF6E2), Color(0xFFF1C983)]))),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Ánh sáng ≈ ${l.kelvin}K · ${l.description}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: tk.muted))),
+              ]),
+          ];
+        }
         return [
           if (l != null)
             Container(
@@ -198,11 +208,8 @@ class _ToolBodyState extends State<ToolBody> {
             PickChip(label: label, selected: i == sel, onTap: () => s.setCropRatio(i)),
         ];
         return [
-          if (widget.panel)
-            SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [for (final c in chips) Padding(padding: const EdgeInsets.only(right: 6), child: c)]))
-          else
-            _wrap(chips),
-          Row(children: [
+          _wrap(chips),
+          if (!widget.panel) Row(children: [
             for (final (i, (icon, label, on)) in [
               (Icons.rotate_left, 'Xoay trái', () => s.rotateCrop(right: false)),
               (Icons.rotate_right, 'Xoay phải', () => s.rotateCrop(right: true)),
@@ -317,12 +324,12 @@ class _ToolBodyState extends State<ToolBody> {
       case 'erase':
         final hint = switch (mode) {
           _ when s.selecting => 'Đang tìm vật…',
-          0 => 'Chạm vào vật, hoặc khoanh quanh vật. Chạm lại để bỏ chọn; chọn được nhiều vật.',
+          0 => widget.panel ? 'Chạm hoặc khoanh quanh vật, chọn được nhiều vật.' : 'Chạm vào vật, hoặc khoanh quanh vật. Chạm lại để bỏ chọn; chọn được nhiều vật.',
           1 => 'Kéo cọ tô lên vật cần xóa (hợp với dây điện, vết bẩn).',
           _ => 'Kéo để tẩy bớt phần đã tô.',
         };
         return [
-          Text(hint, style: TextStyle(fontSize: 12.5, height: 1.45, color: tk.muted)),
+          if (!(widget.panel && (s.hasPick || s.canEraseAgain) && mode == 0 && !s.selecting)) Text(hint, style: TextStyle(fontSize: 12.5, height: 1.4, color: tk.muted)),
           if (mode == 0 && s.hasPick)
             _wrap([
               PickChip(label: 'Hẹp hơn', selected: false, enabled: s.canPickNarrower, onTap: s.pickNarrower),
@@ -399,11 +406,11 @@ class _ToolBodyState extends State<ToolBody> {
           Row(children: [
             for (final (i, (n, c)) in channels.indexed) ...[
               if (i > 0) const SizedBox(width: 6),
-              Expanded(child: PickChip(label: n, swatch: c, selected: i == _channel, onTap: () => setState(() => _channel = i))),
+              Expanded(child: PickChip(label: n, swatch: MediaQuery.sizeOf(context).width < 350 ? null : c, selected: i == _channel, onTap: () => setState(() => _channel = i))),
             ],
           ]),
           AspectRatio(
-            aspectRatio: widget.panel ? 1.7 : (widget.compact ? 1.35 : 1),
+            aspectRatio: widget.panel ? 2.05 : (widget.compact ? 1.35 : 1),
             child: _CurveEditor(
               points: pts,
               color: channels[_channel].$2,
@@ -413,7 +420,7 @@ class _ToolBodyState extends State<ToolBody> {
             ),
           ),
           Row(children: [
-            Expanded(child: Text('Chạm vào đường cong để thêm điểm và kéo. Kéo điểm ra ngoài khung hoặc chạm đúp để xóa.', style: TextStyle(fontSize: 12, height: 1.4, color: tk.muted))),
+            Expanded(child: Text(widget.panel ? 'Chạm để thêm điểm, chạm đúp để xóa.' : 'Chạm vào đường cong để thêm điểm và kéo. Kéo điểm ra ngoài khung hoặc chạm đúp để xóa.', style: TextStyle(fontSize: 12, height: 1.4, color: tk.muted))),
             TextButton(onPressed: () => s.updateExtras((e) => setCurve(e, Extras.identityCurve())), child: const Text('Đặt lại')),
           ]),
         ];

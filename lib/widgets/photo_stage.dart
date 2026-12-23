@@ -8,11 +8,15 @@ import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
 import 'crop_overlay.dart';
+import 'gray_pick.dart';
 import 'text_layer.dart';
 
 /// Khung ảnh đang chỉnh. Hỗ trợ xem gốc, so sánh trước/sau và chấm điểm xám.
 class PhotoStage extends StatefulWidget {
-  const PhotoStage({super.key, this.compare = false, this.grayPicking = false, this.onGrayPicked, this.holdToCompare = false, this.eraseMode = false, this.zoomable = false, this.textMode = false, this.localMode = false});
+  const PhotoStage({super.key, this.compare = false, this.grayPicking = false, this.holdToCompare = false, this.eraseMode = false, this.zoomable = false, this.textMode = false, this.localMode = false, this.inset = EdgeInsets.zero});
+
+  /// Chỗ chừa quanh ảnh cho bảng công cụ. Đổi giá trị thì ảnh lướt êm sang cỡ mới, luôn thấy trọn ảnh.
+  final EdgeInsets inset;
 
   /// Đang ở công cụ Chỉnh theo vùng: chạm / kéo để đặt vùng, hiện khung vùng.
   final bool localMode;
@@ -26,7 +30,6 @@ class PhotoStage extends StatefulWidget {
 
   /// Đang ở công cụ Xóa vật: hiện ảnh gốc + vùng chọn, chấm/tô trên ảnh.
   final bool eraseMode;
-  final VoidCallback? onGrayPicked;
 
   @override
   State<PhotoStage> createState() => _PhotoStageState();
@@ -38,6 +41,9 @@ class _PhotoStageState extends State<PhotoStage> {
   final _zoom = TransformationController();
   String? _zoomPath;
   Offset _tapAt = Offset.zero;
+
+  // Giữ nguyên ảnh đã giải mã khi đổi công cụ, để ảnh không chớp.
+  final _photoKey = GlobalKey();
 
   @override
   void dispose() {
@@ -52,33 +58,42 @@ class _PhotoStageState extends State<PhotoStage> {
       _zoomPath = path;
       _zoom.value = Matrix4.identity();
     }
-    final viewer = InteractiveViewer(
-      transformationController: _zoom,
-      minScale: 1,
-      maxScale: 8,
-      panEnabled: !widget.eraseMode && !widget.textMode && !widget.localMode,
-      clipBehavior: Clip.none,
-      child: child,
-    );
-    if (widget.eraseMode || widget.grayPicking || widget.textMode || widget.localMode) return viewer;
+    final own = widget.eraseMode || widget.grayPicking || widget.textMode || widget.localMode;
     return GestureDetector(
-      onDoubleTapDown: (d) => _tapAt = d.localPosition,
-      onDoubleTap: () {
-        if (_zoom.value.getMaxScaleOnAxis() > 1.01) {
-          _zoom.value = Matrix4.identity();
-        } else {
-          const k = 2.5;
-          _zoom.value = Matrix4.identity()
-            ..translateByDouble(-_tapAt.dx * (k - 1), -_tapAt.dy * (k - 1), 0, 1)
-            ..scaleByDouble(k, k, 1, 1);
-        }
-      },
-      child: viewer,
+      onDoubleTapDown: own ? null : (d) => _tapAt = d.localPosition,
+      onDoubleTap: own
+          ? null
+          : () {
+              if (_zoom.value.getMaxScaleOnAxis() > 1.01) {
+                _zoom.value = Matrix4.identity();
+              } else {
+                const k = 2.5;
+                _zoom.value = Matrix4.identity()
+                  ..translateByDouble(-_tapAt.dx * (k - 1), -_tapAt.dy * (k - 1), 0, 1)
+                  ..scaleByDouble(k, k, 1, 1);
+              }
+            },
+      child: InteractiveViewer(
+        transformationController: _zoom,
+        minScale: 1,
+        maxScale: 8,
+        panEnabled: !own,
+        clipBehavior: Clip.none,
+        child: child,
+      ),
     );
   }
 
+  // Lớp lề luôn ở ngoài cùng, giữ nguyên khi đổi công cụ nên chuyển động không bị ngắt giữa chừng.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedPadding(
+        padding: widget.inset,
+        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 340),
+        curve: Curves.easeOutCubic,
+        child: _content(context),
+      );
+
+  Widget _content(BuildContext context) {
     final s = context.watch<EditorState>();
     final tk = context.tk;
     final ph = s.photo;
@@ -95,10 +110,13 @@ class _PhotoStageState extends State<PhotoStage> {
       _zoomPath = null; // xong việc cắt thì về vừa màn hình
       return _cropStage(ph.rendered!);
     }
-    final after = s.showOriginal ? pv : (ph.rendered ?? pv);
+    final after = (s.showOriginal ? s.before : null) ?? ph.rendered ?? pv;
 
     return _zoomable(_stage(context, s, ph, pv, after), ph.path);
   }
+
+  /// Mọi công cụ đặt ảnh vào cùng một khung (lề bằng tay nắm của công cụ Cắt), nên mở công cụ nào ảnh cũng giữ nguyên cỡ.
+  Widget _fit({required Widget child}) => Padding(padding: const EdgeInsets.all(CropOverlay.reach), child: Center(child: child));
 
   /// Công cụ Cắt: cả ảnh với khung cắt kéo tay (tay nắm lấn ra ngoài mép ảnh).
   Widget _cropStage(RgbaImage im) => LayoutBuilder(builder: (context, c) {
@@ -110,7 +128,7 @@ class _PhotoStageState extends State<PhotoStage> {
             width: im.width * k + m * 2,
             height: im.height * k + m * 2,
             child: Stack(fit: StackFit.expand, children: [
-              Padding(padding: const EdgeInsets.all(m), child: RgbaImageView(image: im, fit: BoxFit.fill)),
+              Padding(padding: const EdgeInsets.all(m), child: RgbaImageView(key: _photoKey, image: im, fit: BoxFit.fill)),
               const CropOverlay(),
             ]),
           ),
@@ -119,15 +137,15 @@ class _PhotoStageState extends State<PhotoStage> {
 
   Widget _stage(BuildContext context, EditorState s, Photo ph, RgbaImage pv, RgbaImage after) {
     final tk = context.tk;
-    return Center(
+    return _fit(
       child: AspectRatio(
         aspectRatio: after.width / after.height,
         child: LayoutBuilder(builder: (context, c) {
-          Widget img = RgbaImageView(image: after, fit: BoxFit.fill);
+          Widget img = RgbaImageView(key: _photoKey, image: after, fit: BoxFit.fill);
           final sameSize = (ph.rendered ?? pv).width * pv.height == (ph.rendered ?? pv).height * pv.width;
           if (widget.compare && sameSize) {
             img = Stack(fit: StackFit.expand, children: [
-              RgbaImageView(image: ph.rendered ?? pv, fit: BoxFit.fill),
+              RgbaImageView(key: _photoKey, image: ph.rendered ?? pv, fit: BoxFit.fill),
               ClipRect(clipper: _LeftClip(_split), child: RgbaImageView(image: pv, fit: BoxFit.fill)),
               Positioned(
                 left: c.maxWidth * _split - 1,
@@ -187,18 +205,13 @@ class _PhotoStageState extends State<PhotoStage> {
               child: img,
             );
           }
+          if (widget.grayPicking) return GrayPickLayer(zoom: _zoom, child: img);
           return GestureDetector(
-            onTapUp: widget.grayPicking
-                ? (d) {
-                    s.pickGray(d.localPosition.dx / c.maxWidth, d.localPosition.dy / c.maxHeight);
-                    widget.onGrayPicked?.call();
-                  }
-                : null,
             onHorizontalDragUpdate: widget.compare ? (d) => setState(() => _split = (d.localPosition.dx / c.maxWidth).clamp(0.02, .98)) : null,
             onLongPressStart: widget.holdToCompare ? (_) => s.setShowOriginal(true) : null,
             onLongPressEnd: widget.holdToCompare ? (_) => s.setShowOriginal(false) : null,
             child: MouseRegion(
-              cursor: widget.grayPicking ? SystemMouseCursors.precise : (widget.compare ? SystemMouseCursors.resizeColumn : MouseCursor.defer),
+              cursor: widget.compare ? SystemMouseCursors.resizeColumn : MouseCursor.defer,
               child: DecoratedBox(
                 decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Color(0x40000000), blurRadius: 30, offset: Offset(0, 8))]),
                 child: img,
@@ -211,7 +224,7 @@ class _PhotoStageState extends State<PhotoStage> {
   }
 
   Widget _eraseStage(BuildContext context, EditorState s, Photo ph, RgbaImage pv) {
-    final base = ph.extras.patches.isEmpty ? pv : s.eraseBase;
+    final base = s.eraseBackdrop;
     if (ph.extras.patches.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) s.eraseView();
@@ -222,7 +235,7 @@ class _PhotoStageState extends State<PhotoStage> {
     });
     final mode = s.modeFor('erase');
     final brush = mode == 2 ? (ph.params['erase.eraser'] ?? 40) : (ph.params['erase.brush'] ?? 40);
-    return Center(
+    return _fit(
       child: AspectRatio(
         aspectRatio: pv.width / pv.height,
         child: LayoutBuilder(builder: (context, c) {
@@ -255,7 +268,7 @@ class _PhotoStageState extends State<PhotoStage> {
               onPanEnd: (_) => mode == 0 ? s.endStroke() : null,
               onPanCancel: () => mode == 0 ? s.endStroke() : null,
               child: Stack(fit: StackFit.expand, children: [
-                if (base == null) const Center(child: CircularProgressIndicator()) else RgbaImageView(image: base, fit: BoxFit.fill),
+                if (base == null) const Center(child: CircularProgressIndicator()) else RgbaImageView(key: _photoKey, image: base, fit: BoxFit.fill),
                 if (s.eraseOverlay != null) RgbaImageView(key: ValueKey(s.maskVersion), image: s.eraseOverlay, fit: BoxFit.fill),
                 if (mode != 0 && _cursor != null)
                   Positioned(

@@ -90,7 +90,7 @@ const tools = <ToolDef>[
   // ── Chỉnh ảnh ──
   ToolDef(
     id: 'norm', name: 'Chuẩn hóa ảnh gốc', short: 'Chuẩn hóa', group: ToolGroup.adjust, hue: hueNormalize, isAI: true, shortcut: '1',
-    secondary: 'Chấm điểm xám',
+    secondary: 'Hiện vùng xám',
     desc: 'Cân bằng trắng, phơi sáng, tương phản… cho ảnh (nhất là RAW) về chuẩn trước khi match màu.',
     sliders: [
       SliderDef('keep', 'Giữ không khí ánh sáng', min: 0, max: 100, def: 100, fmt: _p),
@@ -272,8 +272,8 @@ const tools = <ToolDef>[
   ),
   // ── Hiệu chỉnh ──
   ToolDef(
-    id: 'detail', name: 'Chi tiết', short: 'Chi tiết', group: ToolGroup.correct, englishName: 'Detail', primary: 'Tự giảm nhiễu',
-    desc: 'Làm nét và giảm nhiễu. Tự giảm nhiễu đo mức nhiễu của ảnh rồi đặt thanh trượt.',
+    id: 'detail', name: 'Chi tiết', short: 'Chi tiết', group: ToolGroup.correct, englishName: 'Detail',
+    desc: 'Làm nét và giảm nhiễu. Tự động đo mức nhiễu và độ nét của ảnh rồi đặt thanh trượt.',
     sliders: [
       SliderDef('sharpen', 'Độ nét', min: 0, max: 150, def: 40, fmt: _p),
       SliderDef('radius', 'Bán kính', min: 0.5, max: 3, def: 1, fmt: ValueFormat.decimal),

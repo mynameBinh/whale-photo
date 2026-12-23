@@ -12,6 +12,7 @@ import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/batch_progress.dart';
 import '../widgets/common.dart';
+import '../widgets/gray_pick.dart';
 import '../widgets/photo_stage.dart';
 import '../widgets/preset_panel.dart';
 import '../widgets/tool_body.dart';
@@ -34,7 +35,7 @@ class DesktopEditor extends StatefulWidget {
 }
 
 class _DesktopEditorState extends State<DesktopEditor> {
-  bool _compare = false, _grayPicking = false;
+  bool _compare = false;
   final _focus = FocusNode();
 
   @override
@@ -171,20 +172,22 @@ class _DesktopEditorState extends State<DesktopEditor> {
                             style: TextStyle(fontSize: 12, color: tk.muted),
                           ),
                         ),
-                        if (_grayPicking) Text('Nhấp vào vùng lẽ ra màu xám/trắng trên ảnh', style: TextStyle(fontSize: 12, color: hueNormalize.of(context), fontWeight: FontWeight.w600)),
                         if (s.busy) const Padding(padding: EdgeInsets.only(left: 12), child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))),
                       ]),
                     ),
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 6, 24, 18),
-                        child: PhotoStage(compare: _compare, grayPicking: _grayPicking, onGrayPicked: () => setState(() => _grayPicking = false), eraseMode: context.watch<EditorState>().eraseActive(desktop: true), textMode: context.watch<EditorState>().textActive(desktop: true), localMode: context.watch<EditorState>().localActive(desktop: true)),
+                        padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+                        child: Stack(children: [
+                          Positioned.fill(child: PhotoStage(compare: _compare, grayPicking: s.grayPicking, eraseMode: context.watch<EditorState>().eraseActive(desktop: true), textMode: context.watch<EditorState>().textActive(desktop: true), localMode: context.watch<EditorState>().localActive(desktop: true))),
+                          if (s.grayPicking) const Positioned(left: 0, right: 0, top: 4, child: Center(child: SizedBox(width: 460, child: GrayPickBar()))),
+                        ]),
                       ),
                     ),
                     _BatchStrip(onSync: () => _sync(s)),
                   ]),
                 ),
-                _ToolPanel(onGrayPick: () => setState(() => _grayPicking = true)),
+                const _ToolPanel(),
               ]),
             ),
             ]),
@@ -214,7 +217,7 @@ class _DesktopEditorState extends State<DesktopEditor> {
         IconButton(tooltip: 'Hoàn tác (Ctrl+Z)', onPressed: s.photo?.undo.isNotEmpty == true ? s.undo : null, icon: const Icon(Icons.undo)),
         IconButton(tooltip: 'Làm lại (Ctrl+Y)', onPressed: s.photo?.redo.isNotEmpty == true ? s.redoEdit : null, icon: const Icon(Icons.redo)),
         const SizedBox(width: 6),
-        Tooltip(message: 'Tự cân bằng trắng', child: FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Icons.auto_awesome, size: 17), label: const Text('Tự động'))),
+        Tooltip(message: 'Chuẩn hóa ảnh: cân trắng, phơi sáng, tương phản', child: FilledButton.tonalIcon(onPressed: s.photo == null || s.busy ? null : s.autoAll, icon: const Icon(Icons.auto_awesome, size: 17), label: const Text('Tự động'))),
         const Spacer(),
         OutlinedButton(
           style: ghost().copyWith(backgroundColor: WidgetStatePropertyAll(_compare ? tk.sunk : null), side: WidgetStatePropertyAll(BorderSide(color: _compare ? tk.accent : tk.border))),
@@ -345,8 +348,7 @@ class _Thumb extends StatelessWidget {
 
 /// Panel công cụ dạng xổ xuống, chia nhóm giống các tab trên mobile.
 class _ToolPanel extends StatelessWidget {
-  const _ToolPanel({required this.onGrayPick});
-  final VoidCallback onGrayPick;
+  const _ToolPanel();
 
   @override
   Widget build(BuildContext context) {
@@ -370,7 +372,7 @@ class _ToolPanel extends StatelessWidget {
           round: t.isAI,
           shortcut: t.shortcut,
           trailing: t.modes.isEmpty ? null : ModeToggle(labels: [for (final m in t.modes) m.label], selected: s.modeFor(t.id), onSelect: (m) => s.setMode(t.id, m)),
-          body: ToolBody(tool: t, onGrayPick: onGrayPick),
+          body: ToolBody(tool: t),
         ));
       }
       if (g == ToolGroup.adjust) {

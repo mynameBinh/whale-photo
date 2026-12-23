@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../color_science.dart';
+import '../image_io.dart';
 import '../pipeline.dart';
 import 'raster.dart';
 import 'spatial.dart';
@@ -261,4 +263,92 @@ void _tone(Planes im, ParamMap p, SkinMap map) {
       b[i] = (b0 + (b1 - b0) * al).clamp(0.0, 1.0);
     }
   }
+}
+
+/// Độ sáng (sRGB 0..1) của khuôn mặt lớn nhất, bỏ mắt, mày, môi.
+double? faceLight(RgbaImage img, Analysis a) {
+  if (a.faces.isEmpty) return null;
+  double size(FaceInfo f) => (f.u(454) - f.u(234)).abs() * (f.v(152) - f.v(10)).abs();
+  final f = a.faces.reduce((x, y) => size(y) > size(x) ? y : x);
+  final k = math.min(1.0, 420 / math.max(img.width, img.height));
+  final w = math.max(8, (img.width * k).round()), h = math.max(8, (img.height * k).round());
+  final m = Float32List(w * h);
+  void poly(List<int> idx, double v) => fillPolygon(m, w, h, [for (final i in idx) f.u(i) * w], [for (final i in idx) f.v(i) * h], value: v);
+  poly(faceOval, 1);
+  final ls = <double>[];
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      if (m[y * w + x] < .5) continue;
+      final o = ((y / k).floor().clamp(0, img.height - 1) * img.width + (x / k).floor().clamp(0, img.width - 1)) * 4;
+      ls.add((.2126 * img.pixels[o] + .7152 * img.pixels[o + 1] + .0722 * img.pixels[o + 2]) / 255);
+    }
+  }
+  if (ls.length < 12) return null;
+  ls.sort();
+  return ls[(ls.length * .6).floor()]; // hơi trên trung vị: bỏ mắt, mày, bóng cằm
+}
+
+/// "Tự động" của Màu da: đo da trong ảnh rồi mới chọn mức, da đẹp sẵn thì làm rất nhẹ.
+Map<String, double>? autoSkin(RgbaImage src, Analysis a) {
+  final img = shrink(src, 900);
+  final im = Planes.of(img);
+  final map = findSkin(im, a.faces, a.pose);
+  if (map == null || map.coverage < .002) return null;
+  final w = im.w, h = im.h, n = w * h;
+  final m = resizePlane(map.all, map.w, map.h, w, h);
+  final y = im.luma();
+  // Tầng kết cấu (lỗ chân lông, mụn nhỏ) và tầng loang màu, theo cỡ mặt.
+  final unit = math.max(12.0, map.unit * math.max(w, h));
+  final fine = boxBlur(y, w, h, math.max(1, (unit * .012).round())), mid = boxBlur(y, w, h, math.max(2, (unit * .05).round()));
+  final rr = boxBlur(im.r, w, h, math.max(2, (unit * .05).round())), gg = boxBlur(im.g, w, h, math.max(2, (unit * .05).round()));
+  var c = 0.0, sy = 0.0, tex = 0.0, sr = 0.0, sg = 0.0, sb = 0.0, q = 0.0, qq = 0.0;
+  for (var i = 0; i < n; i++) {
+    final k = m[i];
+    if (k < .7) continue;
+    c++;
+    sy += y[i];
+    final t = fine[i] - mid[i];
+    if (t.abs() < .08) tex += t * t; // bỏ sống mũi, cánh mũi, mép tóc
+    sr += toLinear(im.r[i]);
+    sg += toLinear(im.g[i]);
+    sb += toLinear(im.b[i]);
+    final red = rr[i] / math.max(.05, gg[i]);
+    q += red;
+    qq += red * red;
+  }
+  if (c < 60) return null;
+  final light = sy / c, rough = math.sqrt(tex / c), patch = math.sqrt(math.max(0, qq / c - (q / c) * (q / c)));
+  final lab = linToLab(sr / c, sg / c, sb / c);
+  final hue = math.atan2(lab[2], lab[1]) * 180 / math.pi; // da khỏe quanh 50–58°, vàng tái > 62°, đỏ < 42°
+  double r(double v, double a, double b) => v.clamp(a, b).roundToDouble();
+  return {
+    'skin.light': r((.66 - light) * 60 + 8, 4, 26),
+    'skin.rosy': r((hue - 50) * 1.3, 0, 20),
+    'skin.warm': r(hue < 42 ? (42 - hue) * 1.2 : (hue > 66 ? (66 - hue) * 1.2 : 0), -18, 16),
+    'skin.smooth': r(rough * 1100 + 15, 20, 50),
+    'skin.even': r(patch * 280 + 8, 14, 42),
+    'skin.pores': 10,
+  };
+}
+
+/// Gợi ý nắn mặt theo chính khuôn mặt: mặt đã thon, mắt đã to thì gần như để nguyên.
+Map<String, double> suggestShape(Analysis a, double aspect) {
+  double size(FaceInfo f) => (f.u(454) - f.u(234)).abs();
+  final f = a.faces.reduce((x, y) => size(y) > size(x) ? y : x);
+  double d(int i, int j) {
+    final x = (f.u(i) - f.u(j)) * aspect, y = f.v(i) - f.v(j);
+    return math.sqrt(x * x + y * y);
+  }
+
+  final tall = math.max(1e-6, d(10, 152)), wide = math.max(1e-6, d(234, 454));
+  // Tỉ lệ thường gặp: rộng/cao ≈ 0,84; hàm/gò má ≈ 0,80; mắt/mặt ≈ 0,205.
+  final face = wide / tall, jaw = d(172, 397) / wide, eye = (d(33, 133) + d(263, 362)) / 2 / wide;
+  // Mặt nghiêng thì số đo không còn đúng: làm nhẹ theo mức chung.
+  final front = f.yaw(aspect).abs() < .25 ? 1.0 : 0.0;
+  double r(double v, double lo, double hi) => v.clamp(lo, hi).roundToDouble();
+  return {
+    'shape.face': r(12 + front * (face - .84) * 130, 4, 26),
+    'shape.jaw': r(10 + front * (jaw - .8) * 180, 3, 28),
+    'shape.eyes': r(8 + front * (.205 - eye) * 300, 2, 18),
+  };
 }

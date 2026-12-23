@@ -259,7 +259,9 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
 
     return Scaffold(
       backgroundColor: tk.bg,
+      // Bảng bên dưới tự kéo màu xuống sát mép máy.
       body: SafeArea(
+        bottom: wide,
         child: Column(children: [
           SizedBox(
             height: 54,
@@ -293,7 +295,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
                   ])
                 : Column(children: [
                     Expanded(child: preview),
-                    SizedBox(height: 300, child: panel),
+                    SizedBox(height: 300 + bottomGap(context), child: panel),
                   ]),
           ),
         ]),
@@ -448,7 +450,7 @@ class _Panel extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: EdgeInsets.fromLTRB(12, 0, 12, 10 + (MediaQuery.sizeOf(context).width >= 900 ? 0 : bottomGap(context))),
           child: Container(
             height: 64,
             decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(32)),

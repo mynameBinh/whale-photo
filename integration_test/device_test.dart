@@ -11,9 +11,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:serene/engine/ai/models.dart';
 import 'package:serene/engine/ai/raster.dart';
 import 'package:serene/engine/ai/select.dart';
+import 'package:serene/engine/auto.dart';
+import 'package:serene/engine/color_science.dart';
 import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/photo_file.dart';
 import 'package:serene/engine/pipeline.dart';
+import 'package:serene/engine/white_balance.dart';
 import 'package:serene/video/exporter.dart';
 import 'package:serene/video/ffmpeg.dart';
 import 'package:serene/video/project_store.dart';
@@ -61,6 +64,34 @@ void main() {
       diff += (out.pixels[i] - pv.pixels[i]).abs();
     }
     expect(diff / (640 * 60 * 4), greaterThan(2));
+  });
+
+  testWidgets('nhận ánh sáng: ảnh ám vàng được đưa về trắng, tìm ra vùng xám', (t) async {
+    final net = await LightNet.load();
+    expect(net, isNotNull, reason: 'phải nạp được light_net.bin trong app');
+    // Phòng tường xám, tủ gỗ, chậu cây dưới đèn vàng.
+    const refl = [[.45, .45, .45], [.75, .75, .75], [.28, .14, .06], [.06, .13, .03]], lamp = [1.0, .78, .5];
+    final px = Uint8List(400 * 300 * 4);
+    for (var y = 0; y < 300; y++) {
+      for (var x = 0; x < 400; x++) {
+        final c = refl[y < 200 ? (x < 280 ? 0 : 1) : (x < 200 ? 2 : 3)], shade = .8 + .2 * x / 400, o = (y * 400 + x) * 4;
+        for (var k = 0; k < 3; k++) {
+          px[o + k] = (toSrgb(c[k] * lamp[k] * shade) * 255).round();
+        }
+        px[o + 3] = 255;
+      }
+    }
+    final room = RgbaImage(400, 300, px);
+    final sw = Stopwatch()..start();
+    final e = await compute(measureLight, (room, net));
+    debugPrint('đo ánh sáng ${sw.elapsedMilliseconds} ms: ${autoWhiteBalance(e)}');
+    final out = ColorPipeline(autoWhiteBalance(e).map((k, v) => MapEntry('norm.$k', v)), Extras()).render(room);
+    int cast(RgbaImage im) => (im.pixels[(100 * 400 + 100) * 4] - im.pixels[(100 * 400 + 100) * 4 + 2]).abs();
+    debugPrint('tường lệch đỏ–lam: trước ${cast(room)}, sau ${cast(out)}');
+    expect(cast(out), lessThan(cast(room) * .4));
+    final g = findGray((room, e));
+    debugPrint('vùng xám ${(g.share * 100).round()}% ảnh');
+    expect(g.share, inInclusiveRange(.4, .8)); // tường là hai phần ba ảnh
   });
 
   testWidgets('làm video: cắt đoạn, lấy nhạc từ video, lưu, mở lại, xuất', (t) async {

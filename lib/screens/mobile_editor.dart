@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
@@ -12,6 +13,7 @@ import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/batch_progress.dart';
 import '../widgets/common.dart';
+import '../widgets/gray_pick.dart';
 import '../widgets/photo_stage.dart';
 import '../widgets/preset_panel.dart';
 import '../widgets/tool_body.dart';
@@ -132,8 +134,12 @@ const _customPanels = {'curve', 'mixer', 'grading', 'text'};
 /// Công cụ có nút "Tự động".
 bool hasAuto(ToolDef t) => const {'norm', 'match', 'crop', 'skin', 'blemish', 'makeup', 'shape', 'bokeh', 'basic', 'detail', 'lens', 'transform'}.contains(t.id);
 
+/// Chiều cao bảng dưới mà ảnh chừa sẵn. Cố định cho mọi công cụ để ảnh không co giãn khi mở bảng;
+/// bảng nào cao hơn thì phủ lên phần dưới của ảnh.
+const _panelRoom = 232.0;
+
 class _MobileEditorState extends State<MobileEditor> {
-  bool _grayPicking = false;
+  double _panelH = 0;
 
   Future<void> _export(EditorState s) async {
     if (s.photo == null) return;
@@ -185,13 +191,17 @@ class _MobileEditorState extends State<MobileEditor> {
       },
       child: Scaffold(
         backgroundColor: tk.bg,
+        // Bàn phím hiện lên (thêm chữ) không được đẩy ảnh co lại.
+        resizeToAvoidBottomInset: false,
         body: Stack(children: [
           SafeArea(
+          bottom: false,
           child: Column(children: [
             // Thanh trên: đóng · hoàn tác / làm lại · Lưu.
             SizedBox(
               height: 52,
-              child: Row(children: [
+              // Đang chấm điểm xám: dòng hướng dẫn thay chỗ thanh trên để không che ảnh.
+              child: s.grayPicking ? const Padding(padding: EdgeInsets.fromLTRB(12, 2, 12, 4), child: GrayPickBar()) : Row(children: [
                 IconButton(
                   tooltip: 'Về trang chủ',
                   onPressed: () {
@@ -242,57 +252,44 @@ class _MobileEditorState extends State<MobileEditor> {
               ]),
             ),
             Expanded(
-              child: Stack(children: [
-                Positioned.fill(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                    child: PhotoStage(
-                      holdToCompare: true,
-                      zoomable: true,
-                      grayPicking: _grayPicking,
-                      onGrayPicked: () => setState(() => _grayPicking = false),
-                      eraseMode: s.eraseActive(desktop: false), textMode: s.textActive(desktop: false), localMode: s.localActive(desktop: false),
-                    ),
-                  ),
-                ),
-                // Nút so sánh: giữ để xem ảnh gốc.
-                if (ph != null && !s.eraseActive(desktop: false) && !s.cropping)
-                  Positioned(
-                    right: 18,
-                    bottom: 16,
-                    child: GestureDetector(
-                      onTapDown: (_) => s.setShowOriginal(true),
-                      onTapUp: (_) => s.setShowOriginal(false),
-                      onTapCancel: () => s.setShowOriginal(false),
-                      child: Tooltip(
-                        message: 'Giữ để xem ảnh gốc',
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(color: const Color(0xCC141210), borderRadius: BorderRadius.circular(20)),
-                          child: Icon(s.showOriginal ? Icons.visibility : Icons.compare, color: Colors.white, size: 20),
-                        ),
+              child: ClipRect(
+                child: LayoutBuilder(builder: (context, c) {
+                  final room = math.min(_panelRoom + bottomGap(context), c.maxHeight * .5);
+                  return Stack(children: [
+                    Positioned.fill(
+                      child: PhotoStage(
+                        holdToCompare: true,
+                        zoomable: true,
+                        // Bảng thường: ảnh đứng yên. Bảng cao hơn: ảnh thu êm vừa phần còn trống.
+                        inset: EdgeInsets.only(bottom: math.min(math.max(room, _panelH), c.maxHeight * .72)),
+                        grayPicking: s.grayPicking,
+                        eraseMode: s.eraseActive(desktop: false), textMode: s.textActive(desktop: false), localMode: s.localActive(desktop: false),
                       ),
                     ),
-                  ),
-                if (_grayPicking)
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    top: 8,
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: hueNormalize.of(context), borderRadius: BorderRadius.circular(12)),
-                      child: const Text('Chạm vào vùng lẽ ra màu xám hoặc trắng', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        if (ph != null && !s.eraseActive(desktop: false) && !s.cropping && !s.grayPicking)
+                          const Padding(padding: EdgeInsets.fromLTRB(0, 0, 16, 10), child: CompareButton()),
+                        MeasureHeight(
+                          onChange: (h) {
+                            if (mounted && (h - _panelH).abs() > .5) setState(() => _panelH = h);
+                          },
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 160),
+                            // Bảng cũ đứng yên phía sau cho tới khi bảng mới hiện hẳn, ảnh không lóe qua giữa hai bảng.
+                            switchOutCurve: const Interval(0, .01),
+                            layoutBuilder: (now, old) => Stack(alignment: Alignment.bottomCenter, children: [...old, if (now != null) now]),
+                            child: active == null ? const _ToolPicker(key: ValueKey('picker')) : _ToolPanel(key: ValueKey(active.id), tool: active),
+                          ),
+                        ),
+                      ]),
                     ),
-                  ),
-              ]),
-            ),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: active == null
-                  ? const _ToolPicker(key: ValueKey('picker'))
-                  : _ToolPanel(key: ValueKey(active.id), tool: active, onGrayPick: () => setState(() => _grayPicking = true)),
+                  ]);
+                }),
+              ),
             ),
           ]),
           ),
@@ -330,7 +327,7 @@ class _ToolPicker extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               children: [
-                // Một chạm: cân bằng trắng. Sáng tối, da có công cụ riêng.
+                // Một chạm: chuẩn hóa ảnh gốc (cân trắng, phơi sáng, tương phản). Da có công cụ riêng.
                 if (s.group == ToolGroup.adjust) ...[
                   _ActionPill(icon: Icons.auto_awesome, label: 'Tự động', filled: true, busy: s.busy, onTap: s.autoAll),
                   Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 6), color: tk.border)),
@@ -346,6 +343,7 @@ class _ToolPicker extends StatelessWidget {
             ),
           ),
         const _GroupDock(),
+        SizedBox(height: bottomGap(context)),
       ]),
     );
   }
@@ -404,9 +402,8 @@ class _RoundTool extends StatelessWidget {
 
 /// Bảng của một công cụ: điều khiển riêng → thanh trượt → hàng thông số → ✕ tên ✓.
 class _ToolPanel extends StatelessWidget {
-  const _ToolPanel({super.key, required this.tool, required this.onGrayPick});
+  const _ToolPanel({super.key, required this.tool});
   final ToolDef tool;
-  final VoidCallback onGrayPick;
 
   @override
   Widget build(BuildContext context) {
@@ -428,22 +425,17 @@ class _ToolPanel extends StatelessWidget {
         boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
       ),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (t.modes.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Center(child: ModeToggle(labels: [for (final m in t.modes) m.label], selected: mode, onSelect: (m) => s.setMode(t.id, m))),
-          ),
         // Điều khiển riêng của công cụ (kiểu trang điểm, tỉ lệ cắt, đường cong, vòng màu…).
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxH),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: ToolBody(tool: t, compact: true, panel: true, onGrayPick: onGrayPick),
+            child: ToolBody(tool: t, compact: true, panel: true),
           ),
         ),
         if (current != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
             child: ToolSlider(
               def: current,
               value: s.value(t.id, current),
@@ -454,8 +446,8 @@ class _ToolPanel extends StatelessWidget {
             ),
           ),
         // Hàng thông số: Tự động · nút phụ · từng thanh trượt.
-        SizedBox(
-          height: 84,
+        if (hasAuto(t) || t.id == 'erase' || secondary != null || (!custom && sliders.length > 1)) SizedBox(
+          height: 80,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -463,9 +455,18 @@ class _ToolPanel extends StatelessWidget {
               // Nút hành động (Tự động, Xóa…) là viên thuốc, tách khỏi các nút thông số bằng vạch.
               if (hasAuto(t)) _ActionPill(icon: Icons.auto_awesome, label: t.primary, filled: true, busy: s.busy, onTap: () => s.runPrimary(t)),
               if (t.id == 'erase') _ActionPill(icon: Icons.auto_fix_high, label: 'Xóa', filled: true, busy: s.busy, onTap: s.eraseSelection),
-              if (secondary != null) _ActionPill(icon: _secondaryIcon(t.id), label: secondary, onTap: () => runSecondary(context, s, t, onGrayPick: onGrayPick)),
+              if (secondary != null) _ActionPill(icon: _secondaryIcon(t.id), label: secondary, filled: t.id == 'norm' && s.grayPicking, onTap: () => runSecondary(context, s, t)),
               if ((hasAuto(t) || t.id == 'erase' || secondary != null) && !custom && sliders.length > 1)
                 Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 8), color: tk.border)),
+              if (t.id == 'crop') ...[
+                Center(child: Container(width: 1, height: 36, margin: const EdgeInsets.symmetric(horizontal: 8), color: tk.border)),
+                for (final (icon, label, on) in [
+                  (Icons.rotate_left, 'Xoay trái', () => s.rotateCrop(right: false)),
+                  (Icons.rotate_right, 'Xoay phải', () => s.rotateCrop(right: true)),
+                  (Icons.flip, 'Lật ngang', s.flipCrop),
+                ])
+                  _RoundTool(icon: icon, label: label, size: 42, onTap: on),
+              ],
               // Chỉ một thông số thì thanh trượt phía trên đã đủ.
               if (!custom && sliders.length > 1)
                 for (final d in sliders)
@@ -485,10 +486,17 @@ class _ToolPanel extends StatelessWidget {
           decoration: BoxDecoration(border: Border(top: BorderSide(color: tk.border))),
           child: Row(children: [
             IconButton(tooltip: 'Hủy', onPressed: () => s.closeMobileTool(cancel: true), icon: const Icon(Icons.close)),
-            Expanded(child: Text(t.name, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+            Expanded(
+              child: Center(
+                child: t.modes.isEmpty
+                    ? Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))
+                    : FittedBox(fit: BoxFit.scaleDown, child: ModeToggle(labels: [for (final m in t.modes) m.label], selected: mode, onSelect: (m) => s.setMode(t.id, m))),
+              ),
+            ),
             IconButton(tooltip: 'Xong', onPressed: s.closeMobileTool, icon: Icon(Icons.check, color: tk.accent)),
           ]),
         ),
+        SizedBox(height: bottomGap(context)),
       ]),
     );
   }
@@ -639,7 +647,7 @@ class _FilterStrip extends StatelessWidget {
         child: Row(children: [
           const SizedBox(width: 16),
           Expanded(
-            child: sel > 0
+            child: sel > 0 || s.photo?.extras.lut != null
                 ? SliderTheme(
                     data: SliderTheme.of(context).copyWith(trackHeight: 3),
                     child: Slider(
@@ -651,7 +659,7 @@ class _FilterStrip extends StatelessWidget {
                   )
                 : Text('Chọn một bộ lọc', style: TextStyle(fontSize: 12.5, color: tk.muted)),
           ),
-          if (sel > 0) SizedBox(width: 34, child: Text('${amount.round()}', style: TextStyle(fontSize: 12.5, color: tk.muted))),
+          if (sel > 0 || s.photo?.extras.lut != null) SizedBox(width: 34, child: Text('${amount.round()}', style: TextStyle(fontSize: 12.5, color: tk.muted))),
           TextButton.icon(
             onPressed: () => showModalBottomSheet<void>(
               context: context,
@@ -660,7 +668,7 @@ class _FilterStrip extends StatelessWidget {
               builder: (_) => const SafeArea(child: Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 16), child: SingleChildScrollView(child: PresetPanel(compact: true)))),
             ),
             icon: const Icon(Icons.layers_outlined, size: 18),
-            label: const Text('Preset'),
+            label: const Text('Preset & .cube'),
           ),
           const SizedBox(width: 6),
         ]),

@@ -13,6 +13,7 @@ import 'package:image/image.dart' as img;
 import 'package:serene/engine/ai/models.dart';
 import 'package:serene/engine/ai/raster.dart';
 import 'package:serene/engine/ai/select.dart';
+import 'package:serene/engine/ai/skin.dart';
 import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/photo_file.dart';
 import 'package:serene/engine/pipeline.dart';
@@ -69,6 +70,17 @@ void main() {
         final ai = await AiModels.instance.analyze(pv);
         // ignore: avoid_print
         print('$name: ${pv.width}x${pv.height}, ${ai.faces.length} mặt, dáng ${ai.pose != null}, lỗi ${ai.problem}');
+        if (c['auto'] != null) {
+          // "auto": đo và chọn mức như nút Tự động của Màu da, Nắn dáng. "minFace": bỏ qua ảnh mặt nhỏ.
+          final big = ai.faces.fold<double>(0, (m, f) => math.max(m, (f.u(454) - f.u(234)).abs()));
+          if (big < ((c['minFace'] as num?) ?? 0)) continue;
+          final skin = autoSkin(pv, ai), shape = ai.hasFace ? suggestShape(ai, pv.width / pv.height) : null;
+          print('  sáng mặt ${faceLight(pv, ai)?.toStringAsFixed(2)}  $skin  $shape'); // ignore: avoid_print
+          if (skin != null) save('${name}_da', await renderFull(pv, skin, Extras(), ai));
+          if (shape != null) save('${name}_nan', await renderFull(pv, shape, Extras(), ai));
+          save('${name}_goc', pv);
+          continue;
+        }
         final sw = Stopwatch()..start();
         final r = await renderFull(pv, {for (final e in (c['params'] as Map).entries) e.key as String: (e.value as num).toDouble()}, Extras(), ai);
         // ignore: avoid_print

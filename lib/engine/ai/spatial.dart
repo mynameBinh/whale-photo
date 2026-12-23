@@ -916,6 +916,13 @@ class Geometry {
 /// Ước lượng góc nghiêng đường chân trời / đường thẳng chính (độ), dùng cho "Tự cân ngang".
 /// Dùng tensor cấu trúc (gradient lấy trung bình theo cửa sổ) nên không bị răng cưa đánh lừa.
 double estimateTilt(RgbaImage img, {int mode = 0}) {
+  final t = measureTilt(img, mode: mode);
+  // Không có đường thẳng nào nổi hẳn lên thì để yên, còn hơn xoay sai.
+  return t.sure < 1.5 || t.gain < 2 ? 0 : t.degrees;
+}
+
+/// Góc nghiêng rõ nhất, kèm độ nổi bật so với mọi góc khác ([sure]) và so với "ảnh vốn đã thẳng" ([gain]).
+({double degrees, double sure, double gain}) measureTilt(RgbaImage img, {int mode = 0}) {
   // Thu nhỏ về ~600 px cho nhanh.
   final k = math.max(1, (math.max(img.width, img.height) / 600).ceil());
   final w = img.width ~/ k, h = img.height ~/ k;
@@ -938,41 +945,41 @@ double estimateTilt(RgbaImage img, {int mode = 0}) {
     }
   }
   final sxx = gaussBlur(jxx, w, h, 6), syy = gaussBlur(jyy, w, h, 6), sxy = gaussBlur(jxy, w, h, 6);
-  final hist = Float64List(161); // −20..20° bước 0.25°
-  for (var i = 0; i < w * h; i += 2) {
+  // Bỏ phiếu riêng cho cạnh ngang và cạnh dọc, −15..15° bước 0,25°.
+  const half = 60, bins = half * 2 + 1;
+  final hor = Float64List(bins), ver = Float64List(bins);
+  for (var i = 0; i < w * h; i++) {
     final a = sxx[i], b = syy[i], c = sxy[i];
     final tr = a + b;
     if (tr < 1e-4) continue;
     final coh = math.sqrt((a - b) * (a - b) + 4 * c * c) / tr;
-    if (coh < .6) continue;
-    // Hướng gradient chính (độ).
+    if (coh < .75) continue;
+    // Hướng gradient chính (độ). Cạnh ngang ⇔ gradient ±90°; cạnh dọc ⇔ gradient 0°.
     final g = .5 * math.atan2(2 * c, a - b) * 180 / math.pi;
-    // Cạnh ngang ⇔ gradient ±90°; cạnh dọc ⇔ gradient 0°.
-    double tilt;
-    if (g.abs() > 45) {
-      if (mode == 2) continue;
-      tilt = g > 0 ? g - 90 : g + 90;
-    } else {
-      if (mode == 1) continue;
-      tilt = -g;
-    }
-    if (tilt.abs() > 20) continue;
-    hist[((tilt + 20) * 4).round().clamp(0, 160)] += tr * coh;
+    final flat = g.abs() > 45;
+    final tilt = flat ? (g > 0 ? g - 90 : g + 90) : g;
+    if (tilt.abs() > 15) continue;
+    // Căn bậc hai: một cạnh thật gắt không át hết các đường khác.
+    (flat ? hor : ver)[(tilt * 4).round() + half] += math.sqrt(tr) * math.pow(coh, 4);
   }
-  // Làm mượt histogram rồi lấy đỉnh.
-  var best = 80;
-  var bestV = -1.0;
-  for (var i = 0; i < 161; i++) {
-    var v = 0.0;
-    for (var d = -2; d <= 2; d++) {
-      final j = i + d;
-      if (j >= 0 && j < 161) v += hist[j] * (3 - d.abs());
-    }
-    if (v > bestV) {
-      bestV = v;
-      best = i;
-    }
+  Float64List smooth(Float64List v) => Float64List.fromList([
+        for (var i = 0; i < bins; i++)
+          [for (var d = -4; d <= 4; d++) i + d >= 0 && i + d < bins ? v[i + d] * math.exp(-d * d / 6) : 0.0].reduce((a, b) => a + b),
+      ]);
+  final sh = smooth(hor), sv = smooth(ver);
+  final score = Float64List(bins);
+  var mean = 0.0;
+  for (var i = 0; i < bins; i++) {
+    final v = switch (mode) { 1 => sh[i], 2 => sv[i], _ => sh[i] + sv[i] };
+    mean += v / bins;
+    // Người ta hiếm khi chụp nghiêng nhiều: góc lớn cần bằng chứng rõ hơn.
+    final t = (i - half) / 4;
+    score[i] = v * (.35 + .65 * math.exp(-t * t / 50));
   }
-  final deg = best / 4 - 20;
-  return deg.abs() < .3 ? 0 : -deg;
+  var best = half;
+  for (var i = 0; i < bins; i++) {
+    if (score[i] > score[best]) best = i;
+  }
+  final deg = (best - half) / 4;
+  return (degrees: deg.abs() < .3 ? 0 : -deg, sure: mean <= 0 ? 0 : score[best] / mean, gain: score[best] / math.max(score[half], 1e-9));
 }

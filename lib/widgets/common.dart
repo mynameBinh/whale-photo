@@ -1,11 +1,14 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 
 import 'package:provider/provider.dart';
 
 import '../engine/pipeline.dart';
+import '../state/editor_state.dart';
 import '../state/theme_controller.dart';
 import '../model/tools.dart';
 import '../theme/serene_theme.dart';
@@ -370,3 +373,93 @@ void showSereneMessage(BuildContext context, String text) {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(text), behavior: SnackBarBehavior.floating));
 }
+
+/// Nút giữ để xem ảnh gốc. Nghe thẳng ngón tay (không qua bộ nhận cử chỉ) nên giữ bao lâu, xê dịch
+/// bao nhiêu cũng không tự nhả.
+class CompareButton extends StatefulWidget {
+  const CompareButton({super.key});
+
+  @override
+  State<CompareButton> createState() => _CompareButtonState();
+}
+
+class _CompareButtonState extends State<CompareButton> {
+  int? _finger;
+  EditorState? _s;
+
+  void _end(PointerEvent e) {
+    if (e.pointer != _finger) return;
+    _finger = null;
+    _s?.setShowOriginal(false);
+  }
+
+  @override
+  void dispose() {
+    final s = _s;
+    if (_finger != null && s != null) WidgetsBinding.instance.addPostFrameCallback((_) => s.setShowOriginal(false));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final on = context.select<EditorState, bool>((s) => s.showOriginal);
+    return Semantics(
+      button: true,
+      label: 'Giữ để xem ảnh gốc',
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) {
+          if (_finger != null) return;
+          _finger = e.pointer;
+          (_s = context.read<EditorState>()).setShowOriginal(true);
+        },
+        onPointerUp: _end,
+        onPointerCancel: _end,
+        // Giữ chỗ trong đấu trường cử chỉ để ảnh bên dưới không bị kéo hay phóng theo.
+        child: GestureDetector(
+          onTap: () {},
+          onLongPress: () {},
+          child: Container(
+            height: 40,
+            constraints: const BoxConstraints(minWidth: 40),
+            padding: EdgeInsets.symmetric(horizontal: on ? 14 : 10),
+            decoration: BoxDecoration(color: const Color(0xCC141210), borderRadius: BorderRadius.circular(20)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(on ? Icons.visibility : Icons.compare, color: Colors.white, size: 20),
+              if (on) const Padding(padding: EdgeInsets.only(left: 6), child: Text('Ảnh gốc', style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600))),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Báo chiều cao của [child] mỗi khi đổi.
+class MeasureHeight extends SingleChildRenderObjectWidget {
+  const MeasureHeight({super.key, required this.onChange, super.child});
+  final ValueChanged<double> onChange;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderMeasure(onChange);
+
+  @override
+  void updateRenderObject(BuildContext context, covariant RenderObject renderObject) => (renderObject as _RenderMeasure).onChange = onChange;
+}
+
+class _RenderMeasure extends RenderProxyBox {
+  _RenderMeasure(this.onChange);
+  ValueChanged<double> onChange;
+  double _last = -1;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (size.height == _last) return;
+    final h = _last = size.height;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onChange(h));
+  }
+}
+
+/// Phần thanh vạch dưới đáy iPhone: bảng tô kín xuống tận mép màn hình, nút nằm trên vạch.
+double bottomGap(BuildContext context) => math.max(0, MediaQuery.viewPaddingOf(context).bottom - 8);

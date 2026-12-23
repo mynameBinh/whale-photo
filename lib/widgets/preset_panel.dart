@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -9,25 +10,46 @@ import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
 
-Future<void> importLutFile(BuildContext context) async {
+bool get _phone => Platform.isIOS || Platform.isAndroid;
+
+/// Chọn và nhập LUT .cube / preset .xmp (nhiều tệp một lần). Trả về câu báo kết quả, null nếu không chọn gì.
+///
+/// iOS và Android không biết đuôi .cube nên lọc theo đuôi là hộp chọn không mở được.
+/// Trên điện thoại vì vậy cho chọn mọi tệp rồi tự kiểm tra nội dung.
+Future<String?> importLutFile(BuildContext context) async {
   final s = context.read<EditorState>();
-  final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['cube', 'xmp']);
-  final f = r?.files.single;
-  if (f?.path == null) return;
-  final path = f!.path!;
-  if (path.toLowerCase().endsWith('.xmp')) {
-    s.importXmp(f.name.replaceAll(RegExp(r'\.xmp$', caseSensitive: false), ''), await File(path).readAsString());
-    return;
+  try {
+    final r = _phone
+        ? await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: true)
+        : await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['cube', 'xmp'], allowMultiple: true);
+    final files = [
+      for (final f in r?.files ?? const <PlatformFile>[])
+        if (f.path != null) (f.name, await File(f.path!).readAsBytes()),
+    ];
+    return files.isEmpty ? null : await s.importPresets(files);
+  } catch (e) {
+    return 'Không mở được tệp: $e';
   }
-  s.importCube(f.name.replaceAll(RegExp(r'\.cube$', caseSensitive: false), ''), await File(path).readAsString());
 }
 
-Future<void> saveLookAsCube(BuildContext context) async {
-  final s = context.read<EditorState>();
-  final out = await FilePicker.platform.saveFile(dialogTitle: 'Lưu look thành LUT .cube', fileName: 'whale-look.cube', type: FileType.custom, allowedExtensions: ['cube']);
-  if (out == null) return;
-  await File(out).writeAsString(s.exportCube());
-  if (context.mounted) showSereneMessage(context, 'Đã lưu $out');
+/// Trả về câu báo kết quả, null nếu người dùng hủy.
+Future<String?> saveLookAsCube(BuildContext context) async {
+  final text = context.read<EditorState>().exportCube();
+  try {
+    // Điện thoại cần đưa sẵn nội dung, hộp lưu tự ghi tệp.
+    final out = await FilePicker.platform.saveFile(
+      dialogTitle: 'Lưu look thành LUT .cube',
+      fileName: 'whale-look.cube',
+      type: _phone ? FileType.any : FileType.custom,
+      allowedExtensions: _phone ? null : ['cube'],
+      bytes: _phone ? utf8.encode(text) : null,
+    );
+    if (out == null) return null;
+    if (!_phone) await File(out).writeAsString(text);
+    return 'Đã lưu thành tệp .cube.';
+  } catch (e) {
+    return 'Không lưu được: $e';
+  }
 }
 
 /// Lưới preset: thêm (Lưu look này), sửa (hiện × trên preset của bạn), độ mạnh.
@@ -40,7 +62,19 @@ class PresetPanel extends StatefulWidget {
 }
 
 class _PresetPanelState extends State<PresetPanel> {
-  bool _editing = false;
+  bool _editing = false, _working = false;
+  String? _note;
+
+  Future<void> _run(Future<String?> Function(BuildContext) job) async {
+    setState(() => _working = true);
+    final n = await job(context);
+    if (mounted) {
+      setState(() {
+        _working = false;
+        _note = n ?? _note;
+      });
+    }
+  }
 
   Future<void> _saveLook(EditorState s) async {
     final ctrl = TextEditingController(text: 'Look của tôi ${s.presets.where((p) => p.mine).length + 1}');
@@ -134,13 +168,20 @@ class _PresetPanelState extends State<PresetPanel> {
         ],
       ),
       const SizedBox(height: 8),
-      Text(_editing ? 'Bấm dấu × để xóa preset bạn đã tạo. Preset có sẵn không xóa được.' : 'Nhập LUT .cube hoặc lưu look hiện tại thành .cube để dùng ở app khác.',
+      if (_note != null)
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: tk.accent.withValues(alpha: .12), borderRadius: BorderRadius.circular(10)),
+          child: Text(_note!, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ),
+      Text(_editing ? 'Bấm dấu × để xóa preset bạn đã tạo. Preset có sẵn không xóa được.' : 'Nhập LUT .cube hay preset .xmp, chọn được nhiều tệp một lần. Tệp .zip thì giải nén trước.',
           style: TextStyle(fontSize: 12, color: tk.muted)),
       const SizedBox(height: 10),
       Row(children: [
-        Expanded(child: OutlinedButton.icon(onPressed: () => importLutFile(context), icon: const Icon(Icons.file_open_outlined, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Nhập .xmp / .cube', maxLines: 1)))),
+        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(importLutFile), icon: const Icon(Icons.file_open_outlined, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Nhập .xmp / .cube', maxLines: 1)))),
         const SizedBox(width: 8),
-        Expanded(child: OutlinedButton.icon(onPressed: () => saveLookAsCube(context), icon: const Icon(Icons.save_alt, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Lưu thành .cube', maxLines: 1)))),
+        Expanded(child: OutlinedButton.icon(onPressed: _working ? null : () => _run(saveLookAsCube), icon: const Icon(Icons.save_alt, size: 18), label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Lưu thành .cube', maxLines: 1)))),
       ]),
     ]);
   }

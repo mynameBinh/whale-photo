@@ -7,6 +7,7 @@ import '../state/editor_state.dart';
 import '../state/theme_controller.dart';
 import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
+import '../widgets/common.dart';
 import '../widgets/preset_panel.dart';
 
 /// Cài đặt: chế độ giao diện, bộ theme, preset, xuất ảnh.
@@ -115,7 +116,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               elevation: 0,
               color: tk.panel,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: tk.border)),
-              child: ListTile(leading: const Icon(Icons.add), title: const Text('Nhập preset .xmp / LUT .cube'), onTap: () => importLutFile(context)),
+              child: ListTile(leading: const Icon(Icons.add), title: const Text('Nhập preset .xmp / LUT .cube'), onTap: () async {
+                final n = await importLutFile(context);
+                if (n != null && context.mounted) showSereneMessage(context, n);
+              }),
             ),
             const SizedBox(height: 22),
             label('Xuất ảnh'),

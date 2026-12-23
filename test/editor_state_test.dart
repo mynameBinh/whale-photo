@@ -134,7 +134,12 @@ void main() {
       await settled(s);
       s.setValue('basic', 'contrast', 22, record: true);
       s.saveLook('Của tôi');
-      s.importCube('phim', 'LUT_3D_SIZE 2\n${List.generate(8, (i) => '${(i & 1) * .9} ${(i >> 1 & 1) * .8} ${(i >> 2) * .7}').join('\n')}');
+      final said = await s.importPresets([
+        ('phim.cube', Uint8List.fromList('LUT_3D_SIZE 2\n${List.generate(8, (i) => '${(i & 1) * .9} ${(i >> 1 & 1) * .8} ${(i >> 2) * .7}').join('\n')}'.codeUnits)),
+        ('hong.cube', Uint8List.fromList('xin chào'.codeUnits)),
+      ]);
+      expect(said, contains('Đã nhập "phim"'));
+      expect(said, contains('hong.cube: Tệp này không phải LUT .cube.'));
       s.addText('Chào');
       s.updateExtras((x) => x.patches = [ErasePatch(.1, .1, .2, .2, 4, 4, Uint8List.fromList(List.filled(64, 200)))]);
       await settled(s);
@@ -160,6 +165,25 @@ void main() {
       expect(s3.photos.single.extras.lut, isNotNull);
       await closeState(s2);
       await closeState(s3);
+    });
+  });
+
+  testWidgets('nút Tự động: chuẩn hóa màu và sáng, không đụng da, hoàn tác được', (t) async {
+    await t.runAsync(() async {
+      final s = EditorState();
+      await s.addPhotos([samplePhoto(dir, 'td.jpg')]);
+      await settled(s);
+      expect(s.photo!.params.keys.where((k) => k.startsWith('norm.')), isEmpty, reason: 'mở ảnh không được tự chỉnh');
+      await s.autoAll();
+      await settled(s);
+      final p = Map.of(s.photo!.params);
+      expect(p.keys.where((k) => k.startsWith('norm.')), isNotEmpty);
+      expect(p.keys.where((k) => k.startsWith('skin.') || k.startsWith('shape.') || k.startsWith('makeup.')), isEmpty);
+      // Bấm lần nữa ra đúng như cũ, không cộng dồn.
+      await s.autoAll();
+      await settled(s);
+      expect(s.photo!.params, p);
+      await closeState(s);
     });
   });
 

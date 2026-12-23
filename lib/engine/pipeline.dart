@@ -298,25 +298,98 @@ class CubeLut {
   final Float32List data; // size^3 × 3, r thay đổi nhanh nhất
   final String title;
 
+  /// Đọc từ byte của tệp: UTF-8 (có hoặc không BOM), UTF-16, hay bảng mã cũ đều được.
+  static CubeLut parseBytes(Uint8List b) {
+    if (b.length >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) {
+      final le = b[0] == 0xFF;
+      return parse(String.fromCharCodes([for (var i = 2; i + 1 < b.length; i += 2) le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1]]));
+    }
+    if (b.length >= 2 && b[0] == 0x50 && b[1] == 0x4B) throw const FormatException('Đây là tệp nén .zip. Hãy giải nén rồi chọn tệp .cube bên trong.');
+    // Số và từ khóa đều là ASCII nên không cần giải mã đúng phần ghi chú.
+    return parse(String.fromCharCodes(b));
+  }
+
+  /// Hiểu LUT 3D, LUT 1D, và tệp có cả hai (DaVinci Resolve), kèm khoảng đầu vào riêng.
   static CubeLut parse(String text) {
-    var size = 0, title = '';
-    final values = <double>[];
-    for (final raw in text.split('\n')) {
-      final line = raw.trim();
-      if (line.isEmpty || line.startsWith('#')) continue;
-      if (line.startsWith('TITLE')) {
-        title = line.substring(5).trim().replaceAll('"', '');
-      } else if (line.startsWith('LUT_3D_SIZE')) {
-        size = int.parse(line.split(RegExp(r'\s+'))[1]);
-      } else if (RegExp(r'^[-0-9.]').hasMatch(line)) {
-        final parts = line.split(RegExp(r'\s+'));
-        if (parts.length >= 3) values.addAll(parts.take(3).map(double.parse));
+    var n1 = 0, n3 = 0, title = '';
+    var lo = [0.0, 0.0, 0.0], hi = [1.0, 1.0, 1.0];
+    final v = <double>[];
+    final gap = RegExp(r'[\s,;]+');
+    for (final raw in text.split(RegExp(r'[\r\n]+'))) {
+      var line = raw.trim();
+      final hash = line.indexOf('#');
+      if (hash >= 0 && !line.toUpperCase().contains('TITLE')) line = line.substring(0, hash).trim();
+      if (line.isEmpty) continue;
+      final c = line.codeUnitAt(0);
+      if ((c >= 48 && c <= 57) || c == 45 || c == 46 || c == 43) {
+        final p = line.split(gap);
+        if (p.length < 3) continue;
+        for (var k = 0; k < 3; k++) {
+          final d = double.tryParse(p[k]);
+          if (d == null) throw FormatException('Tệp .cube có dòng số bị hỏng: "$line".');
+          v.add(d);
+        }
+        continue;
+      }
+      final p = line.split(gap);
+      List<double> nums() => [for (final e in p.skip(1)) double.tryParse(e) ?? 0];
+      final key = p[0].replaceAll(RegExp('[^A-Za-z0-9_]'), '').toUpperCase();
+      if (key.endsWith('TITLE')) {
+        title = line.substring(line.toUpperCase().indexOf('TITLE') + 5).trim().replaceAll('"', '');
+      } else if (key.endsWith('LUT_3D_SIZE') && p.length > 1) {
+        n3 = int.tryParse(p[1]) ?? 0;
+      } else if (key.endsWith('LUT_1D_SIZE') && p.length > 1) {
+        n1 = int.tryParse(p[1]) ?? 0;
+      } else if (key == 'DOMAIN_MIN' && p.length > 3) {
+        lo = nums();
+      } else if (key == 'DOMAIN_MAX' && p.length > 3) {
+        hi = nums();
+      } else if (key.endsWith('INPUT_RANGE') && p.length > 2) {
+        final r = nums();
+        lo = [r[0], r[0], r[0]];
+        hi = [r[1], r[1], r[1]];
       }
     }
-    if (size < 2 || values.length != size * size * size * 3) {
-      throw const FormatException('File .cube không hợp lệ hoặc không phải LUT 3D.');
+    // Vài app quên ghi kích thước: suy ra từ số dòng.
+    final rows = v.length ~/ 3;
+    if (n3 == 0 && n1 == 0) {
+      final c = math.pow(rows, 1 / 3).round();
+      if (c >= 2 && c * c * c == rows) n3 = c;
     }
-    return CubeLut(size, Float32List.fromList(values), title: title);
+    final cells = n3 * n3 * n3;
+    if (n3 > 129 || (n3 < 2 && n1 < 2) || rows < n1 + cells) {
+      throw FormatException(rows == 0 ? 'Tệp này không phải LUT .cube.' : 'Tệp .cube bị thiếu dữ liệu ($rows dòng).');
+    }
+    final wide = [for (var k = 0; k < 3; k++) (hi[k] - lo[k]).abs() < 1e-9 ? 1.0 : hi[k] - lo[k]];
+    final plain = n1 == 0 && lo.every((e) => e == 0) && hi.every((e) => e == 1);
+    if (plain) return CubeLut(n3, Float32List.fromList(v.sublist(0, cells * 3)), title: title);
+
+    // Nướng khoảng đầu vào và phần 1D vào một lưới 3D chuẩn.
+    double one(int k, double x) {
+      final t = ((x - lo[k]) / wide[k]).clamp(0.0, 1.0) * (n1 - 1);
+      final i = math.min(t.floor(), n1 - 2);
+      final a = v[i * 3 + k];
+      return a + (v[(i + 1) * 3 + k] - a) * (t - i);
+    }
+
+    final cube = n3 < 2 ? null : CubeLut(n3, Float32List.fromList(v.sublist(n1 * 3, (n1 + cells) * 3)));
+    final n = math.max(n3, 33), out = Float32List(n * n * n * 3), c = Float64List(3);
+    var o = 0;
+    for (var b = 0; b < n; b++) {
+      for (var g = 0; g < n; g++) {
+        for (var r = 0; r < n; r++) {
+          final x = [r / (n - 1), g / (n - 1), b / (n - 1)];
+          for (var k = 0; k < 3; k++) {
+            c[k] = n1 >= 2 ? one(k, x[k]) : (x[k] - lo[k]) / wide[k];
+          }
+          cube?.mixInto(c, 1);
+          for (var k = 0; k < 3; k++) {
+            out[o++] = c[k];
+          }
+        }
+      }
+    }
+    return CubeLut(n, out, title: title);
   }
 
   List<double> apply(double r, double g, double b) {
@@ -501,6 +574,26 @@ class ColorPipeline {
     return t;
   }
 
+  /// Vùng cháy sáng (cả ba kênh gần tràn) không còn màu của ánh sáng: cân trắng ở đó sẽ nhuộm màu ngược,
+  /// nên trả dần về trung tính. [m] = kênh nhỏ nhất của điểm gốc, 0..1.
+  late final bool _wbOn = (wbR - 1).abs() > .004 || (wbG - 1).abs() > .004 || (wbB - 1).abs() > .004;
+  static double _burnt(double m) => m <= .9 ? 0 : (m >= .985 ? 1 : _smooth(.9, .985, m));
+
+  void _whiteBalance(Float64List c, double r, double g, double b) {
+    c[0] = toSrgb(toLinear(r) * wbR * gain);
+    c[1] = toSrgb(toLinear(g) * wbG * gain);
+    c[2] = toSrgb(toLinear(b) * wbB * gain);
+    if (_wbOn) _keepWhite(c, r, g, b);
+  }
+
+  void _keepWhite(Float64List c, double r, double g, double b) {
+    final k = _burnt(math.min(r, math.min(g, b)));
+    if (k <= 0) return;
+    c[0] += (toSrgb(toLinear(r) * gain) - c[0]) * k;
+    c[1] += (toSrgb(toLinear(g) * gain) - c[1]) * k;
+    c[2] += (toSrgb(toLinear(b) * gain) - c[2]) * k;
+  }
+
   /// Trộn màu theo góc sắc (bước 1/4 độ): dời sắc, bão hòa, độ sáng.
   late final Float32List _mixT = _buildMix();
   Float32List _buildMix() {
@@ -543,9 +636,7 @@ class ColorPipeline {
   List<double> apply(double r, double g, double b, {double u = .5, double v = .5, int seed = 0, bool spatial = true}) {
     final c = Float64List(3);
     if (linearStage) {
-      c[0] = toSrgb(toLinear(r) * wbR * gain);
-      c[1] = toSrgb(toLinear(g) * wbG * gain);
-      c[2] = toSrgb(toLinear(b) * wbB * gain);
+      _whiteBalance(c, r, g, b);
     } else {
       c[0] = r;
       c[1] = g;
@@ -701,13 +792,14 @@ class ColorPipeline {
   /// Ảnh sau bước cân trắng / phơi sáng / màu gốc (đầu vào của Match màu).
   RgbaImage preMatch(RgbaImage src) {
     final out = Uint8List(src.pixels.length);
-    final px = src.pixels;
+    final px = src.pixels, c = Float64List(3);
     for (var i = 0; i < px.length; i += 4) {
       var r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
       if (linearStage) {
-        r = toSrgb(toLinear(r) * wbR * gain);
-        g = toSrgb(toLinear(g) * wbG * gain);
-        b = toSrgb(toLinear(b) * wbB * gain);
+        _whiteBalance(c, r, g, b);
+        r = c[0];
+        g = c[1];
+        b = c[2];
       }
       out[i] = (_clamp01(r) * 255).round();
       out[i + 1] = (_clamp01(g) * 255).round();
@@ -768,6 +860,7 @@ class ColorPipeline {
           c[0] = lin[r];
           c[1] = lin[256 + g];
           c[2] = lin[512 + b];
+          if (_wbOn && r > 229 && g > 229 && b > 229) _keepWhite(c, r / 255, g / 255, b / 255);
           _color(c, xx * iu, v, grain > 0 ? sy + (xx * cell).toInt() : 0, true);
           pr = (c[0] * 255 + .5).toInt();
           pg = (c[1] * 255 + .5).toInt();

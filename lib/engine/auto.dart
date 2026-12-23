@@ -50,8 +50,19 @@ Map<String, double> neutralizeLinear(double r, double g, double b) {
 
 /// Màu ánh sáng ước lượng (RGB tuyến tính, chuẩn hóa) và độ tin cậy 0..1.
 class Illuminant {
-  const Illuminant(this.r, this.g, this.b, this.confidence);
+  const Illuminant(this.r, this.g, this.b, this.confidence, {this.look});
   final double r, g, b, confidence;
+
+  /// Ảnh lệch bao nhiêu về sáng, tương phản, độ đậm so với ảnh thường của cảnh đó (null = chưa biết).
+  final LookGap? look;
+}
+
+/// Lượng cần sửa để ảnh trông "đúng" theo loại cảnh: ảnh đêm vẫn là đêm, tuyết vẫn trắng.
+class LookGap {
+  const LookGap(this.ev, this.contrast, this.saturation);
+
+  /// Số stop cần thêm; hệ số tương phản; hệ số độ đậm màu.
+  final double ev, contrast, saturation;
 }
 
 List<double> _norm(List<double> v) {
@@ -143,9 +154,8 @@ Illuminant estimateIlluminant(RgbaImage img) {
   return Illuminant(e[0], e[1], e[2], conf);
 }
 
-/// Ước lượng nhiệt độ màu (K) từ màu nguồn sáng.
-LightReading readLight(RgbaImage img) {
-  final e = estimateIlluminant(img);
+/// Mô tả ánh sáng cho người dùng.
+LightReading describeLight(Illuminant e) {
   // Tỉ lệ lam/đỏ tuyến tính: ≈0.45 đèn sợi đốt 3000K, 1.0 ≈ 6500K, 1.3 ≈ 9000K.
   final ratio = e.b / math.max(e.r, 1e-4);
   final k = (6500 * math.pow(ratio, .75)).clamp(2500, 10000).round();
@@ -160,66 +170,95 @@ LightReading readLight(RgbaImage img) {
   return LightReading(rounded, e.confidence, desc);
 }
 
-/// "Tự động" của Chuẩn hóa: cân bằng trắng theo nguồn sáng ước lượng, phơi sáng và điểm trắng/đen.
-/// [keep] 0..100: giữ lại bao nhiêu không khí ánh sáng gốc.
-Map<String, double> autoNormalize(RgbaImage img, {double keep = 100}) {
-  final ill = estimateIlluminant(img);
-  final wb = neutralizeLinear(ill.r, ill.g, ill.b);
-  // Ít tin cậy thì sửa ít; luôn để lại một phần không khí ánh sáng (hoàng hôn vẫn ấm).
-  final strength = (1 - keep / 100 * .35) * (.45 + .55 * ill.confidence);
-  final temp = (wb['temp']! * strength).clamp(-1400.0, 1400.0);
-  final tint = (wb['tint']! * strength).clamp(-40.0, 40.0);
+/// Thông số cân trắng cho màu ánh sáng [e]; [k] = sửa bao nhiêu phần.
+Map<String, double> _balance(Illuminant e, double k) {
+  final wb = neutralizeLinear(e.r, e.g, e.b);
+  return {
+    'temp': (wb['temp']! * k).clamp(-1900.0, 1900.0).roundToDouble(),
+    'tint': (wb['tint']! * k).clamp(-70.0, 70.0).roundToDouble(),
+  };
+}
 
+/// Riêng phần cân bằng trắng (nhiệt độ, tint).
+/// Bộ nhận ánh sáng đã học ảnh nào vốn ấm (hoàng hôn, nến) nên sửa gần trọn phần lệch.
+/// Đo theo công thức thì dè dặt hơn.
+Map<String, double> autoWhiteBalance(Illuminant e) => _balance(e, e.look != null ? .96 : .88 * (.4 + .6 * e.confidence));
+
+/// Sáng tối: phơi sáng và tương phản theo loại cảnh, rồi cứu vùng cháy / bết và đặt điểm đen trắng
+/// theo biểu đồ của chính ảnh. [face] = độ sáng (0..1) của mặt người chính, nếu có.
+Map<String, double> _autoLight(RgbaImage img, Illuminant e, {double? face}) {
   final s = _samples(img);
   final lums = s.map((p) => p.l).toList()..sort();
-  // Phơi sáng tính trên ánh sáng tuyến tính: kéo trung vị về xám 18% một phần, không làm cháy vùng sáng.
-  final medLin = math.max(toLinear(_percentile(lums, .5)), 1e-4);
-  var ev = (math.log(.18 / medLin) / math.ln2 * .5).clamp(-1.0, 1.2);
-  final hiLin = toLinear(_percentile(lums, .995));
-  if (hiLin > 0) ev = math.min(ev, math.log(.98 / hiLin) / math.ln2 + .4);
+  final look = e.look;
+  double ev, slope;
+  if (look != null) {
+    ev = (look.ev * .85).clamp(-1.3, 1.6);
+    slope = look.contrast;
+  } else {
+    // Kéo trung vị về xám 18% một phần.
+    final med = math.max(toLinear(_percentile(lums, .5)), 1e-4);
+    ev = (math.log(.18 / med) / math.ln2 * .4).clamp(-.8, 1.0);
+    slope = 1;
+  }
+  // Người là chủ thể: mặt đang tối thì sáng thêm, đang cháy thì hạ bớt.
+  var lift = 0.0;
+  if (face != null) {
+    final f = toSrgb(toLinear(face) * math.pow(2, ev).toDouble());
+    if (f < .46) {
+      final need = math.log(toLinear(.46) / math.max(toLinear(f), .01)) / math.ln2;
+      ev += math.min(.6, need * .55);
+      lift = math.min(25, need * 22);
+    } else if (f > .84) {
+      ev -= math.min(.5, math.log(toLinear(f) / toLinear(.84)) / math.ln2);
+    }
+  }
+  if (ev.abs() < .06) ev = 0;
   final gain = math.pow(2, ev).toDouble();
-  double after(double v) => toSrgb(toLinear(v) * gain);
-  final hi = after(_percentile(lums, .995)), lo = after(_percentile(lums, .005));
-  final whites = ((.97 - hi) * 120).clamp(-25.0, 25.0);
-  final blacks = ((.025 - lo) * 160).clamp(-20.0, 20.0);
-  final spread = after(_percentile(lums, .9)) - after(_percentile(lums, .1));
-  final contrast = ((.55 - spread) * 25).clamp(-10.0, 12.0);
-
+  final after = [for (final v in lums) math.min(1.0, toSrgb(toLinear(v) * gain))];
+  double part(bool Function(double v) t) => after.where(t).length / after.length;
+  // Vùng sáng gần cháy và vùng tối bết chiếm bao nhiêu ảnh.
+  final hot = part((v) => v > .93), burnt = part((v) => v >= .995), dark = part((v) => v < .1);
+  final double highlights = -(math.min(1.0, hot / .18) * 38 + math.min(1.0, burnt / .06) * 14 + math.max(0.0, ev) * 14);
+  final double shadows = math.min(1.0, dark / .35) * 24 + lift;
+  final hi = _percentile(after, .997), lo = _percentile(after, .003);
+  final whites = ((.975 - hi) * 210).clamp(-12.0, 34.0), blacks = -((lo - .018) * 230).clamp(-8.0, 40.0);
+  // Mở vùng tối và hạ vùng sáng làm ảnh nhạt đi: bù lại một chút tương phản.
+  final flat = (highlights.abs() + shadows) * .1;
+  final contrast = ((slope - 1) / .6 * 100 * .8 + flat).clamp(-22.0, 30.0);
+  double r(double v) => v.abs() < 2 ? 0 : v.roundToDouble();
   return {
-    'temp': temp.roundToDouble(),
-    'tint': tint.roundToDouble(),
     'exposure': double.parse(ev.toStringAsFixed(2)),
-    'contrast': contrast.roundToDouble(),
-    'highlights': hi > .97 ? -10.0 : 0.0,
-    'shadows': lo < .03 ? 6.0 : 0.0,
-    'whites': whites.roundToDouble(),
-    'blacks': blacks.roundToDouble(),
-    'vibrance': 0.0,
+    'contrast': r(contrast),
+    'highlights': r(highlights.clamp(-60.0, 0.0)),
+    'shadows': r(shadows.clamp(0.0, 45.0)),
+    'whites': r(whites),
+    'blacks': r(blacks),
   };
 }
 
-/// Nút "Tự động" chung: chỉ cân bằng trắng (nhiệt độ, tint), không đụng sáng tối hay da.
-/// Ít tin cậy thì sửa ít, và luôn để lại một chút không khí ánh sáng (hoàng hôn vẫn ấm).
-Map<String, double> autoWhiteBalance(RgbaImage img) {
-  final ill = estimateIlluminant(img);
-  final wb = neutralizeLinear(ill.r, ill.g, ill.b);
-  final k = .88 * (.4 + .6 * ill.confidence);
-  return {
-    'temp': (wb['temp']! * k).clamp(-1600.0, 1600.0).roundToDouble(),
-    'tint': (wb['tint']! * k).clamp(-45.0, 45.0).roundToDouble(),
-  };
+/// Màu nhạt thì tăng Vibrance (nhẹ tay với màu vốn đã đậm và da), gắt quá thì hạ.
+double _autoVibrance(RgbaImage img, Illuminant e) {
+  final look = e.look;
+  if (look != null) {
+    final d = (look.saturation - 1) * 100;
+    final v = d > 0 ? d * 1.1 : d * .6;
+    return v.abs() < 3 ? 0 : v.clamp(-18.0, 32.0).roundToDouble();
+  }
+  final s = _samples(img, 8000);
+  final mean = s.fold<double>(0, (a, p) => a + p.sat) / s.length;
+  return ((.3 - mean) * 60).clamp(-8.0, 14.0).roundToDouble();
 }
 
-/// "Tự động" của Cơ bản: chỉ chỉnh ánh sáng, không đụng cân bằng trắng.
-Map<String, double> autoBasic(RgbaImage img) {
-  final n = autoNormalize(img);
-  return {
-    'exposure': n['exposure']! * .5,
-    'contrast': n['contrast']!,
-    'highlights': n['highlights']!,
-    'shadows': n['shadows']!,
-    'whites': n['whites']!,
-    'blacks': n['blacks']!,
-    'vibrance': 0.0,
-  };
+/// "Tự động": đưa ảnh gốc về chuẩn, cân bằng trắng rồi phơi sáng, tương phản, vùng sáng tối.
+/// [keep] 0..100: giữ lại bao nhiêu không khí ánh sáng gốc.
+Map<String, double> autoNormalize(RgbaImage img, {double keep = 100, Illuminant? light, double? face}) {
+  final e = light ?? estimateIlluminant(img);
+  final k = e.look != null ? 1.1 - keep / 100 * .18 : (1 - keep / 100 * .35) * (.45 + .55 * e.confidence);
+  return {..._balance(e, k), ..._autoLight(img, e, face: face), 'vibrance': _autoVibrance(img, e)};
+}
+
+/// "Tự động" của Cơ bản: ánh sáng và độ đậm màu, không đụng cân bằng trắng.
+Map<String, double> autoBasic(RgbaImage img, {Illuminant? light, double? face}) {
+  final e = light ?? estimateIlluminant(img);
+  return {..._autoLight(img, e, face: face), 'vibrance': _autoVibrance(img, e)};
 }

@@ -18,6 +18,8 @@ import 'package:serene/state/editor_state.dart';
 import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
 import 'package:serene/video/video_state.dart';
+import 'package:serene/widgets/common.dart';
+import 'package:serene/widgets/photo_stage.dart';
 import 'package:serene/widgets/video_timeline.dart';
 
 import 'support.dart';
@@ -52,6 +54,9 @@ void main() {
   Future<void> show(WidgetTester t, EditorState s, Widget screen, Size size, {bool dark = false}) async {
     t.view.physicalSize = size * 2;
     t.view.devicePixelRatio = 2;
+    // iPhone có tai thỏ và vạch dưới đáy.
+    if (size.height > 800) t.view.viewPadding = t.view.padding = const FakeViewPadding(top: 47 * 2, bottom: 34 * 2);
+    if (size.height <= 800) t.view.viewPadding = t.view.padding = FakeViewPadding.zero;
     addTearDown(t.view.reset);
     final th = ThemeController();
     await t.pumpWidget(RepaintBoundary(
@@ -137,6 +142,102 @@ void main() {
       await close(t, s);
     });
   }
+
+  testWidgets('mở mọi công cụ vẫn thấy trọn ảnh, chuyển cỡ êm, bảng kín tới đáy', (t) async {
+    final s = await state(t);
+    await show(t, s, const MobileEditor(), phone);
+    await shoot(t, 'yen_dau');
+    Rect photo() => t.getRect(find.descendant(of: find.byType(PhotoStage), matching: find.byType(RgbaImageView)).first);
+    final at = photo();
+    expect(at.width, greaterThan(300));
+    Rect panel() => t.getRect(find.byType(MeasureHeight));
+    var still = 0;
+    for (final tool in tools) {
+      s.openMobileTool(tool);
+      // Từng khung hình: ảnh không được nhảy cỡ đột ngột.
+      var last = photo().height;
+      for (var i = 0; i < 40; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        final h = photo().height;
+        expect((h - last).abs(), lessThan(at.height * .09), reason: '${tool.id} khung $i');
+        last = h;
+      }
+      await shoot(t, 'yen_${tool.id}');
+      expect(photo().bottom, lessThanOrEqualTo(panel().top + .5), reason: '${tool.id}: bảng không che ảnh');
+      if ((photo().height - at.height).abs() < .6 && (photo().top - at.top).abs() < .6) still++;
+      s.closeMobileTool();
+      for (var i = 0; i < 50; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(photo().height, closeTo(at.height, .6), reason: '${tool.id}: đóng thì ảnh về cỡ cũ');
+    }
+    // ignore: avoid_print
+    print('đứng yên $still / ${tools.length} công cụ');
+    // Phóng to: ảnh trôi dưới bảng, phần sát đáy vẫn là bảng chứ không phải ảnh.
+    final v = t.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    v.transformationController!.value = Matrix4.identity()
+      ..translateByDouble(-300, -500, 0, 1)
+      ..scaleByDouble(3, 3, 1, 1);
+    await shoot(t, 'yen_phong_to');
+    await close(t, s);
+  });
+
+  testWidgets('giữ nút so sánh lâu, tay xê dịch vẫn thấy ảnh gốc', (t) async {
+    final s = await state(t);
+    s.setValue('basic', 'exposure', 1.5, record: true);
+    await show(t, s, const MobileEditor(), phone);
+    await shoot(t, 'sosanh_truoc');
+    final g = await t.startGesture(t.getCenter(find.byType(CompareButton)));
+    await t.pump();
+    expect(s.showOriginal, isTrue);
+    for (var i = 0; i < 12; i++) {
+      await g.moveBy(Offset(i.isEven ? 9 : -4, i.isEven ? -6 : 3));
+      await t.pump(const Duration(milliseconds: 250));
+      expect(s.showOriginal, isTrue, reason: 'giữ được ${i * 250} ms');
+    }
+    await shoot(t, 'sosanh_giu');
+    expect(s.showOriginal, isTrue);
+    await g.up();
+    await t.pump();
+    expect(s.showOriginal, isFalse);
+
+    // Giữ thẳng trên ảnh cũng vậy.
+    final p = await t.startGesture(t.getCenter(find.byType(PhotoStage)) - const Offset(0, 120));
+    await t.pump(const Duration(milliseconds: 700));
+    expect(s.showOriginal, isTrue);
+    for (var i = 0; i < 6; i++) {
+      await p.moveBy(const Offset(7, 5));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(s.showOriginal, isTrue);
+    }
+    await p.up();
+    await t.pump();
+    expect(s.showOriginal, isFalse);
+    await close(t, s);
+  });
+
+  testWidgets('chấm điểm xám: hiện vùng app nhận ra, chạm để cân', (t) async {
+    final s = await state(t, n: 1);
+    await show(t, s, const MobileEditor(), phone);
+    s.openMobileTool(toolById('norm'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.runAsync(() => s.startGrayPick());
+    await shoot(t, 'xam_hien');
+    expect(s.gray, isNotNull);
+    await t.tapAt(t.getCenter(find.byType(PhotoStage)) - const Offset(0, 160));
+    await shoot(t, 'xam_cham');
+    expect(s.grayAt, isNotNull);
+    expect(s.photo!.params['norm.temp'], isNot(0));
+    final g = await t.startGesture(t.getCenter(find.byType(PhotoStage)) - const Offset(0, 40));
+    await g.moveBy(const Offset(30, 30));
+    await t.pump();
+    await shoot(t, 'xam_lup');
+    await g.up();
+    await t.tap(find.text('Xong'));
+    await t.pump();
+    expect(s.grayPicking, isFalse);
+    await close(t, s);
+  });
 
   testWidgets('kéo khung cắt và bảng Lưu', (t) async {
     final s = await state(t);

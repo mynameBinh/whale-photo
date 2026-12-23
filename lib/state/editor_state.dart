@@ -13,12 +13,14 @@ import '../engine/ai/inpaint.dart';
 import '../engine/ai/models.dart';
 import '../engine/ai/raster.dart';
 import '../engine/ai/select.dart';
+import '../engine/ai/skin.dart';
 import '../engine/ai/spatial.dart';
 import '../engine/ai/vision.dart';
 import '../engine/auto.dart';
-import '../engine/color_science.dart';
+import '../engine/white_balance.dart';
 import '../engine/filters.dart';
 import '../engine/image_io.dart';
+import '../engine/measure.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
 import '../engine/xmp.dart';
@@ -51,6 +53,7 @@ class Photo {
   /// Kết quả AI (mặt, khung người); null = chưa phân tích.
   Analysis? ai;
   bool analyzing = false;
+  Illuminant? _light;
 
   /// [rendered] đang là cả khung (chưa cắt), dùng khi mở công cụ Cắt.
   bool wholeFrame = false;
@@ -270,8 +273,12 @@ class EditorState extends ChangeNotifier {
   /// Chỉnh sửa này có cần biết mặt / dáng người không.
   static bool _usesAi(ParamMap p) => p.entries.any((e) => e.value != 0 && const {'skin', 'blemish', 'makeup', 'shape', 'bokeh'}.contains(e.key.split('.').first));
 
-  /// Mức làm da tự động: nhẹ, giữ kết cấu da (người dùng tự tăng nếu muốn).
-  static const _autoSkin = {'skin.light': 14.0, 'skin.rosy': 12.0, 'skin.smooth': 40.0, 'skin.pores': 10.0, 'skin.even': 30.0};
+  /// Độ sáng mặt người chính, để các nút Tự động về sáng tối ưu tiên khuôn mặt. null = không có mặt.
+  Future<double?> _faceLight(Photo ph) async {
+    final a = await _needAi(ph), pv = ph.loaded?.preview;
+    if (a == null || !a.hasFace || pv == null) return null;
+    return compute(_faceOf, (pv, a));
+  }
 
   Future<Analysis?> _needAi(Photo ph) async {
     // Lần trước bộ nhận diện chạy hỏng (không phải ảnh không có người): thử lại.
@@ -282,6 +289,8 @@ class EditorState extends ChangeNotifier {
   Future<void> open(int i) async {
     if (i < 0 || i >= photos.length) return;
     current = i;
+    grayPicking = false;
+    grayAt = null;
     final ph = photos[i];
     _picks = const [];
     _stroke = null;
@@ -301,9 +310,9 @@ class EditorState extends ChangeNotifier {
       return;
     }
     if (ph.stale || ph.rendered == null) await _render(ph);
-    final l = await compute(readLight, pv);
+    final l = await _lightOf(ph);
     if (!identical(ph, photo)) return;
-    light = l;
+    light = describeLight(l);
     notifyListeners();
     // Tìm mặt sẵn để công cụ làm đẹp phản hồi ngay; không tự chỉnh ảnh.
     unawaited(_analyze(ph));
@@ -411,6 +420,7 @@ class EditorState extends ChangeNotifier {
   (ParamMap, Extras)? _session;
 
   void openMobileTool(ToolDef t) {
+    stopGrayPick();
     final was = cropping;
     activeTool = t.id;
     group = t.group;
@@ -424,6 +434,7 @@ class EditorState extends ChangeNotifier {
   /// Đóng công cụ; [cancel] = trả ảnh về như lúc mở công cụ.
   void closeMobileTool({bool cancel = false}) {
     if (activeTool == null) return;
+    stopGrayPick();
     final was = cropping;
     final ph = photo, sn = _session;
     if (cancel && ph != null && sn != null && _print(ph.params, ph.extras) != _print(sn.$1, sn.$2)) {
@@ -542,8 +553,39 @@ class EditorState extends ChangeNotifier {
   }
 
   void setShowOriginal(bool v) {
+    if (showOriginal == v) return;
     showOriginal = v;
+    if (v) unawaited(_makeBefore());
     notifyListeners();
+  }
+
+  /// Ảnh gốc theo đúng khung đang xem (đã cắt, xoay, có viền) để giữ so sánh không bị nhảy cỡ.
+  RgbaImage? before;
+  Object? _beforeKey;
+
+  static bool _hasGeometry(ParamMap p) => p.entries.any((e) => (isGeometryKey(e.key) || e.key.startsWith('frame.')) && e.value != _defaultOf(e.key));
+
+  Future<void> _makeBefore() async {
+    final ph = photo, pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) return;
+    final p = Map.of(ph.params)..removeWhere((k, _) => !isGeometryKey(k) && !k.startsWith('frame.'));
+    final key = '${identityHashCode(pv)};${_keyOf(p, (_) => true, const [])}';
+    if (_beforeKey == key) return;
+    _beforeKey = key;
+    before = null;
+    final im = _hasGeometry(p) ? await renderPreview(await renderGeometry(pv, p), p, Extras()) : pv;
+    if (_beforeKey != key) return;
+    before = im;
+    notifyListeners();
+  }
+
+  /// Nền của công cụ Xóa vật: ảnh đã chỉnh nếu chưa cắt xoay, không thì ảnh gốc + miếng vá.
+  RgbaImage? get eraseBackdrop {
+    final ph = photo, pv = ph?.loaded?.preview;
+    if (ph == null || pv == null) return null;
+    final r = ph.rendered;
+    if (r != null && !ph.wholeFrame && r.width == pv.width && r.height == pv.height && !_hasGeometry(ph.params)) return r;
+    return ph.extras.patches.isEmpty ? pv : (eraseBase ?? pv);
   }
 
   // ── Chỉnh thông số ──
@@ -638,13 +680,16 @@ class EditorState extends ChangeNotifier {
     }
     switch (t.id) {
       case 'norm':
+        final light = await _lightOf(ph), face = await _faceLight(ph), keep = ph.params['norm.keep'] ?? 100;
+        final r = await compute(_normOf, (pv, keep, light, face));
         _snapshot(ph);
-        final r = autoNormalize(pv, keep: ph.params['norm.keep'] ?? 100);
         r.forEach((k, v) => ph.params['norm.$k'] = v);
         _schedule(ph);
       case 'basic':
+        final light = await _lightOf(ph), face = await _faceLight(ph);
+        final r = await compute(_basicOf, (pv, light, face));
         _snapshot(ph);
-        autoBasic(pv).forEach((k, v) => ph.params['basic.$k'] = v);
+        r.forEach((k, v) => ph.params['basic.$k'] = v);
         _schedule(ph);
       case 'match':
         if (reference == null) {
@@ -676,8 +721,13 @@ class EditorState extends ChangeNotifier {
           _say(a?.problem == null ? 'Không tìm thấy khuôn mặt nhìn rõ trong ảnh này.' : 'Bộ tìm khuôn mặt chưa chạy được: ${a!.problem}');
           return;
         }
+        final skin = t.id == 'skin' ? await compute(_skinOf, (pv, a)) : null;
+        if (t.id == 'skin' && skin == null) {
+          _say('Không thấy vùng da nào đủ rõ trong ảnh này.');
+          return;
+        }
         _snapshot(ph);
-        if (t.id == 'skin') ph.params.addAll(_autoSkin);
+        if (skin != null) ph.params.addAll(skin);
         if (t.id == 'blemish') {
           ph.params['blemish.auto'] = 1;
           ph.params['blemish.eyeBags'] = ph.params['blemish.eyeBags'] ?? 40.0;
@@ -696,8 +746,8 @@ class EditorState extends ChangeNotifier {
           return;
         }
         _snapshot(ph);
-        if (a.hasFace) ph.params.addAll({'shape.face': 20, 'shape.jaw': 15, 'shape.eyes': 10});
-        if (a.pose != null) ph.params.addAll({'shape.slim': 15, 'shape.waist': 20});
+        if (a.hasFace) ph.params.addAll(suggestShape(a, pv.width / pv.height));
+        if (a.pose != null) ph.params.addAll({'shape.slim': 12, 'shape.waist': 16});
         _schedule(ph);
       case 'bokeh':
         final a = await _needAi(ph);
@@ -712,13 +762,17 @@ class EditorState extends ChangeNotifier {
         await eraseSelection();
       case 'detail':
         _snapshot(ph);
-        final nl = await compute(_noiseLevel, pv);
-        ph.params['detail.noise'] = (nl * 2600).clamp(0.0, 80.0).roundToDouble();
+        final nl = await compute(noiseLevel, pv);
+        final soft = await compute(softness, pv);
+        ph.params['detail.noise'] = nl < .0015 ? 0 : (nl * 2600).clamp(0.0, 80.0).roundToDouble();
         ph.params['detail.colorNoise'] = (25 + nl * 2000).clamp(25.0, 80.0).roundToDouble();
+        // Ảnh mềm thì làm nét nhiều hơn; ảnh nhiễu thì bớt nét và chỉ làm nét ở mép vật.
+        ph.params['detail.sharpen'] = ((35 + soft * 45) * (1 - (nl * 25).clamp(0.0, .6))).roundToDouble();
+        ph.params['detail.masking'] = (15 + nl * 2200).clamp(15.0, 75.0).roundToDouble();
         _schedule(ph);
       case 'lens':
         _snapshot(ph);
-        ph.params['lens.vignette'] = await compute(_vignetteFix, pv);
+        ph.params['lens.vignette'] = await compute(vignetteFix, pv);
         _schedule(ph);
       default:
         _say('${t.name} không có chế độ tự động.');
@@ -736,7 +790,17 @@ class EditorState extends ChangeNotifier {
     _schedule(ph);
   }
 
-  /// Nút "Tự động" chung: chỉ cân bằng trắng. Sáng tối và da để người dùng tự chỉnh.
+  /// Màu ánh sáng của ảnh gốc, tính một lần rồi nhớ.
+  Future<Illuminant> _lightOf(Photo ph) async {
+    final pv = ph.loaded!.preview;
+    if (ph._light != null) return ph._light!;
+    final net = await LightNet.load();
+    final Illuminant e = await compute(measureLight, (pv, net));
+    return ph._light = e;
+  }
+
+  /// Nút "Tự động" chung = chuẩn hóa ảnh gốc: cân bằng trắng, phơi sáng, tương phản, vùng sáng tối, đo theo
+  /// chính tấm ảnh. Không đụng tới da.
   Future<void> autoAll() async {
     final ph = photo;
     final pv = ph?.loaded?.preview;
@@ -744,13 +808,14 @@ class EditorState extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
-      final wb = await compute(autoWhiteBalance, pv);
-      if (wb['temp']!.abs() < 25 && wb['tint']!.abs() < 1.5) {
-        _say('Màu trắng của ảnh đã chuẩn, không cần chỉnh.');
+      final light = await _lightOf(ph), face = await _faceLight(ph);
+      final r = await compute(_normOf, (pv, ph.params['norm.keep'] ?? 100.0, light, face));
+      if (r['temp']!.abs() < 25 && r['tint']!.abs() < 1.5 && r['exposure']!.abs() < .06 && ['contrast', 'highlights', 'shadows', 'whites', 'blacks'].every((k) => r[k]!.abs() < 5)) {
+        _say('Ảnh đã chuẩn, không cần chỉnh.');
         return;
       }
       _snapshot(ph);
-      wb.forEach((k, v) => ph.params['norm.$k'] = v);
+      r.forEach((k, v) => ph.params['norm.$k'] = v);
       ph.edited = DateTime.now();
       _schedule(ph);
     } finally {
@@ -1032,26 +1097,64 @@ class EditorState extends ChangeNotifier {
     return eraseBase;
   }
 
+  // ── Chấm điểm xám ──
+  /// Đang chấm: ảnh hiện vùng lẽ ra màu xám. [grayVeil] = đang phủ tối phần không xám.
+  bool grayPicking = false, grayVeil = true;
+  GrayMap? gray;
+  RgbaImage? _grayOf;
+
+  /// Chỗ vừa chấm (0..1 trên ảnh).
+  (double, double)? grayAt;
+
+  Future<void> startGrayPick() async {
+    final ph = photo;
+    if (ph == null || ph.loaded == null) return;
+    grayPicking = true;
+    grayVeil = true;
+    grayAt = null;
+    notifyListeners();
+    // Có khung viền thì tạm bỏ, để chỗ chạm khớp với ảnh.
+    if (ph.params.entries.any((e) => e.key.startsWith('frame.') && e.value != _defaultOf(e.key))) await _render(ph);
+    final im = ph._full.geo ?? ph.loaded?.preview;
+    if (im == null || (identical(im, _grayOf) && gray != null)) return;
+    gray = null;
+    final g = await compute(findGray, (im, await _lightOf(ph)));
+    if (!identical(ph, photo)) return;
+    gray = g;
+    _grayOf = im;
+    notifyListeners();
+  }
+
+  void stopGrayPick() {
+    if (!grayPicking) return;
+    grayPicking = false;
+    grayAt = null;
+    final ph = photo;
+    if (ph != null && ph.params.keys.any((k) => k.startsWith('frame.'))) _schedule(ph);
+    notifyListeners();
+  }
+
+  void showGrayVeil() {
+    grayVeil = true;
+    notifyListeners();
+  }
+
   /// Chấm điểm xám: [u], [v] là vị trí 0..1 trên ảnh.
   void pickGray(double u, double v) {
     final ph = photo;
     // Lấy màu trên ảnh đã cắt xoay (đúng chỗ người dùng chạm), trước bước màu.
     final pv = ph?._full.geo ?? ph?.loaded?.preview;
     if (ph == null || pv == null) return;
-    final x = (u * (pv.width - 1)).round(), y = (v * (pv.height - 1)).round();
-    var r = 0.0, g = 0.0, b = 0.0, n = 0;
-    for (var dy = -3; dy <= 3; dy++) {
-      for (var dx = -3; dx <= 3; dx++) {
-        final xx = (x + dx).clamp(0, pv.width - 1), yy = (y + dy).clamp(0, pv.height - 1);
-        final o = (yy * pv.width + xx) * 4;
-        r += toLinear(pv.pixels[o] / 255);
-        g += toLinear(pv.pixels[o + 1] / 255);
-        b += toLinear(pv.pixels[o + 2] / 255);
-        n++;
-      }
+    final c = grayColorAt(pv, u, v);
+    if (c == null) {
+      _say('Chỗ này cháy sáng hoặc quá tối nên không còn màu để đo. Chấm chỗ khác nhé.');
+      return;
     }
     _snapshot(ph);
-    neutralizeLinear(r / n, g / n, b / n).forEach((k, val) => ph.params['norm.$k'] = val);
+    neutralizeLinear(c.$1, c.$2, c.$3).forEach((k, val) => ph.params['norm.$k'] = val);
+    grayAt = (u, v);
+    grayVeil = false;
+    ph.edited = DateTime.now();
     _schedule(ph);
   }
 
@@ -1321,7 +1424,11 @@ class EditorState extends ChangeNotifier {
 
   Future<File> _presetFile() async => File('${(await _appDir()).path}/presets.json');
 
-  Future<void> _savePresets() async {
+  // Các lần lưu xếp hàng, để lần trước ghi chậm không đè lên preset vừa thêm.
+  Future<void> _presetTail = Future.value();
+  Future<void> _savePresets() => _presetTail = _presetTail.then((_) => _writePresets());
+
+  Future<void> _writePresets() async {
     try {
       final st = await _store();
       final json = jsonEncode([
@@ -1346,27 +1453,35 @@ class EditorState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void importCube(String name, String text) {
-    try {
-      final lut = CubeLut.parse(text);
-      presets.add(UserPreset(lut.title.isEmpty ? name : lut.title, {}, Extras(lut: lut), mine: true, swatch: 0xFF8F7A6C));
+  /// Nhập các tệp LUT .cube / preset .xmp. Trả về câu báo cho người dùng.
+  Future<String> importPresets(List<(String, Uint8List)> files) async {
+    final ok = <String>[], bad = <String>[];
+    for (final (file, bytes) in files) {
+      final dot = file.lastIndexOf('.');
+      final name = dot > 0 ? file.substring(0, dot) : file, ext = dot > 0 ? file.substring(dot + 1).toLowerCase() : '';
+      try {
+        if (ext == 'xmp') {
+          final x = XmpPreset.parse(utf8.decode(bytes, allowMalformed: true), fallbackName: name);
+          presets.add(UserPreset(x.name, x.params, x.extras, mine: true, swatch: 0xFF9C8A7E, full: true));
+          ok.add(x.name);
+        } else {
+          final lut = await compute(CubeLut.parseBytes, bytes);
+          presets.add(UserPreset(name, {}, Extras(lut: lut), mine: true, swatch: 0xFF8F7A6C));
+          ok.add(name);
+        }
+      } catch (e) {
+        bad.add('$file: ${e is FormatException ? e.message : 'không đọc được tệp.'}');
+      }
+    }
+    if (ok.isNotEmpty) {
       applyPreset(presets.length - 1);
       unawaited(_savePresets());
-    } catch (e) {
-      _say(e is FormatException ? e.message : 'Không đọc được file LUT.');
     }
-  }
-
-  void importXmp(String name, String text) {
-    try {
-      final x = XmpPreset.parse(text, fallbackName: name);
-      presets.add(UserPreset(x.name, x.params, x.extras, mine: true, swatch: 0xFF9C8A7E, full: true));
-      applyPreset(presets.length - 1);
-      unawaited(_savePresets());
-      _say('Đã nhập preset "${x.name}" (${x.params.length} thông số).');
-    } catch (e) {
-      _say(e is FormatException ? e.message : 'Không đọc được file .xmp.');
-    }
+    return [
+      if (ok.length == 1) 'Đã nhập "${ok.first}"${photo == null ? '' : ' và áp vào ảnh'}.',
+      if (ok.length > 1) 'Đã nhập ${ok.length} preset.',
+      ...bad,
+    ].join('\n');
   }
 
   String exportCube() {
@@ -1466,6 +1581,7 @@ class EditorState extends ChangeNotifier {
 
   /// Ghi ngay (gọi khi app chuyển xuống nền).
   Future<void> flush() async {
+    await _presetTail;
     if (_saveTimer?.isActive != true) return;
     _saveTimer!.cancel();
     await _autosave();
@@ -1676,6 +1792,7 @@ class EditorState extends ChangeNotifier {
     if (cropping && identical(ph, photo)) {
       p.removeWhere((k, _) => k.startsWith('frame.') || const {'crop.l', 'crop.t', 'crop.r', 'crop.b', 'crop.ratio'}.contains(k));
     }
+    if (grayPicking && identical(ph, photo)) p.removeWhere((k, _) => k.startsWith('frame.'));
     return p;
   }
 
@@ -1685,6 +1802,7 @@ class EditorState extends ChangeNotifier {
     final w = Stopwatch()..start();
     final params = _viewParams(ph), extras = ph.extras.copy();
     final now = _print(ph.params, ph.extras), crop = cropping;
+    final partial = crop || params.length != ph.params.length;
     final src = draft ? ph._half ??= await _shrinkBg(pv, previewMaxSide ~/ 2) : pv;
     final st = draft ? ph._draft : ph._full;
     final dk = _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
@@ -1704,7 +1822,7 @@ class EditorState extends ChangeNotifier {
     ph.wholeFrame = crop;
     if (!draft) {
       _fullMs = w.elapsedMilliseconds;
-      if (_print(ph.params, ph.extras) == now && !crop) {
+      if (_print(ph.params, ph.extras) == now && !partial) {
         ph.stale = false;
         ph.thumb = await _shrinkBg(out, thumbMaxSide);
       }
@@ -1735,6 +1853,11 @@ Future<List<RgbaImage>> _filterThumbs(RgbaImage im) => Isolate.run(() => filterT
 
 Future<RgbaImage> _shrinkBg(RgbaImage im, int side) => Isolate.run(() => shrink(im, side));
 
+Map<String, double> _normOf((RgbaImage, double, Illuminant, double?) a) => autoNormalize(a.$1, keep: a.$2, light: a.$3, face: a.$4);
+Map<String, double> _basicOf((RgbaImage, Illuminant, double?) a) => autoBasic(a.$1, light: a.$2, face: a.$3);
+Map<String, double>? _skinOf((RgbaImage, Analysis) a) => autoSkin(a.$1, a.$2);
+double? _faceOf((RgbaImage, Analysis) a) => faceLight(a.$1, a.$2);
+
 MatchTransfer _matchOf((RgbaImage, RgbaImage, double) a) => MatchTransfer.from(a.$1, a.$2)..lut(a.$3);
 
 RgbaImage _withPatches((RgbaImage, List<ErasePatch>) a) {
@@ -1743,41 +1866,6 @@ RgbaImage _withPatches((RgbaImage, List<ErasePatch>) a) {
     p.applyTo(pl);
   }
   return pl.toImage();
-}
-
-/// Ước lượng mức nhiễu (độ lệch chuẩn ở vùng phẳng) 0..~0.05.
-double _noiseLevel(RgbaImage img) {
-  final pl = Planes.of(img);
-  final y = pl.luma();
-  final yb = boxBlur(y, pl.w, pl.h, 1);
-  final d = <double>[];
-  for (var i = 0; i < y.length; i += 7) {
-    d.add((y[i] - yb[i]).abs());
-  }
-  d.sort();
-  return d[d.length ~/ 2] * 1.4826;
-}
-
-/// Bù tối góc: so độ sáng các góc với vùng giữa.
-double _vignetteFix(RgbaImage img) {
-  final w = img.width, h = img.height, px = img.pixels;
-  double mean(int x0, int y0, int x1, int y1) {
-    var s = 0.0, n = 0;
-    for (var y = y0; y < y1; y += 2) {
-      for (var x = x0; x < x1; x += 2) {
-        final o = (y * w + x) * 4;
-        s += px[o] + px[o + 1] + px[o + 2];
-        n++;
-      }
-    }
-    return s / math.max(1, n);
-  }
-
-  final cw = w ~/ 8, chh = h ~/ 8;
-  final center = mean(w * 3 ~/ 8, h * 3 ~/ 8, w * 5 ~/ 8, h * 5 ~/ 8);
-  final corners = (mean(0, 0, cw, chh) + mean(w - cw, 0, w, chh) + mean(0, h - chh, cw, h) + mean(w - cw, h - chh, w, h)) / 4;
-  if (corners <= 0) return 0;
-  return ((center / corners - 1) * 60).clamp(0.0, 50.0).roundToDouble();
 }
 
 /// Chọn vùng: chấm vào người → mặt nạ người; chỗ khác → vùng cùng màu nối liền quanh điểm.

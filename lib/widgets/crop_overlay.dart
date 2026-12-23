@@ -13,7 +13,7 @@ class CropOverlay extends StatefulWidget {
   const CropOverlay({super.key});
 
   /// Phần tay nắm lấn ra ngoài ảnh, để góc sát mép ảnh vẫn dễ chạm.
-  static const reach = 22.0;
+  static const reach = 14.0;
 
   @override
   State<CropOverlay> createState() => _CropOverlayState();
