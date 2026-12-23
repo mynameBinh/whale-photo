@@ -24,7 +24,7 @@ class GrayPickBar extends StatelessWidget {
                 : 'Phần sáng là vùng xám app nhận ra. Chạm vào đó để cân màu.';
     return Material(
       color: tk.panel,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: tk.border)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: BorderSide(color: tk.border)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 4, 0),
         child: Row(children: [

@@ -415,10 +415,10 @@ class _Section extends StatelessWidget {
     final open = s.openTool == id;
     return Container(
       margin: const EdgeInsets.only(bottom: 4),
-      decoration: BoxDecoration(color: open ? tk.sunk : Colors.transparent, borderRadius: BorderRadius.circular(10), border: Border.all(color: open ? hue : Colors.transparent)),
+      decoration: BoxDecoration(color: open ? tk.sunk : Colors.transparent, borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: open ? hue : Colors.transparent)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(kRadius),
           onTap: () => s.toggleOpen(id),
           child: SizedBox(
             height: 44,

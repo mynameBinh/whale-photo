@@ -2,6 +2,7 @@
 // mô hình và FFmpeg thật trong app, không giả lập gì.
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,9 +18,12 @@ import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/photo_file.dart';
 import 'package:serene/engine/pipeline.dart';
 import 'package:serene/engine/white_balance.dart';
+import 'package:serene/video/effects.dart';
 import 'package:serene/video/exporter.dart';
 import 'package:serene/video/ffmpeg.dart';
+import 'package:serene/video/notes.dart';
 import 'package:serene/video/project_store.dart';
+import 'package:serene/video/transitions.dart';
 import 'package:serene/video/video_state.dart';
 
 /// Tường màu da, một quả bóng xanh ở giữa.
@@ -94,6 +98,47 @@ void main() {
     expect(g.share, inInclusiveRange(.4, .8)); // tường là hai phần ba ảnh
   });
 
+  testWidgets('mọi chuyển cảnh, hiệu ứng, kiểu chữ vẽ được bằng card đồ họa của máy', (t) async {
+    final tmp = await getTemporaryDirectory();
+    final a = File('${tmp.path}/a.jpg')..writeAsBytesSync(img.encodeJpg(_picture()));
+    final b = File('${tmp.path}/b.jpg')..writeAsBytesSync(img.encodeJpg(img.adjustColor(_picture(), hue: 120)));
+    await Future.wait([TransitionPainter.load(), EffectPainter.load()]);
+    expect(TransitionPainter.ready && EffectPainter.ready, isTrue, reason: 'phải nạp được shader trong app');
+    final s = VideoState();
+    await s.addMedia([a.path, b.path]);
+    expect(s.message, isNull);
+    s.setMotion(ClipMotion.none);
+    final cut = s.timeline.shots[1].start;
+    final before = await _frame(s, cut - .4), after = await _frame(s, cut + .4);
+    expect(_apart(before, after), greaterThan(8));
+    for (final x in VideoTransition.values) {
+      if (x == VideoTransition.cut) continue;
+      s.setTransition(x);
+      // Đầu và cuối phải là đúng hai cảnh, không lật ngược, không đen.
+      expect(_apart(await _frame(s, cut - .6), before), lessThan(3), reason: '${x.label}: trước khi chuyển');
+      expect(_apart(await _frame(s, cut + .6), after), lessThan(3), reason: '${x.label}: sau khi chuyển');
+      final mid = await _frame(s, cut + .02);
+      if (x != VideoTransition.black) expect(_bright(mid), greaterThan(70), reason: '${x.label}: giữa chừng bị đen');
+      expect(_apart(mid, before) + _apart(mid, after), greaterThan(4), reason: x.label);
+    }
+    s.setTransition(VideoTransition.cut);
+    for (final x in ClipEffect.values) {
+      s.setEffect(x);
+      final f = await _frame(s, .3);
+      expect(_bright(f), greaterThan(70), reason: '${x.label} bị đen');
+    }
+    s.setEffect(ClipEffect.none);
+    for (final x in NoteLook.values) {
+      final n = s.addNote(x, 0);
+      expect(_apart(await _frame(s, .8), before), greaterThan(.03), reason: '${x.label} không hiện');
+      s.removeNote(n);
+    }
+    final id = s.id!;
+    s.dispose();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await VideoProjects.delete(id);
+  });
+
   testWidgets('làm video: cắt đoạn, lấy nhạc từ video, lưu, mở lại, xuất', (t) async {
     final tmp = await getTemporaryDirectory();
     final clip = '${tmp.path}/mau.mp4';
@@ -129,6 +174,26 @@ void main() {
     await VideoProjects.delete(id);
   });
 }
+
+Future<Uint8List> _frame(VideoState s, double t) async {
+  final rec = ui.PictureRecorder();
+  s.composer().paint(ui.Canvas(rec), const ui.Size(180, 320), t);
+  final im = await rec.endRecording().toImage(180, 320);
+  final d = (await im.toByteData())!.buffer.asUint8List();
+  im.dispose();
+  return d;
+}
+
+/// Độ lệch màu trung bình (0..255).
+double _apart(Uint8List a, Uint8List b) {
+  var sum = 0;
+  for (var i = 0; i < a.length; i++) {
+    sum += (a[i] - b[i]).abs();
+  }
+  return sum / a.length;
+}
+
+double _bright(Uint8List a) => a.fold(0, (x, v) => x + v) / a.length;
 
 Future<List<VideoProjectInfo>> _after() async {
   await Future<void>.delayed(const Duration(seconds: 1));

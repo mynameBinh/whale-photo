@@ -43,6 +43,9 @@ Future<void> fakeDevice(Directory dir) async {
   final icons = Directory('$root/bin/cache/artifacts/material_fonts').listSync().map((f) => f.path).where((f) => f.toLowerCase().endsWith('materialicons-regular.otf'));
   await font('MaterialIcons', [icons.first]);
   await font('WhaleSerif', ['assets/fonts/Lora.ttf']);
+  await font('WhaleHand', ['assets/fonts/DancingScript.ttf']);
+  await font('WhaleCond', ['assets/fonts/Oswald.ttf']);
+  await font('WhaleMono', ['assets/fonts/RobotoMono.ttf']);
   await font('WhaleSans', ['assets/fonts/BeVietnamPro-SemiBold.ttf', 'assets/fonts/BeVietnamPro-ExtraBold.ttf']);
 }
 

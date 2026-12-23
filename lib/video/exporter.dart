@@ -9,6 +9,7 @@ import 'ffmpeg.dart';
 import 'frames.dart';
 import 'media.dart';
 import 'music.dart';
+import 'sound.dart';
 
 class ExportCancelled implements Exception {}
 
@@ -20,6 +21,8 @@ Future<String> exportVideo({
   required int width,
   required int height,
   required VideoMusic? music,
+  List<SoundClip> sounds = const [],
+  bool duck = false,
   required void Function(double progress) onProgress,
   bool Function()? isCancelled,
 }) async {
@@ -101,37 +104,29 @@ Future<String> exportVideo({
     final stamp = DateTime.now();
     final name = 'WhalePhoto_${stamp.year}${_two(stamp.month)}${_two(stamp.day)}_${_two(stamp.hour)}${_two(stamp.minute)}${_two(stamp.second)}.mp4';
     final out = '${work.path}/$name';
-    final d = duration.toStringAsFixed(3);
     final args = ['-y', '-f', 'concat', '-safe', '0', '-i', list.path];
-    if (music != null) {
-      // Cắt lấy phần nhạc từ chỗ người dùng chọn, video dài hơn thì lặp lại đúng phần đó.
-      final cut = '${work.path}/music.m4a';
-      final (ok, log) = await runFFmpeg(['-y', '-ss', music.offset.toStringAsFixed(3), '-i', music.path, '-vn', '-t', math.min(duration, music.span).toStringAsFixed(3), '-c:a', 'aac', '-b:a', '192k', cut]);
-      if (!ok) throw Exception('Cắt nhạc lỗi: $log');
-      args.addAll(['-stream_loop', '-1', '-i', cut]);
-    }
-    args.addAll(['-t', d, '-map', '0:v:0']);
-    if (music != null) {
-      final fadeAt = math.max(0, duration - 1.2).toStringAsFixed(3);
-      args.addAll(['-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-af', 'volume=${music.volume.toStringAsFixed(2)},afade=t=in:d=0.05,afade=t=out:st=$fadeAt:d=1.2']);
-    }
-    args.addAll(['-c:v', 'copy', '-movflags', '+faststart', out]);
+    final song = '${work.path}/sound.m4a';
+    final hasSound = await mixSound(sounds, music, duration: duration, out: song, duck: duck);
+    if (hasSound) args.addAll(['-i', song]);
+    args.addAll(['-t', duration.toStringAsFixed(3), '-map', '0:v:0', if (hasSound) ...['-map', '1:a:0', '-c:a', 'copy'], '-c:v', 'copy', '-movflags', '+faststart', out]);
     final (ok, log) = await runFFmpeg(args);
-    if (!ok) throw Exception('Ghép nhạc lỗi: $log');
-    for (final p in segments) {
-      File(p).delete().ignore();
-    }
+    if (!ok) throw Exception('Ghép tiếng lỗi: $log');
     for (final s in stores.values) {
       s.close();
+    }
+    // Chỉ giữ lại video đã xong; bảng Xuất xóa nốt khi người dùng rời đi.
+    for (final f in work.listSync().whereType<File>()) {
+      if (!f.path.endsWith('.mp4')) f.delete().ignore();
     }
     onProgress(1);
     return out;
   } catch (e) {
     await encoding?.catchError((_) {});
-    if (e is ExportCancelled) {
-      await cancelFFmpeg();
-      work.delete(recursive: true).ignore();
+    if (e is ExportCancelled) await cancelFFmpeg();
+    for (final s in stores.values) {
+      s.close();
     }
+    work.delete(recursive: true).ignore();
     rethrow;
   }
 }

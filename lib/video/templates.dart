@@ -1,29 +1,10 @@
 import 'package:flutter/painting.dart';
 
-/// Kiểu ghép: cách đặt ảnh / clip trong khung hình.
-enum VideoLayout {
-  single('Từng cảnh', 'Mỗi ảnh một cảnh, đầy khung'),
-  split('Chia đôi', 'Hai ảnh trên dưới'),
-  grid('Lưới 4', 'Bốn ô hiện lần lượt theo phách'),
-  polaroid('Polaroid', 'Ảnh rơi xuống thành chồng'),
-  strip('Cuộn phim', 'Dải phim trôi liên tục');
+import 'scenes.dart';
+import 'transitions.dart';
 
-  const VideoLayout(this.label, this.hint);
-  final String label, hint;
-}
-
-/// Chuyển cảnh.
-enum VideoTransition {
-  cut('Cắt'),
-  fade('Mờ dần'),
-  zoom('Phóng'),
-  slide('Trượt'),
-  flash('Chớp sáng'),
-  whip('Lia nhanh');
-
-  const VideoTransition(this.label);
-  final String label;
-}
+export 'scenes.dart' show SceneLayout;
+export 'transitions.dart' show VideoTransition;
 
 /// Lớp trang trí trên cùng của mẫu.
 enum VideoOverlay { none, vlog, film, polaroid, soft, grid, beat }
@@ -63,7 +44,7 @@ class VideoTemplate {
   });
 
   final String id, name, tagline, title;
-  final VideoLayout layout;
+  final SceneLayout layout;
   final VideoTransition transition;
   final int beatsPerShot, filter;
   final VideoOverlay overlay;
@@ -80,7 +61,7 @@ const videoTemplates = [
     id: 'cut',
     name: 'Cắt nhịp',
     tagline: 'Không chuyển cảnh, cắt gắt theo nhạc',
-    layout: VideoLayout.single,
+    layout: SceneLayout.full,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
     overlay: VideoOverlay.none,
@@ -91,7 +72,7 @@ const videoTemplates = [
     id: 'daily',
     name: 'Nhật ký',
     tagline: 'Vlog hằng ngày, có ngày giờ và REC',
-    layout: VideoLayout.single,
+    layout: SceneLayout.full,
     transition: VideoTransition.zoom,
     beatsPerShot: 2,
     overlay: VideoOverlay.vlog,
@@ -104,7 +85,7 @@ const videoTemplates = [
     id: 'film',
     name: 'Film 35mm',
     tagline: 'Viền phim, dấu ngày cam, hạt film',
-    layout: VideoLayout.single,
+    layout: SceneLayout.full,
     transition: VideoTransition.flash,
     beatsPerShot: 4,
     overlay: VideoOverlay.film,
@@ -117,7 +98,7 @@ const videoTemplates = [
     id: 'polaroid',
     name: 'Polaroid',
     tagline: 'Ảnh rơi thành chồng trên giấy',
-    layout: VideoLayout.polaroid,
+    layout: SceneLayout.polaroid,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
     overlay: VideoOverlay.polaroid,
@@ -132,7 +113,7 @@ const videoTemplates = [
     id: 'beat',
     name: 'Nhịp nhanh',
     tagline: 'Cắt theo từng phách, chớp sáng',
-    layout: VideoLayout.single,
+    layout: SceneLayout.full,
     transition: VideoTransition.cut,
     beatsPerShot: 1,
     overlay: VideoOverlay.beat,
@@ -147,7 +128,7 @@ const videoTemplates = [
     id: 'grid',
     name: 'Lưới ngày',
     tagline: 'Bốn khoảnh khắc mỗi khung',
-    layout: VideoLayout.grid,
+    layout: SceneLayout.grid,
     transition: VideoTransition.slide,
     beatsPerShot: 1,
     overlay: VideoOverlay.grid,
@@ -162,7 +143,7 @@ const videoTemplates = [
     id: 'soft',
     name: 'Nhẹ nhàng',
     tagline: 'Viền trắng, chữ có chân, mờ dần',
-    layout: VideoLayout.single,
+    layout: SceneLayout.full,
     transition: VideoTransition.fade,
     beatsPerShot: 4,
     overlay: VideoOverlay.soft,
@@ -177,7 +158,7 @@ const videoTemplates = [
     id: 'split',
     name: 'Đôi khung',
     tagline: 'Hai ảnh song song, trượt vào',
-    layout: VideoLayout.split,
+    layout: SceneLayout.split,
     transition: VideoTransition.slide,
     beatsPerShot: 2,
     overlay: VideoOverlay.vlog,
@@ -190,7 +171,7 @@ const videoTemplates = [
     id: 'reel',
     name: 'Cuộn phim',
     tagline: 'Dải phim trôi theo nhạc',
-    layout: VideoLayout.strip,
+    layout: SceneLayout.strip,
     transition: VideoTransition.cut,
     beatsPerShot: 2,
     overlay: VideoOverlay.film,
@@ -276,6 +257,12 @@ class VideoStyle {
   bool flash, punch;
   Color background, ink;
 
+  /// Khoảng cách và góc bo giữa các ô (cảnh ghép nhiều ảnh), 0..1.
+  double gap = .3, corner = .25;
+
+  /// Các ô hiện lần lượt theo phách thay vì cùng lúc.
+  bool stagger = true;
+
   Map<String, dynamic> toJson() => {
         'showTitle': showTitle,
         if (font != null) 'font': font,
@@ -290,6 +277,9 @@ class VideoStyle {
         'flash': flash,
         'punch': punch,
         'background': background.toARGB32(),
+        'gap': gap,
+        'corner': corner,
+        'stagger': stagger,
       };
 
   void readJson(Map<String, dynamic> m) {
@@ -305,6 +295,9 @@ class VideoStyle {
     grain = (m['grain'] as num?)?.toDouble() ?? grain;
     flash = m['flash'] as bool? ?? flash;
     punch = m['punch'] as bool? ?? punch;
+    gap = (m['gap'] as num?)?.toDouble() ?? gap;
+    corner = (m['corner'] as num?)?.toDouble() ?? corner;
+    stagger = m['stagger'] as bool? ?? stagger;
     if (m['background'] case final int v) background = Color(v);
   }
 }

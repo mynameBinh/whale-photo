@@ -21,7 +21,7 @@ class BatchProgress extends StatelessWidget {
           child: Container(
             width: 280,
             padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(20)),
+            decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(kRadius)),
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text('Đang lưu ảnh ${b.done + 1}/${b.total}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 14),

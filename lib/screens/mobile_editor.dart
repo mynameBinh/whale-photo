@@ -242,7 +242,7 @@ class _MobileEditorState extends State<MobileEditor> {
                       backgroundColor: tk.accent,
                       foregroundColor: tk.onAccent,
                       minimumSize: const Size(72, 36),
-                      shape: const StadiumBorder(),
+                      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(kRadius))),
                       textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700),
                     ),
                     onPressed: ph == null || s.busy ? null : () => _export(s),
@@ -313,7 +313,7 @@ class _ToolPicker extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: tk.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(kRadius)),
         boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
       ),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -366,7 +366,7 @@ class _RoundTool extends StatelessWidget {
       label: label,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(kRadius),
         child: SizedBox(
           width: size + 22,
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -421,7 +421,7 @@ class _ToolPanel extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: tk.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(kRadius)),
         boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
       ),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -740,7 +740,7 @@ class _GroupDock extends StatelessWidget {
         padding: const EdgeInsets.all(6),
         decoration: BoxDecoration(
           color: tk.panel,
-          borderRadius: BorderRadius.circular(31),
+          borderRadius: BorderRadius.circular(kRadius),
           border: Border.all(color: tk.border),
           boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .1), blurRadius: 16, offset: const Offset(0, 6))],
         ),
@@ -754,7 +754,7 @@ class _GroupDock extends StatelessWidget {
               top: 0,
               bottom: 0,
               width: w,
-              child: Container(decoration: BoxDecoration(color: tk.accent.withValues(alpha: tk.isDark ? .22 : .15), borderRadius: BorderRadius.circular(25))),
+              child: Container(decoration: BoxDecoration(color: tk.accent.withValues(alpha: tk.isDark ? .22 : .15), borderRadius: BorderRadius.circular(kRadius))),
             ),
             Row(children: [
               for (final g in mobileTabs)
@@ -805,9 +805,9 @@ class _ActionPill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Material(
           color: filled ? tk.accent : Colors.transparent,
-          shape: StadiumBorder(side: filled ? BorderSide.none : BorderSide(color: tk.border, width: 1.2)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: filled ? BorderSide.none : BorderSide(color: tk.border, width: 1.2)),
           child: InkWell(
-            customBorder: const StadiumBorder(),
+            customBorder: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(kRadius))),
             onTap: busy ? null : onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),

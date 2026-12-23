@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -8,27 +9,51 @@ import 'package:flutter/services.dart';
 
 import '../theme/tokens.dart';
 import '../video/composer.dart';
+import '../video/effects.dart';
 import '../video/media.dart';
+import '../video/notes.dart';
+import '../video/speed.dart';
+import '../video/templates.dart';
 import '../video/video_state.dart';
 
-const _rulerH = 20.0, _clipH = 58.0, _musicH = 32.0, _gap = 8.0, _grip = 16.0;
+const _rulerH = 20.0, _clipH = 60.0, _gap = 6.0, _grip = 16.0, _tile = 58.0;
+const _clipTop = _rulerH, _noteTop = _clipTop + _clipH + _gap + 2;
 
-enum _Drag { none, pan, left, right }
+/// Chiều cao đủ cho mọi dải của timeline.
+const timelineHeight = _noteTop + 24 * 2 + 3 + _gap + 30 + 2;
 
-/// Dòng thời gian: vạch phát đứng yên ở giữa, kéo ngang để tua, chụm hai ngón để phóng to.
-/// Chạm một cảnh để chọn rồi kéo hai mép để cắt; giữ một cảnh và kéo để đổi chỗ.
+/// Một dải chữ thì các dải cao lên cho dễ chạm; chữ chồng giờ nhau mới tách thành hai dải thấp hơn.
+({double note, double musicTop, double music}) _rows(VideoState s) {
+  final two = noteLanes(s.notes).values.any((k) => k > 0);
+  return two ? (note: 24, musicTop: _noteTop + 51 + _gap, music: 30) : (note: 32, musicTop: _noteTop + 32 + _gap, music: 40);
+}
+
+enum _Drag { none, pan, left, right, body }
+
+/// Dòng thời gian. Vạch phát đứng yên ở giữa, kéo ngang để tua, chụm hai ngón để phóng to.
+/// Chạm cảnh hoặc chữ để chọn rồi kéo hai mép; giữ cảnh và kéo để đổi chỗ; chạm dấu cộng giữa hai cảnh để chọn chuyển cảnh.
 class VideoTimeline extends StatefulWidget {
-  const VideoTimeline({super.key, required this.state, required this.time, required this.onSeek, required this.onPause});
+  const VideoTimeline({super.key, required this.state, required this.time, required this.onSeek, required this.onPause, this.onAdd, this.onMusic, this.onText});
   final VideoState state;
   final ValueNotifier<double> time;
   final ValueChanged<double> onSeek;
   final VoidCallback onPause;
 
+  /// Bấm nút thêm cảnh, dải nhạc, dải chữ trống.
+  final VoidCallback? onAdd, onMusic, onText;
+
   @override
-  State<VideoTimeline> createState() => _VideoTimelineState();
+  State<VideoTimeline> createState() => VideoTimelineState();
 }
 
-class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderStateMixin {
+/// Đang nhấc cảnh [from]: ngón tay ở [x], sẽ thả vào chỗ [to], hàng ô nhỏ bắt đầu ở [row].
+class _Lift {
+  const _Lift(this.from, this.x, this.to, this.row);
+  final int from, to;
+  final double x, row;
+}
+
+class VideoTimelineState extends State<VideoTimeline> with SingleTickerProviderStateMixin {
   late final _fling = AnimationController.unbounded(vsync: this)..addListener(_onFling);
 
   /// Điểm ảnh cho mỗi giây.
@@ -36,9 +61,8 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
 
   /// Giây đang nằm giữa màn khi kéo mép (lúc đó hình xem trước chạy theo mép chứ không theo vạch giữa).
   final _hold = ValueNotifier<double?>(null);
-
-  /// Đang nhấc cảnh nào để đổi chỗ, ngón tay ở đâu, sẽ thả vào đâu.
-  final _lift = ValueNotifier<(int, double, int)?>(null);
+  final _lift = ValueNotifier<_Lift?>(null);
+  Timer? _edge;
 
   _Drag _drag = _Drag.none;
   Offset _down = Offset.zero;
@@ -48,11 +72,12 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
 
   VideoState get _s => widget.state;
   double get _view => _hold.value ?? widget.time.value;
-  double _x(double t) => _width / 2 + (t - _view) * _zoom.value;
+  double xOf(double t) => _width / 2 + (t - _view) * _zoom.value;
   double _t(double x) => _view + (x - _width / 2) / _zoom.value;
 
   @override
   void dispose() {
+    _edge?.cancel();
     _fling.dispose();
     _zoom.dispose();
     _hold.dispose();
@@ -67,7 +92,8 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
     if (_fling.value <= 0 || _fling.value >= _s.duration) _fling.stop();
   }
 
-  void _zoomTo(double z) => _zoom.value = z.clamp(14.0, 260.0);
+  void _zoomTo(double z) => _zoom.value = z.clamp(8.0, 260.0);
+  void zoomBy(double k) => _zoomTo(_zoom.value * k);
 
   Shot? get _pickedShot {
     final m = _s.picked;
@@ -84,32 +110,88 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
     return null;
   }
 
-  bool _onClips(double y) => y >= _rulerH && y <= _rulerH + _clipH;
+  bool _onClips(double y) => y >= _clipTop && y <= _clipTop + _clipH;
+
+  double get _noteH => _rows(_s).note;
+
+  TextNote? _noteAt(Offset p) {
+    final lanes = noteLanes(_s.notes);
+    for (final n in _s.notes.reversed) {
+      final top = _noteTop + lanes[n]! * (_noteH + 3);
+      if (p.dy >= top - 2 && p.dy <= top + _noteH + 2 && p.dx >= xOf(n.start) - 2 && p.dx <= math.max(xOf(n.end), xOf(n.start) + 26)) return n;
+    }
+    return null;
+  }
+
+  /// Chỗ cắt có dấu cộng dưới ngón tay.
+  Shot? _cutAt(Offset p) {
+    if (!_onClips(p.dy)) return null;
+    Shot? best;
+    var d = 20.0;
+    for (final s in _s.timeline.shots) {
+      if (!cutShown(_s, s, _zoom.value)) continue;
+      final gap = (xOf(s.start) - p.dx).abs();
+      if (gap < d) {
+        d = gap;
+        best = s;
+      }
+    }
+    return best;
+  }
 
   void _scaleStart(ScaleStartDetails d) {
     _fling.stop();
     widget.onPause();
     _startZoom = _zoom.value;
     _startView = widget.time.value;
+    _snapped = null;
     _drag = _Drag.pan;
+    if (d.pointerCount > 1) return;
+    if (_s.note case final n?) {
+      final top = _noteTop + (noteLanes(_s.notes)[n] ?? 0) * (_noteH + 3);
+      if (_down.dy < top - 8 || _down.dy > top + _noteH + 8) return;
+      final l = xOf(n.start), r = xOf(n.end);
+      if (_down.dx < l - 26 || _down.dx > r + 26) return;
+      _drag = _down.dx < l + 4 ? _Drag.left : (_down.dx > r - 4 ? _Drag.right : _Drag.body);
+      _startAt = n.start;
+      _startLen = n.length;
+      _hold.value = widget.time.value;
+      return;
+    }
     final p = _pickedShot;
-    if (d.pointerCount > 1 || p == null || !_onClips(_down.dy)) return;
+    if (p == null || !_onClips(_down.dy)) return;
     // Mép bắt được cả ở phía ngoài cảnh, cho ngón tay to.
-    final l = _x(p.start), r = _x(p.end);
-    final dl = (_down.dx - l).abs(), dr = (_down.dx - r).abs();
+    final dl = (_down.dx - xOf(p.start)).abs(), dr = (_down.dx - xOf(p.end)).abs();
     if (math.min(dl, dr) > 26) return;
     _drag = dl < dr ? _Drag.left : _Drag.right;
-    final m = _s.picked!;
+    final m = _lead!;
     _startAt = m.start;
     _startLen = p.length;
-    _snapped = null;
     _hold.value = widget.time.value;
   }
 
+  /// Độ dài của cảnh ghép nằm ở ảnh đứng đầu.
+  MediaItem? get _lead => _s.picked == null ? null : _s.leadOf(_s.picked!);
+
   void _scaleUpdate(ScaleUpdateDetails d) {
-    final dx = d.localFocalPoint.dx - _down.dx;
+    final dx = d.localFocalPoint.dx - _down.dx, by = dx / _zoom.value;
+    if (_s.note case final n? when _drag != _Drag.pan && _drag != _Drag.none) {
+      _s.editNote(n, (n) {
+        switch (_drag) {
+          case _Drag.left:
+            final end = _startAt + _startLen, a = _snap(_startAt + by).clamp(0.0, end - .3);
+            n.start = a;
+            n.length = end - a;
+          case _Drag.right:
+            n.length = math.max(.3, math.min(_snap(_startAt + _startLen + by), _s.duration) - _startAt);
+          default:
+            n.start = _snap(_startAt + by).clamp(0.0, math.max(0.0, _s.duration - .3));
+        }
+      }, key: 'drag');
+      return;
+    }
     switch (_drag) {
-      case _Drag.none:
+      case _Drag.none || _Drag.body:
         break;
       case _Drag.pan:
         if (d.pointerCount > 1) {
@@ -120,15 +202,14 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
       case _Drag.right:
         final p = _pickedShot;
         if (p == null) return;
-        _s.setLength(_s.picked!, _snap(p.start + _startLen + dx / _zoom.value) - p.start);
+        _s.setLength(_lead!, _snap(p.start + _startLen + by) - p.start);
         _seek(_pickedShot!.end - 1 / videoFps);
       case _Drag.left:
-        final m = _s.picked;
+        final m = _lead;
         if (m == null) return;
-        final by = dx / _zoom.value;
         if (m.isVideo) {
-          final end = _startAt + _startLen;
-          _s.setRange(m, math.min(_startAt + by, end - minShotSeconds), end);
+          final end = _startAt + _startLen * m.rate;
+          _s.setRange(m, math.min(_startAt + by * m.rate, end - minShotSeconds * m.rate), end);
         } else {
           _s.setLength(m, _startLen - by);
         }
@@ -139,23 +220,25 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
     }
   }
 
-  /// Hít vào phách khi mép ở gần, rung nhẹ để biết.
+  /// Hít vào phách, chỗ cắt hoặc vạch phát khi ở gần, rung nhẹ để biết.
   double _snap(double t) {
-    if (_s.music == null || !_s.beatSync) return t;
-    final b = _s.grid.nearest(t);
-    if ((b - t).abs() * _zoom.value > 9) {
-      _snapped = null;
-      return t;
+    final near = [
+      if (_s.music != null && _s.beatSync) _s.grid.nearest(t),
+      if (_s.note != null) ...[widget.time.value, 0.0, for (final s in _s.timeline.shots) s.end],
+    ];
+    double? best;
+    for (final b in near) {
+      if ((b - t).abs() * _zoom.value <= 9 && (best == null || (b - t).abs() < (best - t).abs())) best = b;
     }
-    if (_snapped != b) HapticFeedback.selectionClick();
-    _snapped = b;
-    return b;
+    if (best != null && _snapped != best) HapticFeedback.selectionClick();
+    _snapped = best;
+    return best ?? t;
   }
 
   void _scaleEnd(ScaleEndDetails d) {
     final was = _drag;
     _drag = _Drag.none;
-    if (was == _Drag.left || was == _Drag.right) {
+    if (was != _Drag.pan) {
       _hold.value = null;
       return;
     }
@@ -165,13 +248,33 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
 
   void _tap(TapUpDetails d) {
     _fling.stop();
-    final s = _onClips(d.localPosition.dy) ? _shotAtX(d.localPosition.dx) : null;
+    final p = d.localPosition;
+    if (_cutAt(p) case final c?) {
+      HapticFeedback.selectionClick();
+      widget.onPause();
+      _seek(c.start);
+      _s.pickCut(_s.items[c.items.first]);
+      return;
+    }
+    if (_noteAt(p) case final n?) {
+      HapticFeedback.selectionClick();
+      _s.pickNote(_s.note == n ? null : n);
+      if (!n.showsAt(widget.time.value)) {
+        widget.onPause();
+        _seek(n.start + math.min(.5, n.length / 2));
+      }
+      return;
+    }
+    if (p.dy > _rows(_s).musicTop - 3 && p.dx > xOf(0) && p.dx < xOf(_s.duration)) return widget.onMusic?.call();
+    if (p.dy >= _noteTop - 2 && _s.notes.isEmpty && p.dx > xOf(0) && p.dx < xOf(_s.duration)) return widget.onText?.call();
+    final s = _onClips(p.dy) ? _shotAtX(p.dx) : null;
     if (s == null) {
       _s.pick(null);
       return;
     }
     HapticFeedback.selectionClick();
-    final m = _s.items[s.items.first];
+    // Cảnh ghép: chạm vào ảnh nào thì chọn đúng ảnh ấy.
+    final m = _s.items[s.items[((p.dx - xOf(s.start)) / (xOf(s.end) - xOf(s.start)) * s.items.length).floor().clamp(0, s.items.length - 1)]];
     final again = _s.picked == m;
     _s.pick(again ? null : m);
     final t = widget.time.value;
@@ -181,40 +284,57 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
     }
   }
 
+  // ── Đổi chỗ: mọi cảnh thu về ô vuông bằng nhau nên kéo đi xa cũng chỉ một đoạn ngắn ──
   void _liftStart(LongPressStartDetails d) {
-    final s = _onClips(d.localPosition.dy) ? _shotAtX(d.localPosition.dx) : null;
-    if (s == null || _s.items.length < 2) return;
+    final p = d.localPosition;
+    if (_noteAt(p) case final n?) {
+      HapticFeedback.selectionClick();
+      _s.pickNote(n);
+      return;
+    }
+    final s = _onClips(p.dy) ? _shotAtX(p.dx) : null;
+    if (s == null || _s.timeline.shots.length < 2) return;
     widget.onPause();
     HapticFeedback.mediumImpact();
-    _lift.value = (s.index, d.localPosition.dx, s.index);
+    _place(s.index, p.dx, p.dx - (s.index + .5) * _tile);
+    _edge = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final l = _lift.value;
+      if (l == null) return;
+      final by = l.x < 46 ? 5.0 : (l.x > _width - 46 ? -5.0 : 0.0);
+      if (by != 0) _place(l.from, l.x, l.row + by);
+    });
+  }
+
+  void _place(int from, double x, double row) {
+    final n = _s.timeline.shots.length, long = n * _tile;
+    // Hàng ngắn thì nằm trọn trong màn, hàng dài thì cuộn được tới hai đầu.
+    row = long <= _width - 24 ? row.clamp(12.0, _width - long - 12) : row.clamp(_width - long - 12, 12.0);
+    final to = ((x - row) / _tile - .5).round().clamp(0, n - 1);
+    if (_lift.value != null && _lift.value!.to != to) HapticFeedback.selectionClick();
+    _lift.value = _Lift(from, x, to, row);
   }
 
   void _liftMove(LongPressMoveUpdateDetails d) {
     final l = _lift.value;
-    if (l == null) return;
-    var to = 0;
-    for (final s in _s.timeline.shots) {
-      if (s.index != l.$1 && d.localPosition.dx > _x((s.start + s.end) / 2)) to++;
-    }
-    if (to != l.$3) HapticFeedback.selectionClick();
-    _lift.value = (l.$1, d.localPosition.dx, to);
+    if (l != null) _place(l.from, d.localPosition.dx, l.row);
   }
 
-  void _liftEnd(LongPressEndDetails _) {
+  void _liftEnd() {
+    _edge?.cancel();
     final l = _lift.value;
     _lift.value = null;
     if (l == null) return;
-    final m = _s.items[l.$1];
-    _s.move(l.$1, l.$3);
+    final m = _s.items[_s.timeline.shots[l.from].items.first];
+    _s.move(l.from, l.to);
     _s.pick(m);
-    _seek(_s.shotOf(l.$3)?.start ?? 0);
+    _seek(_s.shotOf(_s.items.indexOf(m))?.start ?? 0);
   }
 
   void _wheel(PointerSignalEvent e) {
     if (e is! PointerScrollEvent) return;
     widget.onPause();
     if (HardwareKeyboard.instance.isControlPressed) {
-      _zoomTo(_zoom.value * math.exp(-e.scrollDelta.dy / 300));
+      zoomBy(math.exp(-e.scrollDelta.dy / 300));
     } else {
       _seek(widget.time.value + (e.scrollDelta.dx + e.scrollDelta.dy) / _zoom.value);
     }
@@ -231,7 +351,7 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
             onPointerDown: (e) => _down = e.localPosition,
             onPointerSignal: _wheel,
             child: Semantics(
-              label: 'Dòng thời gian, ${_s.items.length} cảnh. Kéo ngang để tua, chạm một cảnh để chọn.',
+              label: 'Dòng thời gian, ${_s.timeline.shots.length} cảnh, ${_s.notes.length} dòng chữ. Kéo ngang để tua, chạm để chọn, chạm dấu cộng giữa hai cảnh để chọn chuyển cảnh.',
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: _tap,
@@ -240,132 +360,225 @@ class _VideoTimelineState extends State<VideoTimeline> with SingleTickerProvider
                 onScaleEnd: _scaleEnd,
                 onLongPressStart: _liftStart,
                 onLongPressMoveUpdate: _liftMove,
-                onLongPressEnd: _liftEnd,
-                child: CustomPaint(
-                  size: Size.infinite,
-                  painter: _TimelinePainter(_s, tk, widget.time, _hold, _zoom, _lift, _s.picked),
-                ),
+                onLongPressEnd: (_) => _liftEnd(),
+                onLongPressCancel: _liftEnd,
+                child: CustomPaint(size: Size.infinite, painter: _TimelinePainter(_s, tk, widget.time, _hold, _zoom, _lift)),
               ),
             ),
           ),
         ),
-        Positioned(
-          right: 4,
-          bottom: 0,
-          child: Row(children: [
-            _ZoomButton(Icons.remove, 'Thu nhỏ timeline', () => _zoomTo(_zoom.value / 1.5)),
-            _ZoomButton(Icons.add, 'Phóng to timeline', () => _zoomTo(_zoom.value * 1.5)),
-          ]),
-        ),
+        if (widget.onAdd != null)
+          Positioned(
+            right: 0,
+            top: _clipTop,
+            height: _clipH,
+            // Đang nhấc cảnh thì nhường chỗ cho hàng ô xếp.
+            child: ValueListenableBuilder(
+              valueListenable: _lift,
+              builder: (context, l, child) => Visibility(visible: l == null, child: child!),
+              child: DecoratedBox(
+              decoration: BoxDecoration(gradient: LinearGradient(colors: [tk.panel.withValues(alpha: 0), tk.panel], stops: const [0, .35])),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 7, 10, 7),
+                child: Tooltip(
+                  message: 'Thêm ảnh, clip',
+                  child: Material(
+                    color: tk.accent,
+                    borderRadius: BorderRadius.circular(kRadius),
+                    child: InkWell(borderRadius: BorderRadius.circular(kRadius), onTap: widget.onAdd, child: SizedBox(width: 44, child: Icon(Icons.add, color: tk.onAccent, size: 26))),
+                  ),
+                ),
+              ),
+            ),
+            ),
+          ),
       ]);
     });
   }
 }
 
-class _ZoomButton extends StatelessWidget {
-  const _ZoomButton(this.icon, this.tip, this.onTap);
-  final IconData icon;
-  final String tip;
-  final VoidCallback onTap;
+/// Mỗi dòng chữ nằm ở dải nào (0 hoặc 1): chồng giờ nhau thì xuống dải dưới.
+Map<TextNote, int> noteLanes(List<TextNote> notes) {
+  final out = <TextNote, int>{}, ends = [0.0, 0.0];
+  for (final n in [...notes]..sort((a, b) => a.start.compareTo(b.start))) {
+    final k = n.start >= ends[0] - .01 ? 0 : 1;
+    out[n] = k;
+    ends[k] = math.max(ends[k], n.end);
+  }
+  return out;
+}
 
-  @override
-  Widget build(BuildContext context) => IconButton(
-        tooltip: tip,
-        visualDensity: VisualDensity.compact,
-        constraints: const BoxConstraints(minWidth: 40, minHeight: 32),
-        padding: EdgeInsets.zero,
-        onPressed: onTap,
-        icon: Icon(icon, size: 18, color: context.tk.muted),
-      );
+/// Dấu cộng ở đầu cảnh [s] có hiện không: cảnh quá hẹp, hoặc đang kéo mép cảnh kề nó, thì ẩn.
+bool cutShown(VideoState v, Shot s, double pps) {
+  if (s.index == 0) return false;
+  final prev = v.timeline.shots[s.index - 1];
+  if (math.min(s.length, prev.length) * pps < 30) return false;
+  final p = v.picked;
+  return p == null || !(s.items.any((i) => v.items[i] == p) || prev.items.any((i) => v.items[i] == p));
 }
 
 class _TimelinePainter extends CustomPainter {
-  _TimelinePainter(this.s, this.tk, this.time, this.hold, this.zoom, this.lift, this.picked)
-      : timeline = s.timeline,
-        super(repaint: Listenable.merge([time, hold, zoom, lift, s.repaint]));
+  _TimelinePainter(this.s, this.tk, this.time, this.hold, this.zoom, this.lift) : super(repaint: Listenable.merge([time, hold, zoom, lift, s, s.repaint]));
   final VideoState s;
   final SereneTokens tk;
   final ValueNotifier<double> time, zoom;
   final ValueNotifier<double?> hold;
-  final ValueNotifier<(int, double, int)?> lift;
-  final MediaItem? picked;
-  final Timeline timeline;
+  final ValueNotifier<_Lift?> lift;
+
+  static const _round = Radius.circular(kRadius);
 
   @override
   void paint(Canvas c, Size size) {
     c.clipRect(Offset.zero & size);
+    final timeline = s.timeline;
     final pps = zoom.value, view = hold.value ?? time.value, mid = size.width / 2;
     double x(double t) => mid + (t - view) * pps;
     final from = math.max(0.0, view - mid / pps), to = view + mid / pps;
 
     _ruler(c, size, x, pps, from, to);
+    if (lift.value case final l?) {
+      _lifted(c, size, l);
+      return;
+    }
 
-    final l = lift.value;
     for (final sh in timeline.shots) {
       if (sh.end < from || sh.start > to) continue;
-      final m = s.items[sh.items.first];
-      final r = Rect.fromLTRB(x(sh.start) + 1, _rulerH, x(sh.end) - 1, _rulerH + _clipH);
-      _clip(c, r, m, sh, pps, size.width, faded: l?.$1 == sh.index);
+      _clip(c, Rect.fromLTRB(x(sh.start) + .75, _clipTop, x(sh.end) - .75, _clipTop + _clipH), sh, pps, size.width);
     }
-    final p = picked;
-    if (p != null && l == null) {
-      final i = s.items.indexOf(p);
-      final sh = i < 0 ? null : s.shotOf(i);
-      if (sh != null) _grips(c, Rect.fromLTRB(x(sh.start), _rulerH, x(sh.end), _rulerH + _clipH), sh.length);
+    for (final sh in timeline.shots) {
+      if (sh.start < from - 1 || sh.start > to + 1 || !cutShown(s, sh, pps)) continue;
+      _cut(c, x(sh.start), sh, pps);
     }
+    if (s.picked case final p?) {
+      final sh = s.shotOf(s.items.indexOf(p));
+      if (sh != null) _grips(c, Rect.fromLTRB(x(sh.start), _clipTop, x(sh.end), _clipTop + _clipH));
+    }
+    _notes(c, size, x);
     _music(c, size, x, pps, from, to);
-    if (l != null) _lifted(c, l, x);
 
     // Vạch phát.
-    final at = x(time.value);
-    final line = Paint()
+    final at = x(time.value), line = Paint()
       ..color = tk.text
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
-    c.drawLine(Offset(at, _rulerH - 6), Offset(at, _rulerH + _clipH + _gap + _musicH + 4), line);
-    c.drawCircle(Offset(at, _rulerH - 6), 4, Paint()..color = tk.text);
+    c.drawLine(Offset(at, _rulerH - 5), Offset(at, timelineHeight - 1), line);
+    c.drawPath(
+        Path()
+          ..moveTo(at - 6, _rulerH - 13)
+          ..lineTo(at + 6, _rulerH - 13)
+          ..lineTo(at + 6, _rulerH - 8)
+          ..lineTo(at, _rulerH - 2)
+          ..lineTo(at - 6, _rulerH - 8)
+          ..close(),
+        Paint()..color = tk.text);
   }
 
   void _ruler(Canvas c, Size size, double Function(double) x, double pps, double from, double to) {
     var step = 60.0;
     for (final v in const [.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0]) {
-      if (v * pps >= 52) {
+      if (v * pps >= 60) {
         step = v;
         break;
       }
     }
-    for (var i = (from / step).floor(); i * step <= math.min(to, timeline.duration + .01); i++) {
+    final dot = Paint()..color = tk.muted.withValues(alpha: .45);
+    for (var i = (from / step).floor(); i * step <= math.min(to + step, s.duration + .01); i++) {
       final t = i * step;
-      final label = step < 1 ? '${t.toStringAsFixed(1)}s' : '${t ~/ 60}:${(t % 60).round().toString().padLeft(2, '0')}';
-      _text(c, label, Offset(x(t), 2), 10, tk.muted, center: true);
+      final label = step < 1 && i.isOdd ? '${t.toStringAsFixed(1)}s' : '${t ~/ 60}:${(t % 60).floor().toString().padLeft(2, '0')}';
+      // Vạch phát đè lên chữ nào thì bỏ chữ đó.
+      if ((x(t) - x(time.value)).abs() > 20) _text(c, label, Offset(x(t), 3), 10, tk.muted, center: true);
+      if (t + step / 2 < s.duration) c.drawCircle(Offset(x(t + step / 2), 9), 1.2, dot);
     }
   }
 
-  void _clip(Canvas c, Rect r, MediaItem m, Shot sh, double pps, double width, {bool faded = false}) {
-    final rr = RRect.fromRectAndRadius(r, const Radius.circular(8));
+  void _clip(Canvas c, Rect r, Shot sh, double pps, double width) {
+    if (r.width <= 0) return;
     c.save();
-    c.clipRRect(rr);
+    c.clipRRect(RRect.fromRectAndRadius(r, _round));
     c.drawRect(r, Paint()..color = tk.sunk);
-    final cover = m.cover;
-    if (cover != null) {
+    final n = sh.items.length, paint = Paint()..filterQuality = FilterQuality.medium;
+    for (var k = 0; k < n; k++) {
+      final m = s.items[sh.items[k]], cover = m.cover;
+      final part = Rect.fromLTWH(r.left + k * r.width / n, r.top, r.width / n, r.height);
+      if (cover == null || part.right < 0 || part.left > width) continue;
+      c.save();
+      c.clipRect(part);
       // Dải phim: mỗi ô là khung ở đúng thời điểm đó.
-      final tile = (_clipH * cover.width / cover.height).clamp(34.0, 96.0);
-      final first = math.max(0, ((0 - r.left) / tile).floor());
-      final paint = Paint()
-        ..filterQuality = FilterQuality.medium
-        ..color = Color.fromRGBO(0, 0, 0, faded ? .3 : 1);
-      for (var k = first; r.left + k * tile < math.min(r.right, width); k++) {
-        final im = m.isVideo ? (m.source.thumbAt(m.clipTime((k + .5) * tile / pps)) ?? cover) : cover;
-        _cover(c, im, Rect.fromLTWH(r.left + k * tile, r.top, tile, r.height), paint);
+      final tile = n > 1 ? math.max(part.width, 34.0) : (_clipH * cover.width / cover.height).clamp(34.0, 96.0);
+      for (var i = math.max(0, ((0 - part.left) / tile).floor()); part.left + i * tile < math.min(part.right, width); i++) {
+        final im = m.isVideo ? (m.source.thumbAt(m.clipTime((i + .5) * tile / pps)) ?? cover) : cover;
+        _cover(c, im, Rect.fromLTWH(part.left + i * tile, part.top, tile, part.height), paint);
+      }
+      c.restore();
+      if (k > 0) c.drawRect(Rect.fromLTWH(part.left - 1, part.top, 2, part.height), Paint()..color = tk.panel);
+      if (n > 1 && s.picked == m) c.drawRect(Rect.fromLTWH(part.left, part.bottom - 4, part.width, 4), Paint()..color = tk.accent);
+    }
+    // Độ dài và những gì đã chỉnh trên cảnh.
+    final lead = s.items[sh.items.first], left = math.max(r.left, 0.0) + 5;
+    if (r.width > 46) {
+      final tags = [
+        '${sh.length.toStringAsFixed(1)}s',
+        if (n > 1) lead.layout.label,
+        if (lead.curve != SpeedCurve.none) lead.curve.label else if (lead.speed != 1) '${lead.speed.toStringAsFixed(lead.speed < 1 ? 2 : 1)}x',
+        if (lead.effect != ClipEffect.none) lead.effect.label,
+      ];
+      var at = left;
+      for (final tag in tags) {
+        final tp = _lay(tag, 9.5, Colors.white, bold: true);
+        if (at + tp.width + 10 > r.right - 4) {
+          tp.dispose();
+          break;
+        }
+        c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(at, r.top + 5, tp.width + 8, 15), const Radius.circular(4)), Paint()..color = const Color(0x9E000000));
+        tp.paint(c, Offset(at + 4, r.top + 6.5));
+        at += tp.width + 11;
+        tp.dispose();
       }
     }
-    if (r.width > 44) {
-      final label = '${sh.length.toStringAsFixed(1)}s';
-      final at = Offset(math.max(r.left, 0) + 6, r.bottom - 17);
-      c.drawRRect(RRect.fromRectAndRadius(at.translate(-3, -1) & const Size(32, 15), const Radius.circular(5)), Paint()..color = const Color(0x99000000));
-      _text(c, label, at, 10, Colors.white, bold: true);
-    }
     c.restore();
+  }
+
+  /// Dấu cộng (cắt thẳng) hoặc biểu tượng chuyển cảnh, nằm giữa hai cảnh.
+  void _cut(Canvas c, double x, Shot sh, double pps) {
+    final (kind, d) = s.transitionInto(sh);
+    final cur = s.items[sh.items.first], on = s.cut == cur, y = _clipTop + _clipH / 2;
+    final has = kind != VideoTransition.cut;
+    if (has) {
+      // Vùng hai cảnh hòa vào nhau.
+      final half = d * pps / 2, area = Rect.fromLTRB(x - half, _clipTop, x + half, _clipTop + _clipH);
+      c.drawPath(
+          Path()
+            ..moveTo(area.left, area.top)
+            ..lineTo(area.right, area.bottom)
+            ..lineTo(area.right, area.top)
+            ..lineTo(area.left, area.bottom)
+            ..close(),
+          Paint()..color = tk.accent.withValues(alpha: .38));
+    }
+    final box = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x, y), width: 26, height: 26), const Radius.circular(8));
+    c.drawRRect(box.shift(const Offset(0, 1.5)), Paint()
+      ..color = const Color(0x66000000)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+    c.drawRRect(box, Paint()..color = has || on ? tk.accent : Colors.white);
+    if (on) {
+      c.drawRRect(box.inflate(2.5), Paint()
+        ..color = tk.text
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2);
+    }
+    final ink = has || on ? tk.onAccent : const Color(0xFF17181A);
+    if (!has) {
+      final p = Paint()
+        ..color = ink
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round;
+      c.drawLine(Offset(x - 5.5, y), Offset(x + 5.5, y), p);
+      c.drawLine(Offset(x, y - 5.5), Offset(x, y + 5.5), p);
+    } else {
+      final tp = TextPainter(text: TextSpan(text: String.fromCharCode(kind.icon.codePoint), style: TextStyle(fontFamily: kind.icon.fontFamily, package: kind.icon.fontPackage, fontSize: 17, color: ink)), textDirection: TextDirection.ltr)..layout();
+      tp.paint(c, Offset(x - tp.width / 2, y - tp.height / 2));
+      tp.dispose();
+    }
   }
 
   void _cover(Canvas c, ui.Image im, Rect r, Paint p) {
@@ -374,83 +587,123 @@ class _TimelinePainter extends CustomPainter {
     c.drawImageRect(im, Alignment.center.inscribe(f.source, Offset.zero & src), r, p);
   }
 
-  void _grips(Canvas c, Rect r, double seconds) {
-    final edge = Paint()..color = tk.accent;
-    final out = RRect.fromRectAndRadius(Rect.fromLTRB(r.left - _grip, r.top - 2, r.right + _grip, r.bottom + 2), const Radius.circular(9));
-    c.drawDRRect(out, RRect.fromRectAndRadius(r.deflate(1), const Radius.circular(3)), edge);
+  void _grips(Canvas c, Rect r, {double tall = 9}) {
+    final out = RRect.fromRectAndRadius(Rect.fromLTRB(r.left - _grip, r.top - 2, r.right + _grip, r.bottom + 2), _round);
+    c.drawDRRect(out, RRect.fromRectAndRadius(r.deflate(1), const Radius.circular(3)), Paint()..color = tk.accent);
     final bar = Paint()
       ..color = tk.onAccent
       ..strokeWidth = 2.5
       ..strokeCap = StrokeCap.round;
     for (final gx in [r.left - _grip / 2, r.right + _grip / 2]) {
-      c.drawLine(Offset(gx, r.center.dy - 9), Offset(gx, r.center.dy + 9), bar);
+      c.drawLine(Offset(gx, r.center.dy - tall), Offset(gx, r.center.dy + tall), bar);
     }
   }
 
-  void _music(Canvas c, Size size, double Function(double) x, double pps, double from, double to) {
-    final m = s.music;
-    final end = timeline.duration;
-    if (end <= 0) return;
-    final r = Rect.fromLTRB(x(0) + 1, _rulerH + _clipH + _gap, x(end) - 1, _rulerH + _clipH + _gap + _musicH);
-    c.save();
-    c.clipRRect(RRect.fromRectAndRadius(r, const Radius.circular(8)));
-    c.drawRect(r, Paint()..color = m == null ? tk.sunk : tk.accent.withValues(alpha: .16));
-    if (m == null) {
-      _text(c, 'Chưa có nhạc', Offset(math.max(r.left, 0) + 10, r.top + 9), 11, tk.muted);
+  void _notes(Canvas c, Size size, double Function(double) x) {
+    final noteH = _rows(s).note;
+    if (s.notes.isEmpty) return _empty(c, x, _noteTop, noteH, Icons.title, 'Thêm chữ');
+    final lanes = noteLanes(s.notes);
+    for (final n in s.notes) {
+      final top = _noteTop + lanes[n]! * (noteH + 3);
+      final r = Rect.fromLTRB(x(n.start) + .75, top, math.max(x(n.end) - .75, x(n.start) + 6), top + noteH);
+      if (r.right < -20 || r.left > size.width + 20) continue;
+      final rr = RRect.fromRectAndRadius(r, const Radius.circular(7));
+      c.drawRRect(rr, Paint()..color = tk.second);
+      c.save();
+      c.clipRRect(rr);
+      _text(c, n.text.trim().isEmpty ? n.look.label : n.text.replaceAll('\n', ' '), Offset(math.max(r.left, 0) + 8, top + noteH / 2 - 7), 11.5, tk.onSecond, bold: true);
       c.restore();
-      return;
+      if (s.note == n) _grips(c, r, tall: 5);
     }
+  }
+
+  /// Dải còn trống: lời mời thêm, chạm vào là mở.
+  void _empty(Canvas c, double Function(double) x, double top, double h, IconData icon, String label) {
+    if (s.duration <= 0) return;
+    final r = Rect.fromLTRB(x(0) + .75, top, x(s.duration) - .75, top + h);
+    c.save();
+    c.clipRRect(RRect.fromRectAndRadius(r, const Radius.circular(7)));
+    c.drawRect(r, Paint()..color = tk.sunk);
+    final left = math.max(r.left, 0.0) + 8;
+    final tp = TextPainter(text: TextSpan(text: String.fromCharCode(icon.codePoint), style: TextStyle(fontFamily: icon.fontFamily, fontSize: 14, color: tk.muted)), textDirection: TextDirection.ltr)..layout();
+    tp.paint(c, Offset(left, r.center.dy - 7));
+    tp.dispose();
+    _text(c, label, Offset(left + 19, r.center.dy - 7), 11, tk.muted);
+    c.restore();
+  }
+
+  void _music(Canvas c, Size size, double Function(double) x, double pps, double from, double to) {
+    final m = s.music, end = s.duration;
+    if (end <= 0) return;
+    final (note: _, musicTop: top, music: musicH) = _rows(s);
+    if (m == null) return _empty(c, x, top, musicH, Icons.music_note, 'Thêm nhạc');
+    final r = Rect.fromLTRB(x(0) + .75, top, x(end) - .75, top + musicH);
+    c.save();
+    c.clipRRect(RRect.fromRectAndRadius(r, const Radius.circular(7)));
+    c.drawRect(r, Paint()..color = tk.second.withValues(alpha: .20));
     final bar = Paint()
-      ..color = tk.accent.withValues(alpha: .75)
+      ..color = tk.second
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
     for (var px = math.max(0.0, r.left + 2); px < math.min(size.width, r.right); px += 4) {
-      final h = math.max(1.5, m.peakAt(from + (px - x(from)) / pps) * (_musicH - 10));
+      final h = math.max(1.5, m.peakAt(from + (px - x(from)) / pps) * (musicH - 10) * (.35 + .65 * m.volume));
       c.drawLine(Offset(px, r.center.dy - h / 2), Offset(px, r.center.dy + h / 2), bar);
     }
     if (s.beatSync) {
-      final dot = Paint()..color = tk.text.withValues(alpha: .55);
-      final g = timeline.grid;
+      final dot = Paint()..color = tk.accent, g = s.timeline.grid;
       if (g.interval * pps > 7) {
         for (final b in g.beats) {
           if (b > to || b > end) break;
-          if (b >= from) c.drawCircle(Offset(x(b), r.bottom - 3), 1.6, dot);
+          if (b >= from) c.drawCircle(Offset(x(b), r.bottom - 3), 1.7, dot);
         }
       }
     }
     c.restore();
   }
 
-  void _lifted(Canvas c, (int, double, int) l, double Function(double) x) {
-    // Vạch chỉ chỗ sẽ thả.
-    final others = [for (final sh in timeline.shots) if (sh.index != l.$1) sh];
-    final at = l.$3 < others.length ? others[l.$3].start : others.last.end;
-    c.drawLine(Offset(x(at), _rulerH - 3), Offset(x(at), _rulerH + _clipH + 3), Paint()
+  void _lifted(Canvas c, Size size, _Lift l) {
+    final shots = s.timeline.shots, paint = Paint()..filterQuality = FilterQuality.medium;
+    void tile(int i, Rect r, {double grow = 0}) {
+      final im = s.items[shots[i].items.first].cover, rr = RRect.fromRectAndRadius(r.inflate(grow), _round);
+      if (grow > 0) c.drawShadow(Path()..addRRect(rr), Colors.black, 8, true);
+      c.save();
+      c.clipRRect(rr);
+      c.drawRect(rr.outerRect, Paint()..color = tk.sunk);
+      if (im != null) _cover(c, im, rr.outerRect, paint);
+      c.restore();
+    }
+
+    var slot = 0;
+    for (var i = 0; i < shots.length; i++) {
+      if (i == l.from) continue;
+      if (slot == l.to) slot++;
+      final left = l.row + slot++ * _tile;
+      if (left < -_tile || left > size.width) continue;
+      tile(i, Rect.fromLTWH(left + 2, _clipTop + 3, _tile - 4, _tile - 4));
+    }
+    final hole = Rect.fromLTWH(l.row + l.to * _tile + 2, _clipTop + 3, _tile - 4, _tile - 4);
+    c.drawRRect(RRect.fromRectAndRadius(hole, _round), Paint()
       ..color = tk.accent
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round);
-    final im = s.items[l.$1].cover;
-    if (im == null) return;
-    final r = Rect.fromCenter(center: Offset(l.$2, _rulerH + _clipH / 2), width: 52, height: _clipH + 6);
-    final rr = RRect.fromRectAndRadius(r, const Radius.circular(10));
-    c.drawShadow(Path()..addRRect(rr), Colors.black, 8, true);
-    c.save();
-    c.clipRRect(rr);
-    _cover(c, im, r, Paint()..filterQuality = FilterQuality.medium);
-    c.restore();
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2);
+    tile(l.from, Rect.fromCenter(center: Offset(l.x, _clipTop + _tile / 2), width: _tile - 4, height: _tile - 4), grow: 4);
+    _text(c, 'Thả vào chỗ muốn đặt', Offset(size.width / 2, _noteTop + 16), 12, tk.muted, center: true);
   }
 
+  TextPainter _lay(String t, double size, Color color, {bool bold = false}) => TextPainter(
+        text: TextSpan(text: t, style: TextStyle(fontFamily: 'WhaleSans', fontSize: size, height: 1.2, color: color, fontWeight: bold ? FontWeight.w700 : FontWeight.w500, fontFeatures: const [FontFeature.tabularFigures()])),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+
   void _text(Canvas c, String t, Offset at, double size, Color color, {bool center = false, bool bold = false}) {
-    final tp = TextPainter(
-      text: TextSpan(text: t, style: TextStyle(fontFamily: 'WhaleSans', fontSize: size, color: color, fontWeight: bold ? FontWeight.w700 : FontWeight.w500, fontFeatures: const [FontFeature.tabularFigures()])),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final tp = _lay(t, size, color, bold: bold);
     tp.paint(c, center ? at.translate(-tp.width / 2, 0) : at);
     tp.dispose();
   }
 
   @override
-  bool shouldRepaint(_TimelinePainter old) => old.timeline != timeline || old.picked != picked || old.tk != tk;
+  bool shouldRepaint(_TimelinePainter old) => old.s != s || old.tk != tk;
 }
 
 /// Chọn đoạn của clip: dải phim cả clip với hai mép kéo được; kéo ở giữa để dời cả đoạn.
@@ -474,7 +727,7 @@ class _RangeTrimState extends State<RangeTrim> {
   Widget build(BuildContext context) {
     final tk = context.tk;
     final m = widget.item, total = m.source.total;
-    final len = widget.state.secondsOf(m);
+    final len = widget.state.secondsOf(m) * m.rate;
     return LayoutBuilder(builder: (context, box) {
       const side = 18.0;
       final w = box.maxWidth - side * 2;
@@ -498,14 +751,14 @@ class _RangeTrimState extends State<RangeTrim> {
           onHorizontalDragUpdate: (d) {
             final by = (d.localPosition.dx - _downX) / w * total;
             switch (_drag) {
-              case _Drag.none:
+              case _Drag.none || _Drag.body:
                 break;
               case _Drag.left:
                 widget.state.setRange(m, math.min(_from + by, _to - minShotSeconds), _to);
                 widget.onShow(m.start);
               case _Drag.right:
                 widget.state.setRange(m, _from, math.max(_to + by, _from + minShotSeconds));
-                widget.onShow(m.start + m.length!);
+                widget.onShow(m.start + m.length! * m.rate);
               case _Drag.pan:
                 final a = (_from + by).clamp(0.0, math.max<double>(0, total - (_to - _from)));
                 widget.state.setRange(m, a, a + _to - _from);
@@ -553,7 +806,7 @@ class _RangePainter extends CustomPainter {
     c.restore();
     final inner = Rect.fromLTRB(l, 5, math.max(l + 2, r), size.height - 5);
     c.drawDRRect(
-      RRect.fromRectAndRadius(Rect.fromLTRB(l - side, 1, inner.right + side, size.height - 1), const Radius.circular(10)),
+      RRect.fromRectAndRadius(Rect.fromLTRB(l - side, 1, inner.right + side, size.height - 1), const Radius.circular(kRadius)),
       RRect.fromRectAndRadius(inner, const Radius.circular(3)),
       Paint()..color = tk.accent,
     );
@@ -609,7 +862,7 @@ class _WavePainter extends CustomPainter {
   @override
   void paint(Canvas c, Size size) {
     if (peaks.isEmpty) return;
-    c.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(12)), Paint()..color = tk.sunk);
+    c.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(kRadius)), Paint()..color = tk.sunk);
     final p = Paint()
       ..strokeWidth = 2.5
       ..strokeCap = StrokeCap.round;

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../model/tools.dart';
 import '../state/editor_state.dart';
+import '../state/storage.dart';
 import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
@@ -13,6 +14,7 @@ import 'desktop_editor.dart';
 import 'mobile_editor.dart';
 import 'pick_photos.dart';
 import 'settings_screen.dart';
+import 'record_screen.dart';
 import 'video_editor.dart';
 import '../video/project_store.dart';
 
@@ -71,6 +73,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _add([for (final f in r?.files ?? <PlatformFile>[]) if (f.path != null) f.path!]);
   }
 
+  /// Quay xong thì sang trang Video, dự án mới nằm ngay đầu danh sách.
+  Future<void> _record() async {
+    await recordVideo(context);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (mounted) setState(() => _mode = 1);
+  }
+
   Future<void> _fromCamera() async {
     try {
       final x = await ImagePicker().pickImage(source: ImageSource.camera, imageQuality: 100, requestFullMetadata: false);
@@ -97,8 +106,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 height: 60,
                 child: Row(children: [
                   const SizedBox(width: 12),
-                  const SereneLogo(size: 32),
-                  const Spacer(),
+                  const Expanded(child: Align(alignment: Alignment.centerLeft, child: FittedBox(fit: BoxFit.scaleDown, child: SereneLogo(size: 32)))),
+                  const SizedBox(width: 8),
+                  if (_mode == 0) RecordButton(onTap: _record),
                   IconButton(tooltip: 'Cài đặt', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen())), icon: Icon(Icons.settings_outlined, color: tk.muted)),
                   const SizedBox(width: 4),
                 ]),
@@ -119,14 +129,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     sliver: SliverToBoxAdapter(
                       child: Container(
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(18), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 20, offset: Offset(0, 6))]),
+                        decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(kRadius), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 20, offset: Offset(0, 6))]),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                           Text('Chọn ảnh để bắt đầu', style: serifTitle(context, size: 22)),
                           const SizedBox(height: 4),
                           Text('Mở ảnh rồi chọn công cụ. Mỗi mục có nút Tự động khi bạn cần.', style: TextStyle(fontSize: 13, height: 1.5, color: tk.muted)),
                           const SizedBox(height: 14),
                           FilledButton.icon(
-                            style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
+                            style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
                             onPressed: _fromLibrary,
                             icon: const Icon(Icons.photo_library_outlined),
                             label: Text(wide ? 'Mở ảnh từ máy' : 'Chọn từ thư viện ảnh'),
@@ -222,7 +232,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _outlined(BuildContext context, IconData icon, String label, VoidCallback on) {
     final tk = context.tk;
     return OutlinedButton.icon(
-      style: OutlinedButton.styleFrom(foregroundColor: tk.text, side: BorderSide(color: tk.border), minimumSize: const Size.fromHeight(48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w600)),
+      style: OutlinedButton.styleFrom(foregroundColor: tk.text, side: BorderSide(color: tk.border), minimumSize: const Size.fromHeight(48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w600)),
       onPressed: on,
       icon: Icon(icon, size: 19),
       label: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
@@ -252,7 +262,7 @@ class _HomeTile extends StatelessWidget {
           child: Stack(fit: StackFit.expand, children: [
             Container(
               clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(10), border: sel ? Border.all(color: tk.accent, width: 2) : null),
+              decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius), border: sel ? Border.all(color: tk.accent, width: 2) : null),
               child: ph.thumb == null
                   ? (ph.error != null ? Icon(Icons.broken_image_outlined, color: tk.muted) : const Center(child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))))
                   : RgbaImageView(image: ph.thumb, fit: BoxFit.cover),
@@ -285,6 +295,29 @@ class _HomeTile extends StatelessWidget {
   }
 }
 
+/// Nút Quay video ở đầu trang chủ.
+class RecordButton extends StatelessWidget {
+  const RecordButton({super.key, required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: tk.second,
+        foregroundColor: tk.onSecond,
+        minimumSize: const Size(0, 40),
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 13.5),
+      ),
+      onPressed: onTap,
+      icon: const Icon(Icons.videocam, size: 19),
+      label: const Text('Quay video'),
+    );
+  }
+}
+
 /// Công tắc lớn ở trang chủ: Chỉnh ảnh · Video (viên trượt kiểu dock của Whale).
 class _ModeSwitch extends StatelessWidget {
   const _ModeSwitch({required this.selected, required this.onSelect});
@@ -298,7 +331,7 @@ class _ModeSwitch extends StatelessWidget {
     return Container(
       height: 54,
       padding: const EdgeInsets.all(5),
-      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(27)),
+      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
       child: LayoutBuilder(builder: (context, c) {
         final w = c.maxWidth / items.length;
         return Stack(children: [
@@ -312,7 +345,7 @@ class _ModeSwitch extends StatelessWidget {
             child: Container(
               decoration: BoxDecoration(
                 color: tk.panel,
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(kRadius),
                 boxShadow: const [BoxShadow(color: Color(0x1F000000), blurRadius: 8, offset: Offset(0, 2))],
               ),
             ),
@@ -396,7 +429,7 @@ class _VideoHomeState extends State<_VideoHome> {
       context: context,
       builder: (x) => AlertDialog(
         title: Text('Xóa "${p.name}"?'),
-        content: const Text('Dự án bị xóa hẳn. Ảnh, clip gốc và video đã xuất trong máy vẫn còn.'),
+        content: Text('Dự án bị xóa hẳn, trả lại ${fmtBytes(p.bytes)}. Ảnh, clip trong thư viện và video đã xuất vẫn còn. Đoạn quay ngay trong app chỉ nằm ở dự án này nên sẽ mất theo.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(x, false), child: const Text('Giữ lại')),
           FilledButton(style: FilledButton.styleFrom(backgroundColor: context.tk.danger), onPressed: () => Navigator.pop(x, true), child: const Text('Xóa dự án')),
@@ -423,17 +456,24 @@ class _VideoHomeState extends State<_VideoHome> {
         sliver: SliverToBoxAdapter(
           child: Container(
             padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(18), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 20, offset: Offset(0, 6))]),
+            decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(kRadius), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 20, offset: Offset(0, 6))]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text('Ghép ảnh, clip thành video', style: serifTitle(context, size: 22)),
               const SizedBox(height: 4),
               Text('Cắt từng đoạn trên timeline, lấy nhạc từ một video bất kỳ, app canh cảnh theo nhịp.', style: TextStyle(fontSize: 13, height: 1.5, color: tk.muted)),
               const SizedBox(height: 14),
               FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
+                style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size.fromHeight(52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
                 onPressed: () => _after(newVideoProject(context)),
                 icon: const Icon(Icons.add_photo_alternate_outlined),
                 label: const Text('Tạo video mới'),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: tk.second, foregroundColor: tk.onSecond, minimumSize: const Size.fromHeight(48), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 15)),
+                onPressed: () => _after(recordVideo(context)),
+                icon: const Icon(Icons.videocam),
+                label: const Text('Quay video'),
               ),
             ]),
           ),
@@ -488,7 +528,7 @@ class _ProjectCard extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Expanded(
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(kRadius),
             child: Stack(fit: StackFit.expand, children: [
               ColoredBox(color: tk.sunk),
               if (p.cover != null) Image.memory(p.cover!, fit: BoxFit.cover, gaplessPlayback: true) else Icon(Icons.movie_outlined, size: 34, color: tk.muted),
@@ -498,7 +538,7 @@ class _ProjectCard extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(8)),
-                  child: Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                  child: Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}  ·  ${fmtBytes(p.bytes)}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
                 ),
               ),
             ]),

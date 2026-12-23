@@ -100,13 +100,13 @@ class _PresetPanelState extends State<PresetPanel> {
     Widget tile({required Widget child, required String label, required bool selected, VoidCallback? onTap, VoidCallback? onRemove}) => Stack(clipBehavior: Clip.none, children: [
           InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(kRadius),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               AspectRatio(
                 aspectRatio: 1,
                 child: Container(
                   clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: selected ? Border.all(color: tk.accent, width: 2) : null),
+                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: selected ? Border.all(color: tk.accent, width: 2) : null),
                   child: child,
                 ),
               ),
@@ -153,7 +153,7 @@ class _PresetPanelState extends State<PresetPanel> {
             selected: false,
             onTap: () => _saveLook(s),
             child: Container(
-              decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: Border.all(color: tk.border, width: 1.5)),
+              decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border, width: 1.5)),
               child: Icon(Icons.add, color: tk.muted),
             ),
           ),
@@ -172,7 +172,7 @@ class _PresetPanelState extends State<PresetPanel> {
         Container(
           margin: const EdgeInsets.only(bottom: 8),
           padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(color: tk.accent.withValues(alpha: .12), borderRadius: BorderRadius.circular(10)),
+          decoration: BoxDecoration(color: tk.accent.withValues(alpha: .12), borderRadius: BorderRadius.circular(kRadius)),
           child: Text(_note!, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
         ),
       Text(_editing ? 'Bấm dấu × để xóa preset bạn đã tạo. Preset có sẵn không xóa được.' : 'Nhập LUT .cube hay preset .xmp, chọn được nhiều tệp một lần. Tệp .zip thì giải nén trước.',

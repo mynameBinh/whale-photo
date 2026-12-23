@@ -1,10 +1,11 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'tokens.dart';
 
 ThemeData buildSereneTheme({required bool dark, required ThemePreset preset}) {
   final tk = SereneTokens.of(preset, dark: dark);
+  const box = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(kRadius)));
   final base = ThemeData(
     useMaterial3: true,
     brightness: dark ? Brightness.dark : Brightness.light,
@@ -16,10 +17,17 @@ ThemeData buildSereneTheme({required bool dark, required ThemePreset preset}) {
     dividerColor: tk.border,
     canvasColor: tk.panel,
     cardColor: tk.panel,
-    dialogTheme: DialogThemeData(backgroundColor: tk.panel),
+    dialogTheme: DialogThemeData(backgroundColor: tk.panel, shape: box),
     appBarTheme: AppBarTheme(backgroundColor: tk.panel, foregroundColor: tk.text, surfaceTintColor: Colors.transparent),
-    bottomSheetTheme: BottomSheetThemeData(backgroundColor: tk.panel),
-    snackBarTheme: SnackBarThemeData(backgroundColor: tk.text, contentTextStyle: TextStyle(color: tk.panel)),
+    bottomSheetTheme: BottomSheetThemeData(backgroundColor: tk.panel, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(kRadius)))),
+    snackBarTheme: SnackBarThemeData(shape: box, backgroundColor: tk.text, contentTextStyle: TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w600, fontSize: 13.5, height: 1.4, color: tk.panel), actionTextColor: tk.accent),
+    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: box)),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: box, side: BorderSide(color: tk.border))),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: box)),
+    popupMenuTheme: PopupMenuThemeData(shape: box, color: tk.panel),
+    cardTheme: CardThemeData(shape: box),
+    datePickerTheme: DatePickerThemeData(shape: box),
+    timePickerTheme: const TimePickerThemeData(shape: box),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? tk.onAccent : tk.muted),
       trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? tk.accent : tk.track),

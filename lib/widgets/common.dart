@@ -29,7 +29,7 @@ class SereneLogo extends StatelessWidget {
       label: 'Whale Photo – về màn hình chính',
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(kRadius),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -244,7 +244,7 @@ class ToolActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
-    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius));
     return Row(children: [
       Expanded(
         child: FilledButton.icon(
@@ -317,7 +317,7 @@ class ModeToggle extends StatelessWidget {
     final tk = context.tk;
     return Container(
       padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(10)),
+      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         for (var i = 0; i < labels.length; i++)
           GestureDetector(
@@ -352,9 +352,9 @@ class PickChip extends StatelessWidget {
     final tk = context.tk;
     return Material(
       color: selected ? tk.panel : Colors.transparent,
-      shape: StadiumBorder(side: BorderSide(color: selected ? (hue ?? tk.text) : tk.border, width: 1.5)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: BorderSide(color: selected ? (hue ?? tk.accent) : tk.border, width: 1.5)),
       child: InkWell(
-        customBorder: const StadiumBorder(),
+        borderRadius: BorderRadius.circular(kRadius),
         onTap: enabled ? onTap : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -423,7 +423,7 @@ class _CompareButtonState extends State<CompareButton> {
             height: 40,
             constraints: const BoxConstraints(minWidth: 40),
             padding: EdgeInsets.symmetric(horizontal: on ? 14 : 10),
-            decoration: BoxDecoration(color: const Color(0xCC141210), borderRadius: BorderRadius.circular(20)),
+            decoration: BoxDecoration(color: const Color(0xCC141210), borderRadius: BorderRadius.circular(kRadius)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(on ? Icons.visibility : Icons.compare, color: Colors.white, size: 20),
               if (on) const Padding(padding: EdgeInsets.only(left: 6), child: Text('Ảnh gốc', style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600))),

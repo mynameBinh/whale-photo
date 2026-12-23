@@ -6,12 +6,15 @@ import 'package:path_provider/path_provider.dart';
 
 /// Một dự án video đang làm, như hiện ở trang Video.
 class VideoProjectInfo {
-  const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover);
+  const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover, this.bytes);
   final String id, name;
   final DateTime edited;
   final double seconds;
   final int count;
   final Uint8List? cover;
+
+  /// Dung lượng dự án chiếm trong app.
+  final int bytes;
 }
 
 /// Kho dự án video: mỗi dự án một thư mục gồm project.json, cover.png, nhạc và (trên điện thoại) bản chép ảnh, clip.
@@ -56,6 +59,7 @@ abstract final class VideoProjects {
               (m['seconds'] as num?)?.toDouble() ?? 0,
               (m['items'] as List?)?.length ?? 0,
               cover.existsSync() ? await cover.readAsBytes() : null,
+              await sizeOf(d),
             ));
           } catch (_) {
             // Thư mục dở dang hoặc hỏng: bỏ qua, không chặn các dự án khác.
@@ -89,13 +93,14 @@ abstract final class VideoProjects {
   static Future<void> delete(String id) => _run(() async => (await folder(id)).delete(recursive: true));
 
   /// Điện thoại chỉ đưa bản chép tạm của ảnh, clip: giữ lại trong thư mục dự án. Máy tính dùng thẳng tệp gốc.
-  static Future<String> keep(String id, String path) async {
-    if (!(Platform.isIOS || Platform.isAndroid)) return path;
+  /// Clip vừa quay ([own]) là của app nên luôn chuyển hẳn vào dự án.
+  static Future<String> keep(String id, String path, {bool own = false}) async {
+    if (!own && !(Platform.isIOS || Platform.isAndroid)) return path;
     final dir = Directory('${(await folder(id)).path}/media')..createSync();
     final name = path.split(RegExp(r'[/\\]')).last;
     final to = '${dir.path}/${newId()}_$name';
     final tmp = (await getTemporaryDirectory()).path;
-    if (path.startsWith(tmp)) {
+    if (own || path.startsWith(tmp) || path.contains('/tmp/') || path.contains('/cache/')) {
       try {
         return (await File(path).rename(to)).path;
       } catch (_) {}
@@ -111,12 +116,49 @@ abstract final class VideoProjects {
 
   static String absolute(Directory dir, String path) => path.startsWith('/') || path.contains(':') ? path : '${dir.path}/$path';
 
-  /// Bỏ các bản chép không còn cảnh nào dùng.
-  static void clean(Directory dir, Set<String> used) {
+  /// Bỏ các bản chép ảnh, clip, nhạc không còn cảnh nào dùng.
+  static void clean(Directory dir, Set<String> used, {String? music}) {
     final media = Directory('${dir.path}/media');
-    if (!media.existsSync()) return;
-    for (final f in media.listSync().whereType<File>()) {
-      if (!used.contains(relative(dir, f.path))) f.deleteSync();
+    if (media.existsSync()) {
+      for (final f in media.listSync().whereType<File>()) {
+        if (!used.contains(relative(dir, f.path))) f.deleteSync();
+      }
+    }
+    final song = music == null ? null : relative(dir, music);
+    for (final f in dir.listSync().whereType<File>()) {
+      final n = relative(dir, f.path);
+      if (n.startsWith('music_') && n != song) f.deleteSync();
     }
   }
+
+  static Future<int> sizeOf(Directory d) async {
+    var n = 0;
+    await for (final f in d.list(recursive: true, followLinks: false)) {
+      if (f is File) n += await f.length();
+    }
+    return n;
+  }
+
+  /// Dọn trong kho: thư mục dở dang (chưa kịp lưu) và bản chép không dự án nào còn dùng.
+  static Future<void> tidy() => _run(() async {
+        for (final d in (await _root()).listSync().whereType<Directory>()) {
+          final id = d.path.split(RegExp(r'[/\\]')).last;
+          if (_open.contains(id)) continue;
+          try {
+            final f = File('${d.path}/project.json');
+            if (!f.existsSync()) {
+              await d.delete(recursive: true);
+              continue;
+            }
+            final m = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+            final song = (m['music'] as Map?)?['path'] as String?;
+            clean(d, {for (final x in m['items'] as List) (x as Map)['path'] as String}, music: song == null ? null : absolute(d, song));
+          } catch (_) {}
+        }
+      });
+
+  /// Các dự án đang mở: không được dọn.
+  static final _open = <String>{};
+  static void opened(String id) => _open.add(id);
+  static void closed(String id) => _open.remove(id);
 }

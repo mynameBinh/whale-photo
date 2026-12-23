@@ -169,7 +169,7 @@ class _ToolBodyState extends State<ToolBody> {
           if (l != null)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(10), border: Border.all(color: tk.border)),
+              decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border)),
               child: Row(children: [
                 Container(width: 34, height: 34, decoration: const BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(colors: [Color(0xFFFFF6E2), Color(0xFFF1C983)]))),
                 const SizedBox(width: 12),
@@ -186,7 +186,7 @@ class _ToolBodyState extends State<ToolBody> {
         return [
           Container(
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), border: Border.all(color: tk.border)),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border)),
             child: Row(children: [
               Container(
                 width: 48,

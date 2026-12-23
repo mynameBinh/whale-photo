@@ -1,18 +1,22 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serene/video/composer.dart';
 import 'package:serene/video/media.dart';
 import 'package:serene/video/music.dart';
-import 'package:serene/video/templates.dart';
+import 'package:serene/video/scenes.dart';
+import 'package:serene/video/speed.dart';
 
 void main() {
   test('dòng thời gian: mỗi cảnh bắt đầu và kết thúc đúng phách', () {
     final grid = BeatGrid.fromBpm(120, 60);
-    final items = [for (var i = 0; i < 5; i++) MediaItem('a$i.jpg')];
-    for (final layout in VideoLayout.values) {
-      final tl = buildTimeline(items, layout, 2, grid);
+    for (final layout in SceneLayout.values) {
+      final items = [for (var i = 0; i < 5; i++) MediaItem('a$i.jpg')];
+      arrange(items, layout);
+      normalise(items);
+      final tl = buildTimeline(items, 2, grid);
       expect(tl.shots, isNotEmpty);
       for (final s in tl.shots) {
         expect((s.start / .5 - (s.start / .5).round()).abs(), lessThan(1e-9), reason: '$layout');
@@ -27,17 +31,68 @@ void main() {
     final grid = BeatGrid.fromBpm(120, 60);
     final items = [for (var i = 0; i < 3; i++) MediaItem('a$i.jpg')];
     items[0].length = 1.23;
-    final tl = buildTimeline(items, VideoLayout.single, 2, grid);
+    final tl = buildTimeline(items, 2, grid);
     expect(tl.shots[0].length, closeTo(1.23, 1e-9));
     expect(tl.shots[1].end, closeTo(2, 1e-9));
     expect(tl.shots[2].end, closeTo(3, 1e-9));
+  });
+
+  test('ghép: ô phủ kín khung, không chồng nhau, thiếu ảnh vẫn không trống', () {
+    const r = Rect.fromLTWH(0, 0, 900, 1600);
+    for (final l in SceneLayout.values.where((l) => l.cells)) {
+      for (var n = 1; n <= l.most; n++) {
+        final cells = cellsOf(l, r, n, 0);
+        expect(cells.length, n, reason: '$l $n');
+        expect(cells.fold(0.0, (s, c) => s + c.width * c.height), closeTo(900 * 1600, 1), reason: '$l $n');
+        for (var i = 0; i < n; i++) {
+          for (var k = i + 1; k < n; k++) {
+            final x = cells[i].intersect(cells[k]);
+            expect(x.width <= .01 || x.height <= .01, isTrue, reason: '$l $n');
+          }
+        }
+      }
+    }
+  });
+
+  test('ghép: bớt ảnh đầu cảnh hay ghép quá số ô vẫn ra các cảnh hợp lệ', () {
+    final items = [for (var i = 0; i < 7; i++) MediaItem('a$i.jpg')];
+    for (final m in items) {
+      m
+        ..joined = true
+        ..layout = SceneLayout.grid;
+    }
+    normalise(items);
+    expect([for (final s in scenesOf(items)) s.length], [4, 3]);
+    items.removeRange(4, 6);
+    normalise(items);
+    expect([for (final s in scenesOf(items)) s.length], [4, 1]);
+    expect(items.last.layout, SceneLayout.full);
+  });
+
+  test('tốc độ: đường cong đi hết clip, không lùi; đoạn hình dùng không đổi', () {
+    for (final c in SpeedCurve.values) {
+      expect(c.progress(0), 0);
+      expect(c.progress(1), closeTo(1, 1e-9));
+      for (var x = 0.0; x < 1; x += .01) {
+        expect(c.progress(x + .01), greaterThan(c.progress(x)));
+      }
+    }
+    final m = MediaItem('a.mp4')..source.total = 10;
+    m
+      ..speed = 2
+      ..length = 3;
+    expect(m.clipTime(1.5), closeTo(3, 1e-9));
+    expect(m.usable, 5);
+    m.start = 4;
+    expect(m.clipTime(-.2, slack: .5), closeTo(3.6, 1e-9));
+    expect(m.clipTime(-.2), closeTo(4, 1e-9));
   });
 
   test('clip ngắn hơn một cảnh: không kéo dài quá clip', () {
     final grid = BeatGrid.fromBpm(120, 60);
     final m = MediaItem('a.mp4')..source.total = 1.7;
     m.start = 1.2;
-    final tl = buildTimeline([m, MediaItem('b.jpg')], VideoLayout.single, 4, grid);
+    final tl = buildTimeline([m, MediaItem('b.jpg')], 4, grid);
     expect(tl.shots[0].length, lessThanOrEqualTo(.5 + 1e-9));
     expect(tl.shots[0].length, greaterThanOrEqualTo(minShotSeconds));
     expect(m.clipTime(9), lessThan(1.7));

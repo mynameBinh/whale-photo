@@ -294,7 +294,7 @@ class _PhotoStageState extends State<PhotoStage> {
 
   Widget _tag(String t) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(color: const Color(0xC8141210), borderRadius: BorderRadius.circular(12)),
+        decoration: BoxDecoration(color: const Color(0xC8141210), borderRadius: BorderRadius.circular(kRadius)),
         child: Text(t, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600)),
       );
 }

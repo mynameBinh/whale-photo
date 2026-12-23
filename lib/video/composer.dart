@@ -6,13 +6,18 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart' show Matrix4;
 
+import 'effects.dart';
 import 'media.dart';
 import 'music.dart';
+import 'notes.dart';
+import 'scenes.dart';
 import 'templates.dart';
+import 'transitions.dart';
 
 /// Một cảnh trên dòng thời gian: các ảnh/clip hiện trong cảnh và lúc mỗi cái xuất hiện.
 class Shot {
-  Shot(this.index, this.start, this.end, this.items, this.appear);
+  Shot(this.index, this.start, this.end, this.items, this.appear, {this.layout = SceneLayout.full});
+  final SceneLayout layout;
   final int index;
   final double start, end;
   final List<int> items;
@@ -38,47 +43,30 @@ class Timeline {
 }
 
 /// Dựng dòng thời gian. Cảnh để tự động thì kết thúc đúng phách; cảnh người dùng đã đặt độ dài thì giữ đúng số giây.
-Timeline buildTimeline(List<MediaItem> items, VideoLayout layout, int beatsPerShot, BeatGrid grid) {
+Timeline buildTimeline(List<MediaItem> items, int beatsPerShot, BeatGrid grid, {bool stagger = true}) {
   final shots = <Shot>[];
-  if (items.isEmpty) return Timeline(shots, grid);
-  final bps = math.max(1, beatsPerShot);
-
-  if (layout == VideoLayout.single) {
-    var t = 0.0;
-    for (var i = 0; i < items.length; i++) {
-      final end = t + _shotSeconds(items[i], t, bps, grid);
-      shots.add(Shot(i, t, end, [i], const [0]));
+  final bps = math.max(1, beatsPerShot), step = grid.interval;
+  var t = 0.0;
+  for (final idx in scenesOf(items)) {
+    final lead = items[idx.first], n = idx.length;
+    if (n == 1) {
+      final end = t + _shotSeconds(lead, t, bps, grid);
+      shots.add(Shot(shots.length, t, end, idx, const [0], layout: lead.layout));
       t = end;
+      continue;
     }
-    return Timeline(shots, grid);
-  }
-
-  var b = 0;
-  void add(List<int> idx, int n, List<int> appearBeats) {
-    final start = shots.isEmpty ? 0.0 : shots.last.end, end = grid.at(b + n);
-    shots.add(Shot(shots.length, start, end, idx, [for (final a in appearBeats) a == 0 ? 0 : math.max(0, grid.at(b + a) - start)]));
-    b += n;
-  }
-
-  List<int> group(int from, int most) => [for (var k = from; k < math.min(from + most, items.length); k++) k];
-
-  switch (layout) {
-    case VideoLayout.single:
-      break;
-    case VideoLayout.split:
-      for (var i = 0; i < items.length; i += 2) {
-        final idx = group(i, 2);
-        final n = math.max(2, bps * 2);
-        add(idx, n, [0, if (idx.length > 1) math.max(1, n ~/ 2)]);
-      }
-    case VideoLayout.grid || VideoLayout.polaroid:
-      final most = layout == VideoLayout.grid ? 4 : 5;
-      for (var i = 0; i < items.length; i += most) {
-        final idx = group(i, most);
-        add(idx, idx.length * bps + 2, [for (var k = 0; k < idx.length; k++) k * bps]);
-      }
-    case VideoLayout.strip:
-      add(group(0, items.length), items.length * bps + 2, [for (var k = 0; k < items.length; k++) k * bps]);
+    // Cảnh nhiều ảnh: mỗi ảnh vào một phách, rồi giữ thêm chút cho kịp xem.
+    final each = lead.layout.cells || lead.layout == SceneLayout.inset ? math.max(1, bps ~/ 2) : bps;
+    final beats = lead.beats ?? (n == 2 ? math.max(2, bps * 2) : n * each + 2);
+    var len = lead.length ?? math.max(minShotSeconds, grid.nearest(t + beats * step) - t);
+    if (len < step * .5 && lead.length == null) len += step;
+    final each2 = math.min(each * step, len / (n + .5));
+    final appear = [
+      for (var k = 0; k < n; k++)
+        if (k == 0 || !stagger && lead.layout != SceneLayout.strip) 0.0 else lead.length != null ? k * each2 : (grid.nearest(t + k * each2) - t).clamp(0.0, len * .85).toDouble(),
+    ];
+    shots.add(Shot(shots.length, t, t + len, idx, appear, layout: lead.layout));
+    t += len;
   }
   return Timeline(shots, grid);
 }
@@ -102,6 +90,15 @@ double _shotSeconds(MediaItem m, double t, int bps, BeatGrid grid) {
   return math.max(minShotSeconds, len);
 }
 
+/// Kiểu và độ dài chuyển cảnh vào cảnh [s]. Không dài quá phần giữa của hai cảnh kề nó.
+(VideoTransition, double) enterOf(Timeline tl, List<MediaItem> items, VideoTransition common, Shot s) {
+  if (s.index == 0) return (VideoTransition.cut, 0);
+  final m = items[s.items.first], kind = m.enter ?? common;
+  if (kind == VideoTransition.cut) return (kind, 0);
+  final room = math.min(s.length, tl.shots[s.index - 1].length) * .8;
+  return (kind, math.min(m.enterSeconds ?? math.min(kind.seconds, tl.grid.interval * 1.6), room));
+}
+
 /// Chữ ngày kiểu Việt: "THỨ HAI · 21.12.2026".
 String vnDate(DateTime d, {bool weekday = true}) {
   const days = ['THỨ HAI', 'THỨ BA', 'THỨ TƯ', 'THỨ NĂM', 'THỨ SÁU', 'THỨ BẢY', 'CHỦ NHẬT'];
@@ -122,6 +119,7 @@ double _out(double x) {
 /// Ảnh nhiễu dùng cho hạt film (tạo một lần).
 ui.Image? _grain;
 Future<void> ensureComposerResources() async {
+  await Future.wait([TransitionPainter.load(), EffectPainter.load()]);
   if (_grain == null) {
     const n = 256;
     final r = math.Random(3);
@@ -156,7 +154,6 @@ TextStyle _font(String family, {required double fontSize, int weight = 400, Colo
 class VideoComposer {
   VideoComposer({
     required this.template,
-    required this.layout,
     required this.transition,
     required this.timeline,
     required this.items,
@@ -164,11 +161,14 @@ class VideoComposer {
     required this.date,
     required this.style,
     this.showDate = true,
+    this.notes = const [],
     this.frames,
+    this.pixelRatio = 1,
+    this.focus,
   });
 
   final VideoTemplate template;
-  final VideoLayout layout;
+  /// Chuyển cảnh chung, cho những chỗ người dùng chưa chọn riêng.
   final VideoTransition transition;
   final Timeline timeline;
   final List<MediaItem> items;
@@ -179,12 +179,29 @@ class VideoComposer {
 
   /// Khung chính xác cho từng item (khi xuất). Không có thì dùng khung xem trước.
   final Map<int, ui.Image>? frames;
+  final List<TextNote> notes;
 
-  double get transDur => switch (transition) {
-        VideoTransition.cut || VideoTransition.flash => 0,
-        VideoTransition.whip => math.min(.28, timeline.grid.interval * .6),
-        _ => math.min(.5, timeline.grid.interval * .8),
-      };
+  /// Dòng chữ đang sửa lúc dừng hình: hiện đủ ngay, không chờ chuyển động.
+  final TextNote? focus;
+
+  /// Số điểm ảnh thật cho mỗi đơn vị của khung vẽ, để hình qua hiệu ứng vẫn nét.
+  final double pixelRatio;
+
+  /// Chuyển cảnh từ cảnh trước vào cảnh [s]: kiểu và độ dài (giây), cân đều hai bên chỗ cắt.
+  (VideoTransition, double) into(Shot s) => enterOf(timeline, items, transition, s);
+
+  /// Hai cảnh đang chuyển ở giây [t] và đã chuyển được bao nhiêu (0..1). Null = đang ở hẳn trong một cảnh.
+  (Shot, Shot, VideoTransition, double)? _crossing(double t, Shot s) {
+    for (final cur in [s, if (s.index + 1 < timeline.shots.length) timeline.shots[s.index + 1]]) {
+      final (kind, d) = into(cur);
+      if (d <= 0) continue;
+      final p = (t - cur.start) / d + .5;
+      if (p > 0 && p < 1) return (timeline.shots[cur.index - 1], cur, kind, p);
+    }
+    return null;
+  }
+
+  static const _slack = .6;
 
   /// Các item cần khung (và thời điểm trong clip) tại [t], để bên xuất nạp khung chính xác trước.
   Map<int, double> needed(double t) {
@@ -194,17 +211,24 @@ class VideoComposer {
     void take(Shot sh) {
       for (var k = 0; k < sh.items.length; k++) {
         final m = items[sh.items[k]];
-        if (!m.isVideo) continue;
-        out[sh.items[k]] = m.clipTime(t - sh.start - sh.appear[k]);
+        if (m.isVideo) out[sh.items[k]] = m.clipTime(t - sh.start - sh.appear[k], slack: _slack);
       }
     }
 
-    take(s);
-    if (s.index > 0 && t - s.start < transDur) take(timeline.shots[s.index - 1]);
+    final x = _crossing(t, s);
+    if (x == null) {
+      take(s);
+    } else {
+      take(x.$1);
+      take(x.$2);
+    }
     return out;
   }
 
-  ui.Image? _imageFor(int i, double local) => frames?[i] ?? items[i].previewFrame(local);
+  ui.Image? _imageFor(int i, double local) => frames?[i] ?? items[i].previewFrame(local, slack: _slack);
+
+  /// Hình nhỏ của cảnh [s] ở giây [t] (chưa hiệu ứng, chưa chữ), cho các thẻ chọn.
+  ui.Image still(Shot s, double t, Size size) => _picture(Offset.zero & size, (c) => _shot(c, size, Offset.zero & size, s, t));
 
   Offset _focus(int i, Offset kb) => Offset((items[i].focusX + kb.dx).clamp(-1.0, 1.0), (items[i].focusY + kb.dy).clamp(-1.0, 1.0));
 
@@ -214,24 +238,21 @@ class VideoComposer {
   void paint(Canvas c, Size size, double t) {
     final w = size.width, h = size.height, u = math.min(w, h) / 1080;
     c.drawRect(Offset.zero & size, Paint()..color = style.background);
-    if (layout == VideoLayout.polaroid) _paper(c, size);
-
-    final content = _contentRect(size);
     final s = timeline.shotAt(t);
+    final content = _contentRect(size, s?.layout);
     if (s != null) {
-      final td = transDur;
-      final inTrans = s.index > 0 && td > 0 && t - s.start < td;
-      if (inTrans) {
-        final e = _ease((t - s.start) / td);
-        final prev = timeline.shots[s.index - 1];
-        _transition(c, size, content, prev, s, t, e);
-      } else {
+      final x = _crossing(t, s);
+      if (x == null) {
         _shotWithBeat(c, size, content, s, t);
-      }
-      // Chớp sáng khi chuyển cảnh kiểu "Chớp sáng".
-      if (transition == VideoTransition.flash && s.index > 0) {
-        final p = (t - s.start) / .32;
-        if (p < 1) c.drawRect(Offset.zero & size, Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: .85 * (1 - p) * (1 - p)));
+      } else {
+        final (prev, cur, kind, p) = x;
+        final from = _contentRect(size, prev.layout), to = _contentRect(size, cur.layout);
+        final area = from == to ? from : Offset.zero & size;
+        final a = _picture(area, (k) => _shotWithBeat(k, size, from, prev, t));
+        final b = _picture(area, (k) => _shotWithBeat(k, size, to, cur, t));
+        TransitionPainter.paint(c, area, a, b, kind, p, seed: (cur.index * .618) % 1);
+        a.dispose();
+        b.dispose();
       }
       // Chớp theo phách mạnh.
       if (style.flash) {
@@ -243,11 +264,15 @@ class VideoComposer {
       }
     }
 
-    _overlay(c, size, content, t, u);
+    _overlay(c, size, content, t, u, s?.layout ?? SceneLayout.full);
+    final beat = pulseAt(t);
+    for (final n in notes) {
+      paintNote(c, size, n, t, beat: beat, settled: n == focus);
+    }
 
     // Mờ dần cuối video.
     final d = timeline.duration;
-    if (d > 0 && t > d - .6) {
+    if (d > 0 && t > d - .6 && transition != VideoTransition.cut) {
       final p = ((t - (d - .6)) / .6).clamp(0.0, 1.0);
       final end = style.background.computeLuminance() > .5 ? style.background : const Color(0xFF000000);
       c.drawRect(Offset.zero & size, Paint()..color = end.withValues(alpha: p));
@@ -272,11 +297,34 @@ class VideoComposer {
     return lo;
   }
 
-  Rect _contentRect(Size size) {
+  /// 1 ngay lúc vào phách rồi tắt nhanh về 0: cho hình và chữ nhún theo nhạc.
+  double pulseAt(double t) {
+    final i = _beatIndex(t);
+    return i < 0 ? 0 : math.exp(-(t - timeline.grid.at(i)) / .13);
+  }
+
+  /// Vẽ [f] ra ảnh phủ đúng vùng [area], để đưa qua chuyển cảnh, hiệu ứng.
+  ui.Image _picture(Rect area, void Function(Canvas c) f) {
+    final k = math.min(pixelRatio, 1080 / math.min(area.width, area.height));
+    final w = math.max(1, (area.width * k).round()), h = math.max(1, (area.height * k).round());
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec);
+    c.scale(w / area.width, h / area.height);
+    c.translate(-area.left, -area.top);
+    c.clipRect(area);
+    c.drawRect(area, Paint()..color = style.background);
+    f(c);
+    final pic = rec.endRecording();
+    final im = pic.toImageSync(w, h);
+    pic.dispose();
+    return im;
+  }
+
+  Rect _contentRect(Size size, SceneLayout? layout) {
     final w = size.width, h = size.height, u = math.min(w, h) / 1080;
     switch (template.overlay) {
       case VideoOverlay.film:
-        if (layout == VideoLayout.strip || !style.showFrame) return Offset.zero & size;
+        if (layout == SceneLayout.strip || !style.showFrame) return Offset.zero & size;
         final bar = (w > h ? h * .1 : h * .085);
         return Rect.fromLTRB(0, bar, w, h - bar);
       case VideoOverlay.soft:
@@ -299,50 +347,34 @@ class VideoComposer {
         c.translate(content.center.dx, content.center.dy);
         c.scale(k);
         c.translate(-content.center.dx, -content.center.dy);
-        _shot(c, size, content, s, t);
+        _scene(c, size, content, s, t);
         c.restore();
         return;
       }
     }
-    _shot(c, size, content, s, t);
+    _scene(c, size, content, s, t);
   }
 
-  void _transition(Canvas c, Size size, Rect content, Shot prev, Shot cur, double t, double e) {
-    final w = size.width;
-    switch (transition) {
-      case VideoTransition.fade:
-        _shot(c, size, content, prev, t);
-        c.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, e));
-        _shot(c, size, content, cur, t);
-        c.restore();
-      case VideoTransition.zoom:
-        c.save();
-        _scaleAbout(c, content.center, 1 + .18 * e);
-        _shot(c, size, content, prev, t);
-        c.restore();
-        c.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, _out(e * 1.4)));
-        _scaleAbout(c, content.center, 1.25 - .25 * e);
-        _shot(c, size, content, cur, t);
-        c.restore();
-      case VideoTransition.slide || VideoTransition.whip:
-        final blur = transition == VideoTransition.whip ? 40 * math.sin(math.pi * e) : 0.0;
-        void layer(Shot sh, double dx) {
-          if (blur > .5) {
-            c.saveLayer(Offset.zero & size, Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: blur, sigmaY: 0, tileMode: TileMode.decal));
-          } else {
-            c.save();
-          }
-          c.clipRect(content);
-          c.translate(dx, 0);
-          _shot(c, size, content, sh, t);
-          c.restore();
-        }
-
-        layer(prev, -w * e);
-        layer(cur, w * (1 - e));
-      default:
-        _shot(c, size, content, cur, t);
+  /// Một cảnh cùng hiệu ứng và chuyển động của nó.
+  void _scene(Canvas c, Size size, Rect content, Shot s, double t) {
+    final lead = items[s.items.first], local = math.max(0.0, t - s.start), beat = pulseAt(t);
+    void draw(Canvas k) {
+      // Đã có chuyển cảnh dẫn vào thì thôi chuyển động lúc vào, hai thứ chồng nhau sẽ hở hình.
+      final m = lead.motion.loop || into(s).$2 <= 0 ? lead.motion : ClipMotion.none;
+      if (m == ClipMotion.none) return _shot(k, size, content, s, t);
+      k.save();
+      k.clipRect(content);
+      final show = applyMotion(k, content, m, local, s.length, beat);
+      if (show < 1) k.saveLayer(content, Paint()..color = Color.fromRGBO(0, 0, 0, show));
+      _shot(k, size, content, s, t);
+      if (show < 1) k.restore();
+      k.restore();
     }
+
+    if (lead.effect == ClipEffect.none || !EffectPainter.ready) return draw(c);
+    final im = _picture(content, draw);
+    EffectPainter.paint(c, content, im, lead.effect, local, beat, lead.effectAmount);
+    im.dispose();
   }
 
   void _scaleAbout(Canvas c, Offset o, double k) {
@@ -352,25 +384,26 @@ class VideoComposer {
   }
 
   /// Vẽ ảnh phủ kín [dst], có phóng / lia chậm (Ken Burns).
-  void _cover(Canvas c, ui.Image im, Rect dst, {double zoom = 1, Offset pan = Offset.zero, double radius = 0}) {
+  void _cover(Canvas c, ui.Image im, Rect dst, {double zoom = 1, Offset pan = Offset.zero, double radius = 0, bool flip = false, Paint? paint}) {
     final iw = im.width.toDouble(), ih = im.height.toDouble();
     final k = math.max(dst.width / iw, dst.height / ih) * zoom;
-    final sw = dst.width / k, sh = dst.height / k;
+    // Sai số làm tròn có thể khiến phần lấy nhỉnh hơn ảnh một chút.
+    final sw = math.min(iw, dst.width / k), sh = math.min(ih, dst.height / k);
     final cx = iw / 2 + pan.dx * (iw - sw) / 2, cy = ih / 2 + pan.dy * (ih - sh) / 2;
     final src = Rect.fromCenter(center: Offset(cx.clamp(sw / 2, iw - sw / 2), cy.clamp(sh / 2, ih - sh / 2)), width: sw, height: sh);
-    final p = Paint()..filterQuality = FilterQuality.medium;
-    if (radius > 0) {
-      c.save();
-      c.clipRRect(RRect.fromRectAndRadius(dst, Radius.circular(radius)));
-      c.drawImageRect(im, src, dst, p);
-      c.restore();
-    } else {
-      c.save();
-      c.clipRect(dst);
-      c.drawImageRect(im, src, dst, p);
-      c.restore();
+    c.save();
+    radius > 0 ? c.clipRRect(RRect.fromRectAndRadius(dst, Radius.circular(radius))) : c.clipRect(dst);
+    if (flip) {
+      c.translate(dst.center.dx * 2, 0);
+      c.scale(-1, 1);
     }
+    c.drawImageRect(im, src, dst, paint ?? (Paint()..filterQuality = FilterQuality.medium));
+    c.restore();
   }
+
+  /// Ảnh của item [i] phủ kín [r], theo phần phóng, lật, điểm lấy khung người dùng đã chỉnh.
+  void _item(Canvas c, int i, ui.Image im, Rect r, {double zoom = 1, Offset pan = Offset.zero, double radius = 0}) =>
+      _cover(c, im, r, zoom: zoom * items[i].zoom, pan: _focus(i, pan), radius: radius, flip: items[i].flip);
 
   (double, Offset) _kenBurns(int index, double progress) {
     final kb = style.kenBurns;
@@ -384,65 +417,97 @@ class VideoComposer {
   }
 
   void _shot(Canvas c, Size size, Rect content, Shot s, double t) {
-    final local = t - s.start;
+    final local = t - s.start, first = s.items.first;
     final u = math.min(size.width, size.height) / 1080;
-    switch (layout) {
-      case VideoLayout.single:
-        final im = _imageFor(s.items[0], local);
+    // Đã có chuyển cảnh thì ô đầu tiên hiện sẵn.
+    final ready = into(s).$2 > 0;
+    final (z, pan) = _kenBurns(s.index, local / math.max(.01, s.length));
+    double enter(int k, double seconds) => k == 0 && ready ? 1 : _out((local - s.appear[k]) / seconds);
+    bool hidden(int k) => s.appear[k] > 0 && local < s.appear[k];
+
+    switch (s.layout) {
+      case SceneLayout.blur || SceneLayout.card when s.items.length == 1:
+        final im = _imageFor(first, local);
         if (im == null) return;
-        final (z, pan) = _kenBurns(s.index, local / math.max(.01, s.length));
-        _cover(c, im, content, zoom: z, pan: _focus(s.items[0], pan));
-        _caption(c, items[s.items[0]].caption, Offset(content.center.dx, content.top + content.height * .87), content.width * .86, u);
-      case VideoLayout.split:
-        final gap = 10 * u;
-        final portrait = content.height >= content.width;
-        for (var k = 0; k < s.items.length; k++) {
-          final a = local - s.appear[k];
-          if (a < 0) continue;
-          final r = portrait
-              ? Rect.fromLTWH(content.left, content.top + k * (content.height + gap) / 2, content.width, (content.height - gap) / 2)
-              : Rect.fromLTWH(content.left + k * (content.width + gap) / 2, content.top, (content.width - gap) / 2, content.height);
-          final im = _imageFor(s.items[k], a);
-          if (im == null) continue;
-          final e = _out(a / .4);
-          c.save();
-          c.clipRect(r);
-          c.translate((1 - e) * (k.isEven ? -r.width : r.width), 0);
-          final (z, pan) = _kenBurns(s.index * 2 + k, local / math.max(.01, s.length));
-          _cover(c, im, r, zoom: z, pan: _focus(s.items[k], pan));
-          _caption(c, items[s.items[k]].caption, Offset(r.center.dx, r.bottom - 60 * u), r.width * .86, u * .85);
-          c.restore();
+        final card = s.layout == SceneLayout.card;
+        // Nền là chính ảnh ấy, nhòe hẳn đi.
+        c.save();
+        c.clipRect(content);
+        _cover(c, im, content.inflate(60 * u), flip: items[first].flip, paint: Paint()
+          ..filterQuality = FilterQuality.low
+          ..imageFilter = ui.ImageFilter.blur(sigmaX: 42 * u, sigmaY: 42 * u, tileMode: TileMode.clamp));
+        c.drawRect(content, Paint()..color = card ? const Color(0x5CFFFFFF) : const Color(0x40000000));
+        final pad = card ? 26 * u : 0.0, room = card ? content.deflate(content.shortestSide * .09) : content;
+        final src = Size(im.width.toDouble(), im.height.toDouble());
+        final fit = applyBoxFit(BoxFit.contain, src, Size(room.width - pad * 2, room.height - pad * (card ? 5 : 2))).destination;
+        final photo = Rect.fromCenter(center: room.center.translate(0, card ? -pad * 1.5 : 0), width: fit.width, height: fit.height);
+        if (card) {
+          final paper = Rect.fromLTRB(photo.left - pad, photo.top - pad, photo.right + pad, photo.bottom + pad * 4);
+          c.drawRect(paper.shift(Offset(0, 16 * u)), Paint()
+            ..color = const Color(0x4D000000)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 26 * u));
+          c.drawRect(paper, Paint()..color = const Color(0xFFFCFAF6));
         }
-      case VideoLayout.grid:
-        final gap = 12 * u;
-        final cw = (content.width - gap) / 2, ch = (content.height - gap) / 2;
+        _item(c, first, im, photo, zoom: z, pan: pan);
+        c.restore();
+        _caption(c, items[first].caption, Offset(content.center.dx, card ? photo.bottom + pad * 2 : content.top + content.height * .87), content.width * .86, u, color: card ? const Color(0xFF2B2722) : null);
+      case SceneLayout.polaroid:
+        _paper(c, size);
         for (var k = 0; k < s.items.length; k++) {
-          final a = local - s.appear[k];
-          if (a < 0) continue;
-          final r = Rect.fromLTWH(content.left + (k % 2) * (cw + gap), content.top + (k ~/ 2) * (ch + gap), cw, ch);
-          final im = _imageFor(s.items[k], a);
-          if (im == null) continue;
-          final e = _out(a / .3);
-          c.saveLayer(r.inflate(20 * u), Paint()..color = Color.fromRGBO(0, 0, 0, e));
-          _scaleAbout(c, r.center, .86 + .14 * e);
-          final (z, pan) = _kenBurns(s.index * 4 + k, local / math.max(.01, s.length));
-          _cover(c, im, r, zoom: z, pan: _focus(s.items[k], pan), radius: 14 * u);
-          _caption(c, items[s.items[k]].caption, Offset(r.center.dx, r.bottom - 36 * u), r.width * .9, u * .6);
-          c.restore();
-        }
-      case VideoLayout.polaroid:
-        for (var k = 0; k < s.items.length; k++) {
-          final a = local - s.appear[k];
-          if (a < 0) continue;
+          if (hidden(k)) continue;
           final cap = items[s.items[k]].caption;
-          _polaroid(c, size, s.items[k], s.index * 5 + k, a, cap.isNotEmpty ? cap : (k == 0 && style.showTitle ? title : (showDate ? vnDate(date, weekday: false) : '')), u);
+          _polaroid(c, size, s.items[k], s.index * 5 + k, local - s.appear[k], enter(k, .38), cap.isNotEmpty ? cap : (k == 0 && style.showTitle && title.isNotEmpty ? title : (showDate ? vnDate(date, weekday: false) : '')), u);
         }
-      case VideoLayout.strip:
+      case SceneLayout.strip:
         _strip(c, size, s, local, u);
+      case SceneLayout.inset when s.items.length > 1:
+        final im = _imageFor(first, local);
+        if (im != null) _item(c, first, im, content, zoom: z, pan: pan);
+        if (hidden(1)) return;
+        final small = _imageFor(s.items[1], local - s.appear[1]);
+        if (small == null) return;
+        final w = content.shortestSide * .40, h = w * (small.height / small.width).clamp(.75, 1.5), m = 48 * u;
+        final r = Rect.fromLTWH(content.right - w - m, content.top + m * 2.4, w, h), e = enter(1, .35), round = 12 * u + style.corner * 50 * u;
+        c.save();
+        _scaleAbout(c, r.center, math.max(.01, e));
+        final frame = RRect.fromRectAndRadius(r.inflate(7 * u), Radius.circular(round + 6 * u));
+        c.drawRRect(frame.shift(Offset(0, 10 * u)), Paint()
+          ..color = const Color(0x59000000)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 20 * u));
+        c.drawRRect(frame, Paint()..color = const Color(0xFFFFFFFF));
+        _item(c, s.items[1], small, r, radius: round);
+        c.restore();
+      case final l when l.cells && s.items.length > 1:
+        final gap = style.gap * 44 * u, area = content.deflate(gap);
+        final cells = cellsOf(l, area, s.items.length, gap);
+        for (var k = 0; k < s.items.length; k++) {
+          if (hidden(k)) continue;
+          final r = cells[k], im = _imageFor(s.items[k], local - s.appear[k]);
+          if (im == null) continue;
+          final e = enter(k, .36), round = style.corner * 64 * u;
+          final (zz, pp) = _kenBurns(s.index * 4 + k, local / math.max(.01, s.length));
+          c.save();
+          if (l == SceneLayout.split) {
+            c.clipRect(r);
+            c.translate((1 - e) * (k.isEven ? -r.width : r.width), 0);
+          } else if (e < 1) {
+            c.saveLayer(r.inflate(20 * u), Paint()..color = Color.fromRGBO(0, 0, 0, e));
+            _scaleAbout(c, r.center, .84 + .16 * e);
+          }
+          _item(c, s.items[k], im, r, zoom: zz, pan: pp, radius: round);
+          _caption(c, items[s.items[k]].caption, Offset(r.center.dx, r.bottom - 46 * u), r.width * .88, u * (s.items.length > 2 ? .65 : .85));
+          if (l != SceneLayout.split && e < 1) c.restore();
+          c.restore();
+        }
+      default:
+        final im = _imageFor(first, local);
+        if (im == null) return;
+        _item(c, first, im, content, zoom: z, pan: pan);
+        _caption(c, items[first].caption, Offset(content.center.dx, content.top + content.height * .87), content.width * .86, u);
     }
   }
 
-  void _polaroid(Canvas c, Size size, int item, int seed, double a, String caption, double u) {
+  void _polaroid(Canvas c, Size size, int item, int seed, double a, double e, String caption, double u) {
     final im = _imageFor(item, a);
     if (im == null) return;
     final r = math.Random(seed * 7919 + 13);
@@ -454,7 +519,6 @@ class VideoComposer {
     final cx = w / 2 + (r.nextDouble() - .5) * w * (w > h ? .35 : .18);
     final cy = h * .5 + (r.nextDouble() - .5) * h * .14;
     final rot = (r.nextDouble() - .5) * .26;
-    final e = _out(a / .38);
     c.save();
     c.translate(cx, cy - (1 - e) * 40 * u);
     c.rotate(rot * (0.6 + .4 * e));
@@ -468,7 +532,7 @@ class VideoComposer {
     c.drawRRect(RRect.fromRectAndRadius(card, Radius.circular(4 * u)), Paint()..color = Color.fromRGBO(255, 255, 255, alpha));
     final pr = Rect.fromLTWH(card.left + pad, card.top + pad, photo, photo);
     c.saveLayer(pr, Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
-    _cover(c, im, pr, pan: _focus(item, Offset.zero));
+    _item(c, item, im, pr);
     c.restore();
     _text(c, caption, _font('WhaleHand', fontSize: 58 * u, weight: 700, color: style.ink.withValues(alpha: alpha)), Offset(0, pr.bottom + (card.bottom - pr.bottom) / 2), maxWidth: photo);
     c.restore();
@@ -505,7 +569,7 @@ class VideoComposer {
       final im = _imageFor(s.items[k], math.max(0, local - s.appear[k]));
       if (im == null) continue;
       final r = Rect.fromCenter(center: Offset(w / 2, y), width: stripW, height: frameH);
-      _cover(c, im, r, pan: _focus(s.items[k], Offset.zero));
+      _item(c, s.items[k], im, r);
       final dim = ((y - centerY).abs() / pitch).clamp(0.0, 1.0) * .45;
       if (dim > 0) c.drawRect(r, Paint()..color = Color.fromRGBO(0, 0, 0, dim));
     }
@@ -522,7 +586,7 @@ class VideoComposer {
           ..color = const Color(0x14000000));
   }
 
-  void _overlay(Canvas c, Size size, Rect content, double t, double u) {
+  void _overlay(Canvas c, Size size, Rect content, double t, double u, SceneLayout layout) {
     final tpl = template;
     final w = size.width, h = size.height;
     final dateStr = vnDate(date);
@@ -546,7 +610,7 @@ class VideoComposer {
           _title(c, size, _titleStyle('WhaleSans', 92 * u, 800, const Color(0xFFFFFFFF), alpha: titleIn, shadows: shadow), Offset(w / 2, h * .78 + (1 - titleIn) * 30 * u), maxWidth: w * .86);
         }
       case VideoOverlay.film:
-        if (layout != VideoLayout.strip && style.showFrame) {
+        if (layout != SceneLayout.strip && style.showFrame) {
           final black = Paint()..color = const Color(0xFF0B0A09);
           c.drawRect(Rect.fromLTRB(0, 0, w, content.top), black);
           c.drawRect(Rect.fromLTRB(0, content.bottom, w, h), black);
@@ -562,7 +626,7 @@ class VideoComposer {
         if (showDate && style.showStamp) {
           final d = "'${(date.year % 100).toString().padLeft(2, '0')} ${date.month.toString().padLeft(2, '0')} ${date.day.toString().padLeft(2, '0')}";
           final glow = [Shadow(color: const Color(0xCCFF7A1A), blurRadius: 14 * u)];
-          final at = layout == VideoLayout.strip ? Offset(w - 60 * u, h - 90 * u) : Offset(content.right - 40 * u, content.bottom - 52 * u);
+          final at = layout == SceneLayout.strip ? Offset(w - 60 * u, h - 90 * u) : Offset(content.right - 40 * u, content.bottom - 52 * u);
           _text(c, d, _font('WhaleMono', fontSize: 44 * u, weight: 500, color: const Color(0xFFFFA040), shadows: glow), at, align: TextAlign.right);
         }
       case VideoOverlay.polaroid:
@@ -599,14 +663,14 @@ class VideoComposer {
   }
 
   /// Chú thích riêng của một ảnh / clip (chữ trắng có bóng, theo phông người dùng chọn).
-  void _caption(Canvas c, String text, Offset at, double maxWidth, double u) {
+  void _caption(Canvas c, String text, Offset at, double maxWidth, double u, {Color? color}) {
     if (text.trim().isEmpty) return;
     final f = style.font == null ? videoFonts.first : videoFonts[style.font!];
     _text(
         c,
         text,
-        _font(f.family, fontSize: 46 * u * style.titleScale.clamp(.6, 1.6), weight: f.weight == 800 ? 700 : f.weight, fontStyle: f.italic ? FontStyle.italic : null, color: style.titleColor ?? const Color(0xFFFFFFFF), shadows: [
-          Shadow(color: const Color(0xAA000000), blurRadius: 12 * u),
+        _font(f.family, fontSize: 46 * u * style.titleScale.clamp(.6, 1.6), weight: f.weight == 800 ? 700 : f.weight, fontStyle: f.italic ? FontStyle.italic : null, color: color ?? style.titleColor ?? const Color(0xFFFFFFFF), shadows: [
+          if (color == null) Shadow(color: const Color(0xAA000000), blurRadius: 12 * u),
         ]),
         at,
         maxWidth: maxWidth);

@@ -10,6 +10,10 @@ import '../engine/pipeline.dart';
 import '../widgets/text_layer.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
+import 'effects.dart';
+import 'scenes.dart';
+import 'speed.dart';
+import 'transitions.dart';
 
 export 'frames.dart' show videoFps;
 
@@ -32,6 +36,9 @@ class MediaSource {
   /// Thời lượng của clip (giây), 0 khi chưa đọc hoặc là ảnh.
   double total = 0;
 
+  /// Clip có tiếng.
+  bool hasAudio = false;
+
   ui.Image? _image; // ảnh tĩnh, hoặc khung đầu của clip
   ui.Image? get cover => _image;
 
@@ -50,13 +57,15 @@ class MediaSource {
   bool readyFor(int filterIndex) => ready && filter == filterIndex;
 
   /// Khung xem trước gần nhất với thời điểm [t] của clip. Tự nạp trước vài khung kế tiếp.
-  ui.Image? frame(double t) {
+  /// [step]: mỗi khung hình của video đi mấy khung của clip (tốc độ).
+  ui.Image? frame(double t, {double step = 1}) {
     final fs = frames;
     if (!isVideo || fs == null) return _image;
     final i = FrameStore.indexOf(math.min(t, math.max(0, total - 1 / videoFps)));
     if (!fs.has(i / videoFps)) return thumbAt(t);
     for (var k = 0; k < 4; k++) {
-      if (fs.has((i + k) / videoFps)) _request(fs, i + k);
+      final j = i + (k * step).round();
+      if (fs.has(j / videoFps)) _request(fs, j);
     }
     final hit = _cache[i];
     if (hit != null) return hit;
@@ -159,18 +168,19 @@ class MediaSource {
       final info = await probeMedia(path);
       if (info == null || !info.hasVideo || info.seconds <= 0) throw const FormatException('Không đọc được clip này.');
       total = info.seconds;
+      hasAudio = info.hasAudio;
     }
     final tmp = await videoTempDir();
     final dir = Directory('${tmp.path}/whale_clip_${DateTime.now().microsecondsSinceEpoch}');
     await dir.create(recursive: true);
     final cube = await writeLook(dir, filterIndex);
-    final first = await _still(tmp, 0, 640, cube);
+    final first = await _still(tmp, 0, 720, cube);
     if (first == null) {
       dir.delete(recursive: true).ignore();
       throw const FormatException('Không đọc được clip này.');
     }
     _clearFrames();
-    frames = FrameStore(path, dir, short: 640, quality: 4, cube: cube);
+    frames = FrameStore(path, dir, short: 540, quality: 5, cube: cube);
     return first;
   }
 
@@ -205,8 +215,32 @@ class MediaItem {
   double focusX = 0, focusY = 0; // điểm lấy khung, -1..1
   double start = 0; // giây bắt đầu trong clip
 
-  /// Độ dài cảnh người dùng tự đặt (giây). Null = tự khớp theo nhịp.
+  /// Độ dài trên timeline người dùng tự đặt (giây). Null = tự khớp theo nhịp.
   double? length;
+
+  /// Kiểu ghép của cảnh (chỉ ảnh đứng đầu cảnh mang giá trị này) và có chung cảnh với ảnh liền trước không.
+  SceneLayout layout = SceneLayout.full;
+  bool joined = false;
+
+  /// Chuyển từ cảnh trước vào cảnh này. Null = theo kiểu chung của video.
+  VideoTransition? enter;
+  double? enterSeconds;
+
+  double speed = 1; // tốc độ đều
+  SpeedCurve curve = SpeedCurve.none; // nhấn nhá trong clip
+
+  ClipEffect effect = ClipEffect.none;
+  double effectAmount = .8;
+  ClipMotion motion = ClipMotion.none;
+
+  double zoom = 1; // phóng thêm trong khung
+  bool flip = false;
+
+  double volume = 1; // tiếng gốc của clip
+  bool clean = false; // lọc ồn, làm rõ giọng
+
+  /// Lúc quay (clip quay trong app), để điền giờ vào chữ.
+  DateTime? shotAt;
 
   String get path => source.path;
   bool get isVideo => source.isVideo;
@@ -215,18 +249,32 @@ class MediaItem {
   int get width => cover?.width ?? 1;
   int get height => cover?.height ?? 1;
 
-  /// Độ dài còn dùng được của clip kể từ [start].
-  double get usable => isVideo ? math.max(0, source.total - start) : double.infinity;
+  /// Một giây trên timeline ăn trung bình chừng này giây của clip.
+  double get rate => isVideo ? speed * curve.mean : 1;
 
-  bool get edited => caption.isNotEmpty || beats != null || length != null || focusX != 0 || focusY != 0 || start > 0;
+  /// Độ dài còn dùng được (giây trên timeline) của clip kể từ [start].
+  double get usable => isVideo ? math.max(0, source.total - start) / rate : double.infinity;
+
+  bool get edited =>
+      caption.isNotEmpty || beats != null || length != null || focusX != 0 || focusY != 0 || start > 0 || speed != 1 || curve != SpeedCurve.none || effect != ClipEffect.none || motion != ClipMotion.none || zoom != 1 || flip || clean || volume != 1;
 
   /// Thời điểm trong clip khi cảnh đã chạy [local] giây; hết đoạn chọn thì đứng ở khung cuối.
-  double clipTime(double local) {
-    final end = length == null ? source.total : math.min(source.total, start + length!);
-    return math.max(0, math.min(start + math.max(0, local), end - 1 / videoFps));
+  /// [slack] giây lấy dư hai đầu, để lúc chuyển cảnh hình vẫn chạy chứ không đứng.
+  double clipTime(double local, {double slack = 0}) {
+    final len = length ?? usable, end = math.min(source.total, start + len * rate);
+    double at;
+    if (local <= 0 || len <= 0) {
+      at = start + local * rate;
+    } else if (local >= len) {
+      at = end + (local - len) * rate;
+    } else {
+      at = start + curve.progress(local / len) * (end - start);
+    }
+    final lo = math.max(0.0, start - slack), hi = math.min(source.total, end + slack) - 1 / videoFps;
+    return math.max(0, math.max(lo, math.min(at, hi)));
   }
 
-  ui.Image? previewFrame(double local) => source.frame(clipTime(local));
+  ui.Image? previewFrame(double local, {double slack = 0}) => source.frame(clipTime(local, slack: slack), step: rate);
 
   MediaItem copy() => MediaItem(path, source: source)
     ..caption = caption
@@ -234,7 +282,21 @@ class MediaItem {
     ..focusX = focusX
     ..focusY = focusY
     ..start = start
-    ..length = length;
+    ..length = length
+    ..layout = layout
+    ..joined = joined
+    ..enter = enter
+    ..enterSeconds = enterSeconds
+    ..speed = speed
+    ..curve = curve
+    ..effect = effect
+    ..effectAmount = effectAmount
+    ..motion = motion
+    ..zoom = zoom
+    ..flip = flip
+    ..volume = volume
+    ..clean = clean
+    ..shotAt = shotAt;
 
   Map<String, dynamic> toJson() => {
         if (caption.isNotEmpty) 'caption': caption,
@@ -243,15 +305,44 @@ class MediaItem {
         if (focusY != 0) 'focusY': focusY,
         if (start != 0) 'start': start,
         if (length != null) 'length': length,
+        'layout': layout.name,
+        if (joined) 'joined': true,
+        if (enter != null) 'enter': enter!.name,
+        if (enterSeconds != null) 'enterSeconds': enterSeconds,
+        if (speed != 1) 'speed': speed,
+        if (curve != SpeedCurve.none) 'curve': curve.name,
+        if (effect != ClipEffect.none) 'effect': effect.name,
+        if (effect != ClipEffect.none) 'effectAmount': effectAmount,
+        if (motion != ClipMotion.none) 'motion': motion.name,
+        if (zoom != 1) 'zoom': zoom,
+        if (flip) 'flip': true,
+        if (volume != 1) 'volume': volume,
+        if (clean) 'clean': true,
+        if (shotAt != null) 'shotAt': shotAt!.millisecondsSinceEpoch,
       };
 
   void readJson(Map<String, dynamic> m) {
+    double? n(String k) => (m[k] as num?)?.toDouble();
     caption = m['caption'] as String? ?? '';
     beats = m['beats'] as int?;
-    focusX = (m['focusX'] as num?)?.toDouble() ?? 0;
-    focusY = (m['focusY'] as num?)?.toDouble() ?? 0;
-    start = (m['start'] as num?)?.toDouble() ?? 0;
-    length = (m['length'] as num?)?.toDouble();
+    focusX = n('focusX') ?? 0;
+    focusY = n('focusY') ?? 0;
+    start = n('start') ?? 0;
+    length = n('length');
+    layout = SceneLayout.values.asNameMap()[m['layout']] ?? SceneLayout.full;
+    joined = m['joined'] as bool? ?? false;
+    enter = VideoTransition.values.asNameMap()[m['enter']];
+    enterSeconds = n('enterSeconds');
+    speed = (n('speed') ?? 1).clamp(.1, 10).toDouble();
+    curve = SpeedCurve.values.asNameMap()[m['curve']] ?? SpeedCurve.none;
+    effect = ClipEffect.values.asNameMap()[m['effect']] ?? ClipEffect.none;
+    effectAmount = n('effectAmount') ?? .8;
+    motion = ClipMotion.values.asNameMap()[m['motion']] ?? ClipMotion.none;
+    zoom = (n('zoom') ?? 1).clamp(1, 6).toDouble();
+    flip = m['flip'] as bool? ?? false;
+    volume = n('volume') ?? 1;
+    clean = m['clean'] as bool? ?? false;
+    shotAt = switch (m['shotAt']) { final int v => DateTime.fromMillisecondsSinceEpoch(v), _ => null };
   }
 }
 

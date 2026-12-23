@@ -12,11 +12,15 @@ import 'package:serene/model/tools.dart';
 import 'package:serene/screens/desktop_editor.dart';
 import 'package:serene/screens/home_screen.dart';
 import 'package:serene/screens/mobile_editor.dart';
+import 'package:serene/screens/record_screen.dart';
 import 'package:serene/screens/settings_screen.dart';
 import 'package:serene/screens/video_editor.dart';
 import 'package:serene/state/editor_state.dart';
 import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
+import 'package:serene/theme/tokens.dart';
+import 'package:serene/video/capture.dart';
+import 'package:serene/video/transitions.dart';
 import 'package:serene/video/video_state.dart';
 import 'package:serene/widgets/common.dart';
 import 'package:serene/widgets/photo_stage.dart';
@@ -51,14 +55,14 @@ void main() {
     return s;
   }
 
-  Future<void> show(WidgetTester t, EditorState s, Widget screen, Size size, {bool dark = false}) async {
+  Future<void> show(WidgetTester t, EditorState s, Widget screen, Size size, {bool dark = false, int preset = 0}) async {
     t.view.physicalSize = size * 2;
     t.view.devicePixelRatio = 2;
     // iPhone có tai thỏ và vạch dưới đáy.
     if (size.height > 800) t.view.viewPadding = t.view.padding = const FakeViewPadding(top: 47 * 2, bottom: 34 * 2);
     if (size.height <= 800) t.view.viewPadding = t.view.padding = FakeViewPadding.zero;
     addTearDown(t.view.reset);
-    final th = ThemeController();
+    final th = ThemeController()..presetIndex = preset;
     await t.pumpWidget(RepaintBoundary(
       key: key,
       child: MultiProvider(
@@ -281,6 +285,13 @@ void main() {
     await shoot(t, 'pc_preset');
     await show(t, s, const SettingsScreen(), phone);
     await shoot(t, 'caidat');
+    await show(t, s, SettingsScreen(key: UniqueKey()), small, preset: 8);
+    await shoot(t, 'caidat_nho');
+    for (var i = trioPresetStart; i < themePresets.length; i++) {
+      await show(t, s, HomeScreen(key: UniqueKey()), phone, preset: i, dark: i.isOdd);
+      await t.tap(find.text('Video'));
+      await shoot(t, 'mau_$i');
+    }
     await close(t, s);
   });
 
@@ -295,15 +306,97 @@ void main() {
     addTearDown(() => FlutterError.onError = report);
   }
 
+  testWidgets('quay video: nhiều đoạn, xóa đoạn cuối, vào thẳng timeline', skip: !hasFFmpeg, (t) async {
+    final report = FlutterError.onError!;
+    quietPlayer(t);
+    final s = await state(t);
+    final cam = FakeCapture(dir);
+    newCapture = () => cam;
+    addTearDown(() => newCapture = CameraCapture.new);
+    await t.runAsync(() async {
+      useLocalFFmpeg(dir);
+      await sampleClip(dir, 'goc.mp4');
+    });
+    for (final (size, tag) in [(small, '_nho'), (phone, '')]) {
+      await show(t, s, HomeScreen(key: UniqueKey()), size);
+      await t.tap(find.text('Quay video'));
+      await t.pump();
+      await waitFor(t, () => t.any(find.text('Lưới')));
+      await shoot(t, 'quay$tag');
+      if (tag != '') {
+        await t.tap(find.byTooltip('Đóng'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 500));
+        await t.pumpWidget(const SizedBox());
+      }
+    }
+    final button = find.bySemanticsLabel(RegExp('Quay\$|Dừng quay'));
+
+    // Chạm để quay, chạm lần nữa để dừng.
+    Future<void> take() async {
+      await t.tap(button);
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(cam.rolling, isTrue);
+      await shoot(t, 'quay_dang');
+      await t.tap(button);
+      await waitFor(t, () => !cam.rolling && t.any(find.text('Tiếp')));
+    }
+
+    await take();
+    await take();
+    await waitFor(t, () => t.any(find.text('Khớp cảnh')));
+    await shoot(t, 'quay_xong');
+    expect(cam.files.length, 2);
+    await t.tap(find.text('Xóa đoạn'));
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    expect(File(cam.files.last).existsSync(), isFalse);
+    await t.tap(find.text('Tiếp'));
+    await waitFor(t, () => t.any(find.byType(VideoTimeline)));
+    await waitFor(t, () => t.any(find.textContaining('tự lưu')));
+    final v = Provider.of<VideoState>(t.element(find.byType(VideoTimeline)), listen: false);
+    expect(v.items.length, 1);
+    expect(v.items.single.shotAt, isNotNull);
+    expect(v.duration, closeTo(6, .1));
+    expect(File(cam.files.first).existsSync(), isFalse, reason: 'chuyển hẳn vào dự án, không để hai bản');
+    await shoot(t, 'quay_timeline');
+    await t.tap(find.text('Viết chữ').last);
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text('Thêm chữ'), findsWidgets);
+
+    // Có cuộc gọi giữa lúc quay: giữ đoạn đang quay, trả camera, quay lại thì mở lại.
+    await t.pumpWidget(const SizedBox());
+    await show(t, s, RecordScreen(key: UniqueKey()), phone);
+    await waitFor(t, () => t.any(find.text('Lưới')) && cam.isOpen);
+    await t.tap(button);
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+    await t.pump(const Duration(milliseconds: 100));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await waitFor(t, () => !cam.isOpen && !cam.rolling);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await waitFor(t, () => cam.isOpen && t.any(find.text('Tiếp')));
+
+    // Bị từ chối camera: nói rõ lý do, có lối đi khác.
+    await t.pumpWidget(const SizedBox());
+    cam.problem = 'Whale Photo chưa được phép dùng camera.';
+    await show(t, s, RecordScreen(key: UniqueKey()), phone);
+    await waitFor(t, () => t.any(find.text('Chọn clip có sẵn')));
+    await shoot(t, 'quay_loi');
+    await close(t, s);
+    FlutterError.onError = report;
+  });
+
   testWidgets('màn làm video: các thẻ, đủ cỡ máy', (t) async {
     final report = FlutterError.onError!;
     quietPlayer(t);
     final s = await state(t);
-    for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
+    for (final (size, tag) in [(phone, ''), (small, '_nho'), (pc, '_pc')]) {
       await show(t, s, VideoEditorScreen(key: UniqueKey(), paths: [for (final p in s.photos) p.path], templateId: 'cut'), size);
       await shoot(t, 'video$tag');
-      for (final tab in ['Nhạc', 'Chữ', 'Kiểu ghép', 'Mẫu', 'Timeline']) {
+      for (final tab in ['Kiểu ghép', 'Hiệu ứng', 'Chữ', 'Nhạc', 'Màu', 'Mẫu', if (tag != '_pc') 'Timeline']) {
         await t.tap(find.text(tab).last);
+        await t.pump(const Duration(milliseconds: 1300));
         await shoot(t, 'video_$tab$tag');
       }
     }
@@ -342,7 +435,7 @@ void main() {
     await t.pump();
     expect(v.items[0].length, isNotNull);
     expect(v.items[0].length!, lessThan(len));
-    await t.tap(find.text('Hoàn tác'));
+    await t.tap(find.byTooltip('Hoàn tác'));
     await t.pump();
     expect(v.items[0].length, isNull);
 
@@ -356,9 +449,54 @@ void main() {
     expect(v.items.length, 4);
     await shoot(t, 'tl_tach');
 
+    // Chạm dấu cộng giữa hai cảnh: bảng chuyển cảnh mở ra, chọn một kiểu.
+    final time = t.widget<VideoTimeline>(find.byType(VideoTimeline)).time;
+    v.pick(null);
+    await t.pump();
+    final cut = v.timeline.shots.last;
+    time.value = cut.start - 1;
+    await t.pump();
+    await t.tapAt(Offset(box.center.dx + (cut.start - time.value) * 56, y));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(v.cut, v.items[cut.items.first]);
+    await t.pump(const Duration(milliseconds: 1300));
+    await shoot(t, 'tl_chuyencanh');
+    await t.tap(find.text('Mờ dần').first);
+    await t.pump(const Duration(milliseconds: 600));
+    expect(v.transitionInto(v.timeline.shots.last).$1, isNot(VideoTransition.cut));
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(find.byTooltip('Xong'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(v.cut, isNull);
+
+    // Thêm chữ daily ở vạch phát, gõ, kéo trên hình.
+    await t.tap(find.text('Thêm chữ'));
+    await shoot(t, 'tl_kieuchu');
+    await t.tap(find.bySemanticsLabel('Thêm chữ kiểu Tiêu đề daily'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.enterText(find.byType(TextField), 'một ngày thảnh thơi');
+    await shoot(t, 'tl_gochu');
+    await t.tap(find.text('Xong'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(v.notes.single.text, 'một ngày thảnh thơi');
+    expect(v.note, v.notes.single);
+    await shoot(t, 'tl_chu');
+    final note = v.notes.single, x0 = note.start;
+    await t.dragFrom(Offset(box.center.dx + (note.start + .8 - time.value) * 56, box.top + 100), const Offset(-30, 0));
+    await t.pump();
+    expect(note.start, isNot(x0));
+    await t.tap(find.text('Kiểu chữ'));
+    await t.pump(const Duration(milliseconds: 400));
+    await shoot(t, 'tl_kieu');
+    await t.tap(find.byTooltip('Xong'));
+    await t.pump(const Duration(milliseconds: 400));
+    v.pickNote(null);
+    time.value = .7;
+    await t.pump();
+
     // Giữ cảnh rồi kéo sang phải để đổi chỗ.
     final first = v.items.first, at = v.shotOf(0)!;
-    final time = t.widget<VideoTimeline>(find.byType(VideoTimeline)).time;
     final x = box.center.dx + ((at.start + at.end) / 2 - time.value) * 56;
     final g = await t.startGesture(Offset(x, y));
     await t.pump(const Duration(milliseconds: 700));
@@ -378,8 +516,19 @@ void main() {
     await t.pump();
     expect(v.picked!.start, greaterThan(.5));
     await shoot(t, 'tl_doan');
-    await t.tap(find.text('Xong'));
+    await t.tap(find.byTooltip('Xong'));
+    await t.pump(const Duration(milliseconds: 400));
     await shoot(t, 'tl_sau');
+    for (final tool in ['Tốc độ', 'Hiệu ứng', 'Chuyển động', 'Tiếng']) {
+      await t.ensureVisible(find.text(tool).first);
+      await t.pump();
+      await t.tap(find.text(tool).first);
+      await t.pump(const Duration(milliseconds: 1300));
+      await shoot(t, 'tl_$tool');
+      await t.tap(find.byTooltip('Xong'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+    }
     await t.tap(find.text('Nhạc').last);
     await shoot(t, 'tl_tabnhac');
     final n = v.items.length;
@@ -399,4 +548,49 @@ void main() {
     await close(t, s);
     FlutterError.onError = report;
   });
+}
+
+/// Máy quay giả: mỗi lần quay là một bản chép của clip mẫu.
+class FakeCapture implements Capture {
+  FakeCapture(this.dir);
+  final Directory dir;
+  final files = <String>[];
+  bool rolling = false, isOpen = false;
+  String? problem;
+
+  @override
+  Future<void> open({required bool front}) async {
+    if (problem case final p?) throw CaptureProblem(p);
+    isOpen = true;
+  }
+
+  @override
+  Widget preview() => const AspectRatio(aspectRatio: 9 / 16, child: ColoredBox(color: Color(0xFF46608A)));
+  @override
+  bool get canFlip => true;
+  @override
+  bool get hasTorch => true;
+  @override
+  bool get hasSound => true;
+  @override
+  (double, double) get zoomRange => (.5, 8);
+  @override
+  Future<void> setZoom(double z) async {}
+  @override
+  Future<void> setTorch(bool on) async {}
+  @override
+  Future<void> focus(Offset point) async {}
+  @override
+  Future<void> start() async => rolling = true;
+  @override
+  Future<String> stop() async {
+    rolling = false;
+    final p = '${dir.path}/doan${files.length}.mp4';
+    File('${dir.path}/goc.mp4').copySync(p);
+    files.add(p);
+    return p;
+  }
+
+  @override
+  Future<void> close() async => isOpen = false;
 }

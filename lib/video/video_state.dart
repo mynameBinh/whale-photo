@@ -8,9 +8,15 @@ import 'package:flutter/foundation.dart';
 
 import '../engine/filters.dart';
 import 'composer.dart';
+import 'effects.dart';
+import 'ffmpeg.dart';
 import 'media.dart';
 import 'music.dart';
+import 'notes.dart';
 import 'project_store.dart';
+import 'scenes.dart';
+import 'sound.dart';
+import 'speed.dart';
 import 'templates.dart';
 
 /// Trạng thái của một dự án video: các cảnh, kiểu ghép, nhạc, chữ. Tự lưu sau mỗi thay đổi.
@@ -29,7 +35,11 @@ class VideoState extends ChangeNotifier {
   late VideoTemplate template;
   late VideoStyle style;
   bool _titleEdited = false;
-  late VideoLayout layout;
+
+  /// Kiểu ghép áp cho cả video gần nhất: ảnh thêm sau cũng theo kiểu này.
+  late SceneLayout layout;
+
+  /// Chuyển cảnh chung cho những chỗ chưa chọn riêng.
   late VideoTransition transition;
   late int beatsPerShot;
   bool _beatsChosen = false;
@@ -43,8 +53,16 @@ class VideoState extends ChangeNotifier {
   bool showDate = true;
   DateTime date = DateTime.now();
 
-  /// Cảnh đang chọn trên timeline.
-  MediaItem? picked;
+  /// Các dòng chữ trên video.
+  final notes = <TextNote>[];
+
+  /// Đang chọn trên timeline: một cảnh, một dòng chữ, hoặc một chỗ cắt (cảnh đứng sau chỗ cắt). Mỗi lúc chỉ một thứ.
+  MediaItem? picked, cut;
+  TextNote? note;
+
+  /// Tiếng gốc của các clip so với nhạc nền, và nhạc có tự nhỏ lại khi có tiếng nói không.
+  double clipVolume = 1;
+  bool duck = false;
 
   bool preparing = false;
   String? message;
@@ -65,7 +83,7 @@ class VideoState extends ChangeNotifier {
     while (n * step < .42 && n < 8) {
       n *= 2;
     }
-    while (!_beatsChosen && layout == VideoLayout.single && items.length * n * step < 6 && n * step < 2 && n < 8) {
+    while (!_beatsChosen && items.every((m) => !m.joined) && items.length * n * step < 6 && n * step < 2 && n < 8) {
       n *= 2;
     }
     return n;
@@ -73,9 +91,8 @@ class VideoState extends ChangeNotifier {
 
   double get duration => timeline.duration;
 
-  VideoComposer composer({Map<int, ui.Image>? frames}) => VideoComposer(
+  VideoComposer composer({Map<int, ui.Image>? frames, double pixelRatio = 1, TextNote? focus}) => VideoComposer(
         template: template,
-        layout: layout,
         transition: transition,
         timeline: timeline,
         items: items,
@@ -83,16 +100,19 @@ class VideoState extends ChangeNotifier {
         date: date,
         style: style,
         showDate: showDate,
+        notes: notes,
         frames: frames,
+        pixelRatio: pixelRatio,
+        focus: focus,
       );
 
-  // ── Hoàn tác (các cảnh trên timeline) ──
-  final _undo = <List<MediaItem>>[], _redo = <List<MediaItem>>[];
+  // ── Hoàn tác (cảnh, chữ, chuyển cảnh) ──
+  final _undo = <_Snap>[], _redo = <_Snap>[];
   Object? _lastKey;
   DateTime _lastAt = DateTime(0);
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  List<MediaItem> _snap() => [for (final m in items) m.copy()];
+  _Snap _snap() => _Snap([for (final m in items) m.copy()], [for (final n in notes) n.copy()], transition, layout, template, style.toJson(), beatsPerShot, filter);
 
   /// Ghi lại trước khi sửa. Cùng một thao tác kéo ([key]) chỉ ghi một lần.
   void _remember([Object? key]) {
@@ -106,15 +126,27 @@ class VideoState extends ChangeNotifier {
     _redo.clear();
   }
 
-  void _swap(List<List<MediaItem>> from, List<List<MediaItem>> to) {
+  void _swap(List<_Snap> from, List<_Snap> to) {
     if (from.isEmpty) return;
     to.add(_snap());
+    final b = from.removeLast();
     items
       ..clear()
-      ..addAll(from.removeLast());
-    picked = null;
+      ..addAll(b.items);
+    notes
+      ..clear()
+      ..addAll(b.notes);
+    transition = b.transition;
+    layout = b.layout;
+    template = b.template;
+    style = VideoStyle.of(b.template)..readJson(b.style);
+    beatsPerShot = b.beats;
+    final look = filter != b.filter;
+    filter = b.filter;
+    pick(null, tell: false);
     _lastKey = null;
-    _rebuild();
+    _rebuild(follow: false);
+    if (look) _prepare();
   }
 
   void undo() => _swap(_undo, _redo);
@@ -122,6 +154,7 @@ class VideoState extends ChangeNotifier {
 
   // ── Mẫu ──
   void applyTemplate(VideoTemplate t, {bool notify = true}) {
+    if (notify) _remember();
     template = t;
     layout = t.layout;
     transition = t.transition;
@@ -131,6 +164,10 @@ class VideoState extends ChangeNotifier {
     style = VideoStyle.of(t);
     if (!_titleEdited) title = t.title;
     if (notify) {
+      arrange(items, layout);
+      for (final m in items) {
+        m.enter = null;
+      }
       _rebuild();
       _prepare();
     }
@@ -147,54 +184,97 @@ class VideoState extends ChangeNotifier {
 
   static const maxItems = 60;
 
-  Future<void> addMedia(List<String> paths, {int? at}) async {
+  /// [whole]: clip vào timeline nguyên độ dài (clip vừa quay), thay vì cắt sẵn theo nhịp.
+  Future<void> addMedia(List<String> paths, {int? at, bool whole = false, bool own = false, List<DateTime>? shotAt}) async {
     if (paths.isEmpty) return;
     final first = id == null;
     final pid = id ??= VideoProjects.newId();
+    VideoProjects.opened(pid);
     preparing = true;
     notifyListeners();
     if (!first) _remember();
     var i = at ?? items.length, failed = 0;
-    for (final p in paths) {
+    final added = <MediaItem>[];
+    for (final (k, p) in paths.indexed) {
       if (items.length >= maxItems) {
         message = 'Mỗi video tối đa $maxItems cảnh.';
         break;
       }
       try {
-        final kept = await VideoProjects.keep(pid, p);
+        final kept = await VideoProjects.keep(pid, p, own: own);
         if (_closed) return;
-        items.insert(math.min(i++, items.length), MediaItem(kept, source: _source(kept)));
+        final m = MediaItem(kept, source: _source(kept))..shotAt = shotAt?[k];
+        items.insert(math.min(i++, items.length), m);
+        added.add(m);
       } catch (_) {
         failed++;
       }
     }
     if (failed > 0) message = 'Không chép được $failed tệp vào dự án. Kiểm tra bộ nhớ trống.';
+    if (layout != SceneLayout.full) arrange(added, layout);
+    normalise(items);
+    // Clip vừa quay không có bản nào khác trong máy: ghi dự án ngay, app bị tắt cũng không mất.
+    if (own) await save();
+    if (whole) {
+      for (final m in added) {
+        try {
+          await m.source.prepare(filter);
+          if (m.isVideo) m.length = m.source.total;
+        } catch (_) {}
+      }
+    }
+    if (_closed) return;
     await _prepare();
   }
 
   void removeItem(MediaItem m) {
     _remember();
+    final i = items.indexOf(m);
+    if (i + 1 < items.length && !m.joined && items[i + 1].joined) {
+      // Ảnh đứng đầu cảnh đi rồi thì ảnh kế lên thay.
+      items[i + 1]
+        ..joined = false
+        ..layout = m.layout
+        ..enter = m.enter
+        ..enterSeconds = m.enterSeconds;
+    }
     items.remove(m);
-    if (picked == m) picked = null;
+    normalise(items);
+    pick(null, tell: false);
     _rebuild();
   }
 
-  void reorder(int from, int to) {
-    if (to > from) to -= 1;
-    move(from, to);
-  }
-
-  /// Đưa cảnh [from] tới vị trí [to] (tính sau khi đã lấy ra).
+  /// Đưa cảnh thứ [from] của timeline tới chỗ [to] (tính sau khi đã lấy ra).
   void move(int from, int to) {
     if (from == to) return;
     _remember();
-    final m = items.removeAt(from);
-    items.insert(to, m);
+    final all = [
+      for (final s in scenesOf(items)) [for (final i in s) items[i]],
+    ];
+    final g = all.removeAt(from);
+    all.insert(to, g);
+    items
+      ..clear()
+      ..addAll(all.expand((x) => x));
     _rebuild();
   }
 
-  void pick(MediaItem? m) {
+  void pick(MediaItem? m, {bool tell = true}) {
     picked = m;
+    cut = null;
+    note = null;
+    if (tell) notifyListeners();
+  }
+
+  void pickCut(MediaItem? m) {
+    pick(null, tell: false);
+    cut = m;
+    notifyListeners();
+  }
+
+  void pickNote(TextNote? n) {
+    pick(null, tell: false);
+    note = n;
     notifyListeners();
   }
 
@@ -206,23 +286,35 @@ class VideoState extends ChangeNotifier {
     return null;
   }
 
+  /// Ảnh, clip đứng đầu cảnh có [m]: nơi giữ kiểu ghép, hiệu ứng, chuyển cảnh của cả cảnh.
+  MediaItem leadOf(MediaItem m) => items[shotOf(items.indexOf(m))?.items.first ?? items.indexOf(m)];
+
   double secondsOf(MediaItem m) => m.length ?? math.min(shotOf(items.indexOf(m))?.length ?? 1, m.usable);
 
   /// Cắt cảnh tại thời điểm [t] của video. False khi quá sát mép cảnh.
   bool splitAt(double t) {
     final s = timeline.shotAt(t);
-    if (s == null || layout != VideoLayout.single || items.length >= maxItems) return false;
-    final cut = t - s.start;
-    if (cut < minShotSeconds || s.length - cut < minShotSeconds) return false;
+    if (s == null || s.items.length > 1 || items.length >= maxItems) return false;
+    final at = t - s.start;
+    if (at < minShotSeconds || s.length - at < minShotSeconds) return false;
     _remember();
-    final a = items[s.items.first];
+    final a = items[s.items.first], mid = a.clipTime(at), end = a.start + s.length * a.rate;
     final b = a.copy()
-      ..start = a.isVideo ? a.start + cut : 0
-      ..length = s.length - cut
+      ..start = a.isVideo ? mid : 0
+      ..length = s.length - at
+      ..enter = VideoTransition.cut
+      ..enterSeconds = null
+      ..motion = a.motion.loop ? a.motion : ClipMotion.none
       ..caption = '';
-    a.length = cut;
-    items.insert(s.index + 1, b);
-    picked = b;
+    if (a.isVideo && a.curve != SpeedCurve.none) {
+      // Đường cong bị cắt đôi: mỗi nửa giữ đúng đoạn hình của mình với tốc độ đều.
+      a.speed = math.max(.1, (mid - a.start) / at);
+      b.speed = math.max(.1, (end - mid) / (s.length - at));
+      a.curve = b.curve = SpeedCurve.none;
+    }
+    a.length = at;
+    items.insert(s.items.first + 1, b);
+    pick(b, tell: false);
     _rebuild();
     return true;
   }
@@ -230,9 +322,13 @@ class VideoState extends ChangeNotifier {
   void duplicate(MediaItem m) {
     if (items.length >= maxItems) return;
     _remember();
-    final b = m.copy();
-    items.insert(items.indexOf(m) + 1, b);
-    picked = b;
+    final s = shotOf(items.indexOf(m))!;
+    final b = m.copy()
+      ..joined = false
+      ..enter = null;
+    items.insert(s.items.last + 1, b);
+    normalise(items);
+    pick(b, tell: false);
     _rebuild();
   }
 
@@ -241,8 +337,17 @@ class VideoState extends ChangeNotifier {
     _remember(('trim', m));
     final total = m.source.total;
     m.start = from.clamp(0, math.max(0, total - minShotSeconds)).toDouble();
-    m.length = (to - m.start).clamp(minShotSeconds, math.max(minShotSeconds, total - m.start)).toDouble();
+    m.length = ((to - m.start) / m.rate).clamp(minShotSeconds, math.max(minShotSeconds, m.usable)).toDouble();
     m.beats = null;
+    _rebuild();
+  }
+
+  /// Độ dài cảnh theo phách nhạc. Null = app tự chọn.
+  void setItemBeats(MediaItem m, int? n) {
+    _remember();
+    m
+      ..beats = n
+      ..length = null;
     _rebuild();
   }
 
@@ -261,15 +366,217 @@ class VideoState extends ChangeNotifier {
     _rebuild();
   }
 
-  // ── Kiểu ghép ──
-  void setLayout(VideoLayout l) {
-    layout = l;
-    picked = null;
+  /// Đổi tốc độ, giữ nguyên đoạn hình đang dùng.
+  void setSpeed(MediaItem m, {double? speed, SpeedCurve? curve}) {
+    if (!m.isVideo) return;
+    _remember(('speed', m));
+    final span = secondsOf(m) * m.rate;
+    m.speed = speed ?? m.speed;
+    m.curve = curve ?? m.curve;
+    m.length = math.max(minShotSeconds, span / m.rate);
+    m.beats = null;
     _rebuild();
   }
 
-  void setTransition(VideoTransition t) {
-    transition = t;
+  // ── Kiểu ghép ──
+  /// Ghép theo kiểu [l]: cả video, hoặc riêng cảnh có [scene] (thiếu ảnh thì gom luôn các ảnh liền sau).
+  void setLayout(SceneLayout l, {MediaItem? scene}) {
+    _remember();
+    if (scene == null) {
+      layout = l;
+      arrange(items, l);
+      picked = null;
+      _rebuild();
+      return;
+    }
+    final s = shotOf(items.indexOf(scene))!, from = s.items.first;
+    if (l.most == 1) {
+      for (final i in s.items) {
+        items[i]
+          ..joined = false
+          ..layout = i == from ? l : SceneLayout.full;
+      }
+    } else {
+      final n = math.min(items.length - from, l.most > 6 ? math.max(4, s.items.length) : l.most);
+      // Ảnh còn lại của cảnh kế, nếu bị lấy mất ảnh đầu, tự thành một cảnh.
+      if (from + n < items.length && items[from + n].joined) items[from + n].joined = false;
+      for (var k = 0; k < n; k++) {
+        items[from + k]
+          ..joined = k > 0
+          ..layout = l;
+      }
+    }
+    normalise(items);
+    pick(items[from], tell: false);
+    _rebuild();
+  }
+
+  /// Tách cảnh ghép thành từng ảnh, clip riêng.
+  void unjoin(MediaItem m) => setLayout(SceneLayout.full, scene: m);
+
+  /// Đổi chỗ các ô trong cảnh ghép.
+  void turnCells(MediaItem m) {
+    final s = shotOf(items.indexOf(m))!, a = s.items.first, n = s.items.length;
+    if (n < 2) return;
+    _remember();
+    final lead = items[a], next = items[a + 1];
+    next
+      ..joined = false
+      ..layout = lead.layout
+      ..enter = lead.enter
+      ..enterSeconds = lead.enterSeconds
+      ..effect = lead.effect
+      ..motion = lead.motion;
+    lead
+      ..joined = true
+      ..enter = null;
+    items.removeAt(a);
+    items.insert(a + n - 1, lead);
+    pick(next, tell: false);
+    _rebuild();
+  }
+
+  /// Tự ghép theo chiều ảnh và nhịp xem.
+  void autoLayout() {
+    _remember();
+    autoArrange(items, aspect.ratio);
+    layout = SceneLayout.full;
+    normalise(items);
+    pick(null, tell: false);
+    _rebuild();
+  }
+
+  // ── Chuyển cảnh ──
+  /// [into] là cảnh đứng sau chỗ cắt; null = cả video.
+  void setTransition(VideoTransition t, {MediaItem? into}) {
+    _remember(('enter', into));
+    if (into == null) {
+      transition = t;
+      for (final m in items) {
+        m
+          ..enter = null
+          ..enterSeconds = null;
+      }
+    } else {
+      into
+        ..enter = t
+        ..enterSeconds = null;
+    }
+    _fetchSoon();
+    _changed();
+  }
+
+  void setTransitionSeconds(MediaItem into, double v) {
+    _remember(('enter', into));
+    into.enterSeconds = v;
+    _changed();
+  }
+
+  (VideoTransition, double) transitionInto(Shot s) => enterOf(timeline, items, transition, s);
+
+  /// Tự chọn chuyển cảnh: hai cảnh giống nhau hoặc cắt từ một clip thì cắt thẳng, đoạn nhạc mạnh thì
+  /// chuyển động mạnh, đoạn êm thì mềm, sáng tối chênh nhiều thì dùng ánh sáng. Không lặp kiểu liền nhau.
+  Future<void> autoTransitions() async {
+    final shots = timeline.shots;
+    if (shots.length < 2) return;
+    final looks = <(double, double, double)>[];
+    for (final s in shots) {
+      looks.add(await _tone(items[s.items.first].cover));
+      if (_closed) return;
+    }
+    if (timeline.shots != shots) return;
+    _remember();
+    const hard = [VideoTransition.whip, VideoTransition.zoom, VideoTransition.shake, VideoTransition.spin, VideoTransition.whipUp, VideoTransition.pull, VideoTransition.glitch];
+    const soft = [VideoTransition.fade, VideoTransition.blur, VideoTransition.bloom, VideoTransition.morph];
+    const bright = [VideoTransition.flash, VideoTransition.burn];
+    var h = 0, f = 0, b = 0, since = 2;
+    for (var i = 1; i < shots.length; i++) {
+      final a = items[shots[i - 1].items.last], m = items[shots[i].items.first];
+      final (r, g, bl) = looks[i - 1];
+      final (r2, g2, bl2) = looks[i];
+      final gap = ((r - r2).abs() + (g - g2).abs() + (bl - bl2).abs()) / 3, light = ((r + g + bl) - (r2 + g2 + bl2)).abs() / 3;
+      final song = music, energy = song == null ? .45 : [for (var k = -3; k < 4; k++) song.peakAt(math.max(0, shots[i].start + k * .1))].reduce(math.max);
+      final quick = math.min(shots[i].length, shots[i - 1].length) < .7;
+      VideoTransition pick = VideoTransition.cut;
+      // Cắt thẳng vẫn là chính; cứ hai ba cảnh mới có một lần nhấn.
+      if (a.source != m.source && !quick && gap > .05 && since >= (energy > .6 ? 1 : 2)) {
+        pick = light > .28 ? bright[b++ % bright.length] : (energy > .55 ? hard[h++ % hard.length] : soft[f++ % soft.length]);
+      }
+      since = pick == VideoTransition.cut ? since + 1 : 0;
+      m
+        ..enter = pick
+        ..enterSeconds = null;
+    }
+    _fetchSoon();
+    _changed();
+  }
+
+  static Future<(double, double, double)> _tone(ui.Image? im) async {
+    if (im == null) return (.5, .5, .5);
+    final rec = ui.PictureRecorder();
+    ui.Canvas(rec).drawImageRect(im, ui.Offset.zero & ui.Size(im.width.toDouble(), im.height.toDouble()), const ui.Rect.fromLTWH(0, 0, 8, 8), ui.Paint()..filterQuality = ui.FilterQuality.medium);
+    final pic = rec.endRecording(), small = await pic.toImage(8, 8);
+    pic.dispose();
+    final d = (await small.toByteData())!;
+    small.dispose();
+    final sum = [0.0, 0.0, 0.0];
+    for (var i = 0; i < 64; i++) {
+      for (var k = 0; k < 3; k++) {
+        sum[k] += d.getUint8(i * 4 + k) / 255 / 64;
+      }
+    }
+    return (sum[0], sum[1], sum[2]);
+  }
+
+  // ── Hiệu ứng, chuyển động (của cả cảnh) ──
+  void setEffect(ClipEffect e, {MediaItem? scene}) => _onLeads(('fx', scene), scene, (m) => m.effect = e);
+  void setEffectAmount(double v, {MediaItem? scene}) => _onLeads(('fx%', scene), scene, (m) => m.effectAmount = v);
+  void setMotion(ClipMotion v, {MediaItem? scene}) => _onLeads(('move', scene), scene, (m) => m.motion = v);
+
+  void _onLeads(Object key, MediaItem? scene, void Function(MediaItem m) f) {
+    _remember(key);
+    for (final m in scene == null ? items : [leadOf(scene)]) {
+      f(m);
+    }
+    _changed();
+  }
+
+  // ── Chữ trên video ──
+  TextNote addNote(NoteLook look, double at, {String? text}) {
+    _remember();
+    final s = timeline.shotAt(at), m = s == null ? null : items[s.items.first];
+    final when = m?.shotAt?.add(Duration(milliseconds: ((at - s!.start) * 1000).round()));
+    final room = math.max(.6, duration - at);
+    final n = TextNote(text ?? look.sample, look, start: math.min(at, math.max(0, duration - .6)), length: math.min(3, room), at: when ?? DateTime(date.year, date.month, date.day, DateTime.now().hour, DateTime.now().minute))
+      ..number = 1 + notes.where((x) => x.look == NoteLook.number).length;
+    notes.add(n);
+    pickNote(n);
+    _changed();
+    return n;
+  }
+
+  void editNote(TextNote n, void Function(TextNote n) f, {Object? key}) {
+    _remember((key ?? 'note', n));
+    f(n);
+    n.start = n.start.clamp(0, math.max(0, duration - .3)).toDouble();
+    n.length = math.max(.3, n.length);
+    _changed();
+  }
+
+  void removeNote(TextNote n) {
+    _remember();
+    notes.remove(n);
+    if (note == n) note = null;
+    _changed();
+  }
+
+  void copyNote(TextNote n) {
+    _remember();
+    final b = n.copy()
+      ..start = math.min(n.end, math.max(0, duration - .6))
+      ..number = n.number + 1;
+    notes.add(b);
+    pickNote(b);
     _changed();
   }
 
@@ -300,7 +607,11 @@ class VideoState extends ChangeNotifier {
       final dir = await VideoProjects.folder(id ??= VideoProjects.newId());
       final m = await musicFromVideo(videoPath, name, '${dir.path}/music_${VideoProjects.newId()}.m4a');
       if (_closed) return;
+      // Bản chép tạm của bộ chọn video có thể rất nặng: lấy xong tiếng thì bỏ.
+      if ((Platform.isIOS || Platform.isAndroid) && (videoPath.contains('/tmp/') || videoPath.contains('/cache/'))) File(videoPath).delete().ignore();
       _dropMusicFile();
+      // Lần đầu có nhạc: tiếng gốc của clip lùi xuống làm nền, người dùng kéo lên được.
+      if (music == null && clipVolume == 1) clipVolume = .25;
       music = m;
     } on FormatException catch (e) {
       message = e.message;
@@ -319,6 +630,7 @@ class VideoState extends ChangeNotifier {
   void removeMusic() {
     _dropMusicFile();
     music = null;
+    if (clipVolume < .3) clipVolume = 1;
     _rebuild();
   }
 
@@ -332,6 +644,65 @@ class VideoState extends ChangeNotifier {
   void setMusicVolume(double v) {
     music?.volume = v;
     _changed();
+  }
+
+  void setClipVolume(double v) {
+    clipVolume = v;
+    _changed();
+  }
+
+  void setDuck(bool v) {
+    duck = v;
+    if (v && clipVolume < .6) clipVolume = 1;
+    _changed();
+  }
+
+  // ── Tiếng ──
+  /// Tiếng gốc của các clip đang dùng, đúng chỗ trên timeline.
+  List<SoundClip> get sounds => [
+        for (final s in timeline.shots)
+          for (final (k, i) in s.items.indexed)
+            if (items[i] case final m when m.isVideo && m.source.hasAudio && m.volume * clipVolume > .005)
+              if (math.min(s.length - s.appear[k], secondsOf(m)) case final len when len > .1)
+                SoundClip(m.path, m.start, len * m.rate, s.start + s.appear[k], len, m.volume * clipVolume, clean: m.clean, curve: m.curve),
+      ];
+
+  bool get hasSound => music != null || sounds.isNotEmpty;
+
+  /// Tệp tiếng đã trộn (clip và nhạc) cho bản xem trước. Null khi chỉ có nhạc nền, hoặc đang trộn.
+  String? mix;
+  String _mixKey = '';
+  Timer? _mixTimer;
+  int _mixGen = 0;
+
+  void _mixSoon() {
+    if (preparing || _opening) return;
+    final clips = sounds, m = music;
+    final key = clips.isEmpty ? '' : [for (final c in clips) c.key, m?.path, m?.offset, m?.volume, duck, duration.toStringAsFixed(3)].join(';');
+    if (key == _mixKey) return;
+    _mixKey = key;
+    _mixGen++;
+    _mixTimer?.cancel();
+    // Tiếng cũ không còn khớp hình nữa: bỏ ngay, trong lúc trộn lại thì chỉ nghe nhạc nền.
+    if (mix != null) _setMix(null, tell: false);
+    if (key.isEmpty) return;
+    _mixTimer = Timer(const Duration(milliseconds: 500), () async {
+      final gen = _mixGen;
+      final out = '${(await videoTempDir()).path}/whale_mix_${DateTime.now().microsecondsSinceEpoch}.m4a';
+      try {
+        await mixSound(clips, m, duration: duration, out: out, duck: duck);
+      } catch (_) {}
+      if (_closed || gen != _mixGen || !File(out).existsSync()) return File(out).delete().ignore();
+      _setMix(out);
+    });
+  }
+
+  void _setMix(String? path, {bool tell = true}) {
+    final old = mix;
+    mix = path;
+    // Trình phát có thể còn mở tệp cũ: để nó nhả ra đã rồi mới xóa.
+    if (old != null) Timer(const Duration(seconds: 4), () => File(old).delete().ignore());
+    if (tell) notifyListeners();
   }
 
   void setBeatSync(bool v) {
@@ -361,25 +732,51 @@ class VideoState extends ChangeNotifier {
     _changed();
   }
 
+  void setStagger(bool v) {
+    style.stagger = v;
+    _rebuild();
+  }
+
   /// Về lại mặc định của mẫu đang dùng (giữ ảnh, nhạc và chữ đã gõ).
   void resetStyle() {
+    _remember();
     style = VideoStyle.of(template);
-    layout = template.layout;
-    transition = template.transition;
     beatsPerShot = template.beatsPerShot;
     _beatsChosen = false;
     _rebuild();
   }
 
-  void _rebuild() {
-    timeline = buildTimeline(items, layout, effectiveBeats, grid);
+  Timeline _build() => buildTimeline(items, effectiveBeats, grid, stagger: style.stagger);
+
+  /// [follow]: chữ đi theo cảnh đang chứa nó khi cảnh dời chỗ.
+  void _rebuild({bool follow = true}) {
+    final old = timeline, was = _placed;
+    normalise(items);
+    timeline = _build();
+    if (follow && notes.isNotEmpty) {
+      final now = _starts();
+      for (final n in notes) {
+        final s = old.shotAt(n.start);
+        final m = s == null || s.index >= was.length ? null : was[s.index];
+        if (m == null || now[m] == null) continue;
+        n.start = math.max(0, n.start + now[m]! - s!.start);
+      }
+    }
+    for (final n in notes) {
+      if (n.start > duration - .3) n.start = math.max(0, duration - math.min(n.length, duration));
+    }
+    _placed = [for (final s in timeline.shots) items[s.items.first]];
     _fetchSoon();
     _changed();
   }
 
+  List<MediaItem> _placed = const [];
+  Map<MediaItem, double> _starts() => {for (final s in timeline.shots) items[s.items.first]: s.start};
+
   void _changed() {
     if (_closed) return;
     _saveSoon();
+    _mixSoon();
     notifyListeners();
   }
 
@@ -397,14 +794,17 @@ class VideoState extends ChangeNotifier {
         if (!s.ready) bad.add(s);
       }
       if (gen != _gen || _closed) return;
-      timeline = buildTimeline(items, layout, effectiveBeats, grid);
+      timeline = _build();
+    _placed = [for (final s in timeline.shots) items[s.items.first]];
       notifyListeners();
     }
     final before = items.length;
     items.removeWhere((m) => bad.contains(m.source));
+    normalise(items);
     if (items.length < before) message = 'Bỏ qua ${before - items.length} tệp không đọc được.';
     preparing = false;
-    timeline = buildTimeline(items, layout, effectiveBeats, grid);
+    timeline = _build();
+    _placed = [for (final s in timeline.shots) items[s.items.first]];
     _changed();
     await _fetch(gen);
   }
@@ -424,7 +824,8 @@ class VideoState extends ChangeNotifier {
       final fs = m.source.frames;
       if (!m.isVideo || fs == null) continue;
       try {
-        await fs.ensure(m.start, m.start + math.min(secondsOf(m) + .1, m.usable), stop: stop);
+        // Lấy dư nửa giây hai đầu cho chuyển cảnh.
+        await fs.ensure(math.max(0, m.start - .5), math.min(m.source.total, m.start + math.min(secondsOf(m), m.usable) * m.rate + .5), stop: stop);
       } catch (_) {}
       _onFrame();
     }
@@ -467,7 +868,7 @@ class VideoState extends ChangeNotifier {
     }
     final song = music;
     final json = <String, dynamic>{
-      'version': 1,
+      'version': 2,
       'name': name,
       'named': _named,
       'edited': DateTime.now().millisecondsSinceEpoch,
@@ -481,6 +882,9 @@ class VideoState extends ChangeNotifier {
       'aspect': aspect.name,
       'title': title,
       'titleEdited': _titleEdited,
+      'notes': [for (final n in notes) if (!n.blank) n.toJson()],
+      'clipVolume': clipVolume,
+      'duck': duck,
       'showDate': showDate,
       'date': date.millisecondsSinceEpoch,
       'beatSync': beatSync,
@@ -524,6 +928,7 @@ class VideoState extends ChangeNotifier {
   /// Mở lại dự án đã lưu.
   Future<void> open(String projectId) async {
     id = projectId;
+    VideoProjects.opened(projectId);
     _opening = true;
     preparing = true;
     try {
@@ -533,7 +938,8 @@ class VideoState extends ChangeNotifier {
       name = m['name'] as String? ?? '';
       _named = m['named'] as bool? ?? false;
       applyTemplate(templateById(m['template'] as String? ?? ''), notify: false);
-      layout = VideoLayout.values.asNameMap()[m['layout']] ?? layout;
+      final fresh = (m['version'] as int? ?? 1) >= 2;
+      layout = m['layout'] == 'single' ? SceneLayout.full : SceneLayout.values.asNameMap()[m['layout']] ?? layout;
       transition = VideoTransition.values.asNameMap()[m['transition']] ?? transition;
       beatsPerShot = m['beats'] as int? ?? beatsPerShot;
       _beatsChosen = m['beatsChosen'] as bool? ?? false;
@@ -549,6 +955,10 @@ class VideoState extends ChangeNotifier {
         final p = VideoProjects.absolute(dir, x['path'] as String);
         if (File(p).existsSync()) music = VideoMusic.fromJson(x, p);
       }
+      // Dự án cũ có nhạc thì chưa từng có tiếng gốc: giữ nguyên như người dùng đã nghe.
+      clipVolume = (m['clipVolume'] as num?)?.toDouble() ?? (music == null ? 1 : 0);
+      duck = m['duck'] as bool? ?? false;
+      notes.addAll([for (final x in m['notes'] as List? ?? const []) TextNote.fromJson(x as Map<String, dynamic>)]);
       final used = <String>{};
       final list = m['items'] as List? ?? const [];
       for (var i = 0; i < list.length; i++) {
@@ -561,7 +971,9 @@ class VideoState extends ChangeNotifier {
           _missing.add((i, x));
         }
       }
-      VideoProjects.clean(dir, used);
+      if (!fresh) arrange(items, layout);
+      normalise(items);
+      VideoProjects.clean(dir, used, music: music?.path);
       if (_missing.isNotEmpty) message = 'Không thấy ${_missing.length} tệp gốc (đã chuyển chỗ hoặc xóa). Dự án vẫn giữ chỗ của chúng.';
     } catch (_) {
       message = 'Không mở được dự án này.';
@@ -573,15 +985,30 @@ class VideoState extends ChangeNotifier {
 
   @override
   void dispose() {
-    if (!_opening) save();
+    final pid = id;
+    final last = _opening ? Future<void>.value() : save();
+    if (pid != null) last.whenComplete(() => VideoProjects.closed(pid)).ignore();
     _closed = true;
     _gen++;
     _saveTimer?.cancel();
     _fetchTimer?.cancel();
+    _mixTimer?.cancel();
+    if (mix case final p?) File(p).delete().ignore();
     for (final s in _sources.values) {
       s.dispose();
     }
     repaint.dispose();
     super.dispose();
   }
+}
+
+class _Snap {
+  _Snap(this.items, this.notes, this.transition, this.layout, this.template, this.style, this.beats, this.filter);
+  final List<MediaItem> items;
+  final List<TextNote> notes;
+  final VideoTransition transition;
+  final SceneLayout layout;
+  final VideoTemplate template;
+  final Map<String, dynamic> style;
+  final int beats, filter;
 }
