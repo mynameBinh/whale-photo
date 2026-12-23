@@ -251,7 +251,7 @@ class ToolActions extends StatelessWidget {
           style: FilledButton.styleFrom(minimumSize: Size.fromHeight(height), backgroundColor: tk.accent, foregroundColor: tk.onAccent, shape: shape, textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700)),
           onPressed: onPrimary,
           icon: const Icon(Icons.auto_awesome, size: 17),
-          label: Text(tool.primary, overflow: TextOverflow.ellipsis),
+          label: FittedBox(fit: BoxFit.scaleDown, child: Text(tool.primary, maxLines: 1)),
         ),
       ),
       const SizedBox(width: 8),

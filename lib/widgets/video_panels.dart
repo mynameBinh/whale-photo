@@ -1,7 +1,7 @@
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -657,6 +657,9 @@ class ColorDot extends StatelessWidget {
 
 // ───────────────────────── Màu, tỉ lệ ─────────────────────────
 
+// Hàm rời, không phải closure: closure trong State kéo theo cả màn hình nên không gửi sang luồng khác được.
+List<RgbaImage> _filterThumbs(RgbaImage im) => filterThumbs(im, edge: 150);
+
 class ColorPanel extends StatefulWidget {
   const ColorPanel({super.key, required this.state, required this.scene, required this.onClose});
   final VideoState state;
@@ -691,7 +694,7 @@ class _ColorPanelState extends State<ColorPanel> {
       } else {
         im = await loadThumb(src.path);
       }
-      final out = await Isolate.run(() => filterThumbs(im, edge: 150));
+      final out = await compute(_filterThumbs, im);
       if (mounted) setState(() => _thumbs = out);
     } catch (_) {}
   }

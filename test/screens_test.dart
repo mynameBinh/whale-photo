@@ -24,6 +24,7 @@ import 'package:serene/video/transitions.dart';
 import 'package:serene/video/video_state.dart';
 import 'package:serene/widgets/common.dart';
 import 'package:serene/widgets/photo_stage.dart';
+import 'package:serene/widgets/video_panels.dart';
 import 'package:serene/widgets/video_timeline.dart';
 
 import 'support.dart';
@@ -397,6 +398,8 @@ void main() {
       for (final tab in ['Kiểu ghép', 'Hiệu ứng', 'Chữ', 'Nhạc', 'Màu', 'Mẫu', if (tag != '_pc') 'Timeline']) {
         await t.tap(find.text(tab).last);
         await t.pump(const Duration(milliseconds: 1300));
+        // Ô xem trước bộ màu phải hiện hình thật.
+        if (tab == 'Màu') await waitFor(t, () => t.widgetList(find.descendant(of: find.byType(ColorPanel), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null))).length >= 4);
         await shoot(t, 'video_$tab$tag');
       }
     }
