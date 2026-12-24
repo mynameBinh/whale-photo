@@ -5,14 +5,31 @@ import '../pipeline.dart';
 
 /// Kết quả AI cho một ảnh (tọa độ chuẩn hóa 0..1 theo ảnh, nên dùng được cho mọi độ phân giải).
 class Analysis {
-  Analysis({this.faces = const [], this.pose, this.problem});
+  Analysis({this.faces = const [], this.pose, this.bodies = const {}, this.problem});
   final List<FaceInfo> faces;
   final PoseInfo? pose;
+
+  /// Video: dáng của từng người, cùng số thứ tự với [faces]. Rỗng = chỉ có [pose], chỉnh theo bộ chung.
+  final Map<int, PoseInfo> bodies;
 
   /// Lỗi khi chạy bộ nhận diện (khác với việc ảnh không có người). Lần dùng sau sẽ thử lại.
   final String? problem;
 
   bool get hasFace => faces.isNotEmpty;
+
+  /// Người ở ngay điểm (u, v); không trúng ai thì là khung chung.
+  PoseInfo? at(double u, double v) {
+    PoseInfo? best;
+    var top = .5;
+    for (final b in bodies.values) {
+      final m = b.mask[(v * b.mh).floor().clamp(0, b.mh - 1) * b.mw + (u * b.mw).floor().clamp(0, b.mw - 1)];
+      if (m > top) {
+        top = m;
+        best = b;
+      }
+    }
+    return best ?? pose;
+  }
 }
 
 /// 478 điểm mặt MediaPipe Face Mesh V2.
@@ -21,30 +38,79 @@ class FaceInfo {
   final Float32List pts; // u0, v0, u1, v1, …
   final double presence;
 
+  /// Tóc, tay, đồ vật che mặt ở đâu. Null = không bị che.
+  FaceCover? cover;
+
+  /// Màu tóc (0xRRGGBB), null khi không thấy.
+  int? hair;
+
   double u(int i) => pts[i * 2];
   double v(int i) => pts[i * 2 + 1];
 
-  /// Độ quay ngang ước lượng: 0 = nhìn thẳng, ±1 = nghiêng hẳn.
-  double yaw(double aspect) {
-    final nose = u(1) * aspect, l = u(454) * aspect, r = u(234) * aspect;
-    final dl = (l - nose).abs(), dr = (nose - r).abs();
-    return (dl - dr) / math.max(1e-6, dl + dr);
+  /// Góc quay ngang (radian): 0 = nhìn thẳng, dương = mũi hướng sang phải hình, quay hẳn sang bên ≈ ±1,57.
+  /// Đo mũi nhô ra khỏi giữa hai tai theo trục ngang của đầu, nên đầu nghiêng hay cúi vẫn đúng.
+  double turn(double aspect) {
+    final dx = (u(152) - u(10)) * aspect, dy = v(152) - v(10), l = math.max(1e-9, math.sqrt(dx * dx + dy * dy));
+    double at(int i) => (u(i) * aspect * dy - v(i) * dx) / l;
+    return math.atan2((at(1) - (at(234) + at(454)) / 2) / 1.15, (at(454) - at(234)) / 2);
   }
 
-  /// Mặt đủ thẳng để trang điểm / nắn mặt cho chuẩn.
-  bool frontal(double aspect) => yaw(aspect).abs() < .6;
+  /// Bề rộng thật của khuôn mặt (theo chiều cao hình): quay ngang hay cúi xuống cũng không bị hẹp lại.
+  double span(double aspect) {
+    double d(int a, int b) => math.sqrt(math.pow((u(a) - u(b)) * aspect, 2) + math.pow(v(a) - v(b), 2));
+    return math.max(d(454, 234), d(10, 152) * .76);
+  }
+
+  /// Mặt đủ thẳng để trang điểm cho chuẩn.
+  bool frontal(double aspect) => turn(aspect).abs() < .7;
+}
+
+/// Phần khuôn mặt còn nhìn thấy, trên một lưới vuông nhỏ quanh mặt.
+class FaceCover {
+  FaceCover(this.side, this.seen, this.at01);
+  final int side;
+  final Uint8List seen; // 0..255
+
+  /// Từ tọa độ 0..1 của ảnh sang ô của lưới.
+  final Affine at01;
+
+  double at(double u, double v) {
+    final (a, b) = at01.apply(u, v);
+    final x = (a - .5).clamp(0.0, side - 1.001), y = (b - .5).clamp(0.0, side - 1.001);
+    final x0 = x.floor(), y0 = y.floor(), fx = x - x0, fy = y - y0, i = y0 * side + x0;
+    return ((seen[i] * (1 - fx) + seen[i + 1] * fx) * (1 - fy) + (seen[i + side] * (1 - fx) + seen[i + side + 1] * fx) * fy) / 255;
+  }
 }
 
 /// 33 điểm khung người + mặt nạ người.
 class PoseInfo {
-  PoseInfo(this.pts, this.mask, this.mw, this.mh);
+  PoseInfo(this.pts, this.mask, this.mw, this.mh, {this.roi});
   final Float32List pts; // u, v, độ tin cậy
   final Float32List mask; // 0..1, kích thước mw×mh phủ toàn ảnh
   final int mw, mh;
 
+  /// Tâm và một điểm trên vòng tròn quanh người (điểm ảnh): khung để tìm tiếp ở hình kế.
+  final (double, double, double, double)? roi;
+
   double u(int i) => pts[i * 3];
   double v(int i) => pts[i * 3 + 1];
   double vis(int i) => pts[i * 3 + 2];
+}
+
+/// Gộp mọi người trong hình: khung của người lớn nhất, mặt nạ của tất cả. Dùng cho việc cần biết đâu là người, đâu là nền.
+PoseInfo? everybody(Iterable<PoseInfo> all) {
+  if (all.isEmpty) return null;
+  double tall(PoseInfo p) => (p.v(23) + p.v(24) - p.v(11) - p.v(12)).abs();
+  final main = all.reduce((a, b) => tall(b) > tall(a) ? b : a);
+  if (all.length == 1) return main;
+  final mask = Float32List.fromList(main.mask);
+  for (final p in all) {
+    if (identical(p, main) || p.mask.length != mask.length) continue;
+    for (var i = 0; i < mask.length; i++) {
+      if (p.mask[i] > mask[i]) mask[i] = p.mask[i];
+    }
+  }
+  return PoseInfo(main.pts, mask, main.mw, main.mh, roi: main.roi);
 }
 
 // ── Hình học ──

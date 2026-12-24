@@ -6,8 +6,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import '../engine/ai/makeup.dart';
+import '../engine/ai/people.dart';
+import '../engine/ai/reshape.dart';
 import '../engine/filters.dart';
 import '../engine/pipeline.dart';
+import '../model/tools.dart';
+import 'beauty.dart';
 import 'composer.dart';
 import 'effects.dart';
 import 'ffmpeg.dart';
@@ -22,6 +27,8 @@ import 'sound.dart';
 import 'slim.dart';
 import 'speed.dart';
 import 'templates.dart';
+
+part 'video_beauty.dart';
 
 /// Trạng thái của một dự án video: các cảnh, kiểu ghép, nhạc, chữ. Tự lưu sau mỗi thay đổi.
 class VideoState extends ChangeNotifier {
@@ -105,7 +112,15 @@ class VideoState extends ChangeNotifier {
 
   double get duration => timeline.duration;
 
-  VideoComposer composer({Map<int, ui.Image>? frames, double pixelRatio = 1, TextNote? focus}) => VideoComposer(
+  final _beauty = _BeautyDraft();
+
+  /// Dò mặt, dáng tiến thêm một bước.
+  final beautyTick = ValueNotifier<int>(0);
+  void _tell() {
+    if (!_closed) notifyListeners();
+  }
+
+  VideoComposer composer({Map<int, ui.Image>? frames, double pixelRatio = 1, TextNote? focus, List<DrawnSpot>? spots}) => VideoComposer(
         template: template,
         transition: transition,
         timeline: timeline,
@@ -118,6 +133,7 @@ class VideoState extends ChangeNotifier {
         frames: frames,
         pixelRatio: pixelRatio,
         focus: focus,
+        spots: spots,
       );
 
   // ── Hoàn tác (cảnh, chữ, chuyển cảnh) ──
@@ -159,6 +175,7 @@ class VideoState extends ChangeNotifier {
     look = b.look;
     pick(null, tell: false);
     _lastKey = null;
+    _beautySoon();
     _rebuild(follow: false);
     if (recolor) _prepare();
   }
@@ -839,6 +856,7 @@ class VideoState extends ChangeNotifier {
     timeline = _build();
     _placed = [for (final s in timeline.shots) items[s.items.first]];
     _changed();
+    _beautySoon();
     await _fetch(gen);
   }
 
@@ -921,11 +939,11 @@ class VideoState extends ChangeNotifier {
     try {
       for (final s in {for (final m in items) if (m.isVideo && m.ready) m.source}) {
         final info = s.info, was = s.path;
-        if (_closed || playing || exporting || info == null || !VideoProjects.relative(home, was).startsWith('media/') || was == music?.path || !_heavy.add(was)) continue;
+        if (_closed || playing || exporting || _beauty.finding || _beauty.auto || info == null || !VideoProjects.relative(home, was).startsWith('media/') || was == music?.path || !_heavy.add(was)) continue;
         final to = await slimClip(was, info).catchError((_) => null);
         if (to == null) continue;
         // Trong lúc nén, người dùng đã đóng dự án, đang xuất, hoặc bỏ clip này: thôi, lần sau làm lại.
-        if (_closed || exporting || !items.any((m) => m.source == s)) {
+        if (_closed || exporting || _beauty.finding || _beauty.auto || !items.any((m) => m.source == s)) {
           File(to).delete().ignore();
           _heavy.remove(was);
           continue;
@@ -1003,13 +1021,18 @@ class VideoState extends ChangeNotifier {
       if (song != null) 'music': {'path': song.path, ...song.toJson()},
       'items': list,
     };
-    final cover = _cover();
+    final cover = _cover(), tracks = _beautyFiles();
     try {
       final dir = await VideoProjects.folder(pid);
+      if (tracks.isNotEmpty) json['tracks'] = {for (final e in tracks.entries) VideoProjects.relative(dir, e.key.path): e.value};
       for (final m in [...list, if (json['music'] case final Map<String, dynamic> x) x]) {
         m['path'] = VideoProjects.relative(dir, m['path'] as String);
       }
       await VideoProjects.write(pid, json, cover: cover, lut: own == null ? null : (lutFile!, own));
+      // Kết quả dò ghi sau cùng: có mất cũng chỉ phải dò lại.
+      for (final e in tracks.entries) {
+        await e.key.beauty.remember(File('${dir.path}/${e.value}'));
+      }
     } catch (e) {
       if (!_closed) {
         message = 'Chưa lưu được dự án. Kiểm tra bộ nhớ trống.';
@@ -1081,21 +1104,26 @@ class VideoState extends ChangeNotifier {
       clipVolume = (m['clipVolume'] as num?)?.toDouble() ?? (music == null ? 1 : 0);
       duck = m['duck'] as bool? ?? false;
       notes.addAll([for (final x in m['notes'] as List? ?? const []) TextNote.fromJson(x as Map<String, dynamic>)]);
-      final used = <String>{};
+      final used = <String>{}, tracks = (m['tracks'] as Map? ?? const {}).cast<String, String>();
       final list = m['items'] as List? ?? const [];
       for (var i = 0; i < list.length; i++) {
         final x = list[i] as Map<String, dynamic>;
         used.add(x['path'] as String);
         final p = VideoProjects.absolute(dir, x['path'] as String);
         if (File(p).existsSync()) {
-          items.add(MediaItem(p, source: _source(p))..readJson(x));
+          final src = _source(p);
+          items.add(MediaItem(p, source: src)..readJson(x));
+          if (tracks[x['path']] case final f? when !_beauty.files.containsKey(src)) {
+            _beauty.files[src] = f;
+            await src.beauty.remember(File('${dir.path}/$f'));
+          }
         } else {
           _missing.add((i, x));
         }
       }
       if (!fresh) arrange(items, layout);
       normalise(items);
-      VideoProjects.clean(dir, used, music: music?.path, lut: lutFile);
+      VideoProjects.clean(dir, used, music: music?.path, lut: lutFile, tracks: tracks.values.toSet());
       if (_missing.isNotEmpty) message = 'Không thấy ${_missing.length} tệp gốc (đã chuyển chỗ hoặc xóa). Dự án vẫn giữ chỗ của chúng.';
     } catch (_) {
       message = 'Không mở được dự án này.';
@@ -1116,6 +1144,8 @@ class VideoState extends ChangeNotifier {
     _saveTimer?.cancel();
     _fetchTimer?.cancel();
     _mixTimer?.cancel();
+    _beauty.timer?.cancel();
+    beautyTick.dispose();
     if (mix case final p?) File(p).delete().ignore();
     for (final s in _sources.values) {
       s.dispose();

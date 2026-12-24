@@ -153,7 +153,7 @@ abstract final class VideoProjects {
   static String absolute(Directory dir, String path) => path.startsWith('/') || path.contains(':') ? path : '${dir.path}/$path';
 
   /// Bỏ các bản chép ảnh, clip, nhạc không còn cảnh nào dùng.
-  static void clean(Directory dir, Set<String> used, {String? music, String? lut}) {
+  static void clean(Directory dir, Set<String> used, {String? music, String? lut, Set<String> tracks = const {}}) {
     final media = Directory('${dir.path}/media');
     if (media.existsSync()) {
       for (final f in media.listSync().whereType<File>()) {
@@ -163,7 +163,7 @@ abstract final class VideoProjects {
     final song = music == null ? null : relative(dir, music);
     for (final f in dir.listSync().whereType<File>()) {
       final n = relative(dir, f.path);
-      if (n.startsWith('music_') && n != song || n.startsWith('lut_') && n != lut) f.deleteSync();
+      if (n.startsWith('music_') && n != song || n.startsWith('lut_') && n != lut || n.startsWith('mat_') && !tracks.contains(n)) f.deleteSync();
     }
   }
 
@@ -188,7 +188,7 @@ abstract final class VideoProjects {
             }
             final m = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
             final song = (m['music'] as Map?)?['path'] as String?;
-            clean(d, {for (final x in m['items'] as List) (x as Map)['path'] as String}, music: song == null ? null : absolute(d, song), lut: (m['lut'] as Map?)?['file'] as String?);
+            clean(d, {for (final x in m['items'] as List) (x as Map)['path'] as String}, music: song == null ? null : absolute(d, song), lut: (m['lut'] as Map?)?['file'] as String?, tracks: {...?(m['tracks'] as Map?)?.values.cast<String>()});
           } catch (_) {}
         }
       });

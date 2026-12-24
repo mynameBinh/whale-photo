@@ -5,6 +5,7 @@ import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
 import 'ic.dart';
+import 'one_finger.dart';
 
 /// Dòng hướng dẫn khi đang chấm điểm xám, kèm nút Xong.
 class GrayPickBar extends StatelessWidget {
@@ -62,13 +63,12 @@ class _GrayPickLayerState extends State<GrayPickLayer> {
       void pick(Offset p) => s.pickGray((p.dx / w).clamp(0.0, 1.0), (p.dy / h).clamp(0.0, 1.0));
       return MouseRegion(
         cursor: SystemMouseCursors.precise,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => pick(d.localPosition),
-          onPanStart: (d) => setState(() => _finger = d.localPosition),
-          onPanUpdate: (d) => setState(() => _finger = d.localPosition),
-          onPanCancel: () => setState(() => _finger = null),
-          onPanEnd: (_) {
+        child: OneFinger(
+          onTap: pick,
+          onStart: (p) => setState(() => _finger = p),
+          onMove: (p, _) => setState(() => _finger = p),
+          onCancel: () => setState(() => _finger = null),
+          onEnd: () {
             final p = _finger;
             setState(() => _finger = null);
             if (p != null) pick(p);

@@ -193,7 +193,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 128),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 148),
                     sliver: SliverGrid.builder(
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, crossAxisSpacing: 8, mainAxisSpacing: 8, childAspectRatio: .72),
                       itemCount: s.photos.length,
@@ -318,14 +318,17 @@ class RecordButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tk = context.tk;
+    // Máy màn hình thấp thì nhỏ lại để không che nội dung.
+    final size = MediaQuery.sizeOf(context).height < 640 ? 92.0 : 112.0;
     return Container(
-      width: 92,
-      height: 92,
-      padding: const EdgeInsets.all(6),
+      width: size,
+      height: size,
+      padding: EdgeInsets.all(size * .0625),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
+        // Viền theo màu thẻ của theme, phía dưới là một vành màu đặc, sắc nét, không nhoè.
         color: tk.panel,
-        boxShadow: [BoxShadow(color: tk.accent.withValues(alpha: .38), blurRadius: 24, offset: const Offset(0, 8))],
+        boxShadow: [BoxShadow(color: Color.lerp(tk.bg, tk.accent, .38)!, offset: Offset(0, size * .083))],
       ),
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -339,7 +342,7 @@ class RecordButton extends StatelessWidget {
             HapticFeedback.lightImpact();
             onTap();
           },
-          icon: const Icon(Ic.videoCameraFill, size: 40),
+          icon: Icon(Ic.videoCameraFill, size: size * .52),
         ),
       ),
     );
@@ -503,7 +506,7 @@ class _VideoHomeState extends State<_VideoHome> {
     if (days.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 128),
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 148),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(Ic.calendarBlank, size: 40, color: tk.muted),
             const SizedBox(height: 12),
@@ -539,7 +542,7 @@ class _VideoHomeState extends State<_VideoHome> {
   Widget _works(List<VideoProjectInfo> list) {
     if (_projects == null) return const SizedBox();
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 128),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 148),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 210, crossAxisSpacing: 12, mainAxisSpacing: 14, childAspectRatio: .66),
       itemCount: list.length + 1,
       itemBuilder: (context, i) => i == 0

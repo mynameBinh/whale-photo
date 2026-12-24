@@ -3,7 +3,6 @@ import 'dart:async';
 // Đặt WHALE_SHOTS=thư_mục để lưu ảnh chụp các màn hình ra xem.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -33,8 +32,9 @@ import 'package:serene/video/transitions.dart';
 import 'package:serene/video/templates.dart';
 import 'package:serene/video/video_state.dart';
 import 'package:serene/widgets/common.dart';
+import 'package:serene/engine/ai/mask_parts.dart';
+import 'package:serene/widgets/mask_layer.dart';
 import 'package:serene/widgets/photo_stage.dart';
-import 'package:serene/widgets/whale_sheet.dart';
 import 'package:serene/widgets/video_panels.dart';
 import 'package:serene/video/notes.dart';
 import 'package:serene/widgets/video_timeline.dart';
@@ -84,6 +84,20 @@ void main() {
       ),
     ));
   }
+
+  /// Màu đang hiện trên màn hình tại một điểm, đúng khung hình vừa vẽ.
+  Future<(int, int, int)> pixelAt(WidgetTester t, Offset p) async {
+    final data = await t.runAsync(() async {
+      final im = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
+      final o = (p.dy.round() * im.width + p.dx.round()) * 4;
+      final b = (await im.toByteData())!;
+      im.dispose();
+      return (b.getUint8(o), b.getUint8(o + 1), b.getUint8(o + 2));
+    });
+    return data!;
+  }
+
+  int colorGap((int, int, int) a, (int, int, int) b) => (a.$1 - b.$1).abs() + (a.$2 - b.$2).abs() + (a.$3 - b.$3).abs();
 
   Future<void> shoot(WidgetTester t, String name) async {
     for (var i = 0; i < 5; i++) {
@@ -338,7 +352,7 @@ void main() {
     await close(t, s);
   });
 
-  testWidgets('bảng Tẩy và Whale: chọn vùng, mô tả, hỏi trước khi gửi, tạo ảnh', (t) async {
+  testWidgets('bảng Tẩy và Whale: bôi thấy ngay, bỏ từng vùng, dời khung, câu lệnh, hỏi trước khi gửi', (t) async {
     final s = await state(t);
     addTearDown(() => WhaleCloud.fake = null);
     var sent = 0;
@@ -355,10 +369,21 @@ void main() {
       await shoot(t, 'tay_thuong$tag');
       s.setMode('erase', 1);
       await t.pump();
-      final photo = find.byType(PhotoStage);
-      await t.dragFrom(t.getCenter(photo) - const Offset(30, 160), const Offset(50, 30));
+      final photo = find.byType(PhotoStage), mid = t.getCenter(find.byType(MaskLayer));
+      // Đang bôi, chưa thả tay: màu phải hiện ngay dưới ngón tay.
+      final before = await pixelAt(t, mid);
+      final g = await t.startGesture(mid - const Offset(40, 0));
+      for (var i = 0; i < 8; i++) {
+        await g.moveBy(const Offset(10, 0));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(colorGap(before, await pixelAt(t, mid)), greaterThan(40), reason: 'bôi tới đâu hiện tới đó');
+      expect(s.hasSelection, isFalse);
+      await g.up();
       await t.pump();
+      expect(colorGap(before, await pixelAt(t, mid)), greaterThan(40), reason: 'thả tay ra vẫn còn, không chớp');
       expect(s.hasSelection, isTrue);
+      expect(photo, findsOneWidget);
       await t.tap(find.text('AI'));
       await shoot(t, 'tay_ai$tag');
       expect(s.cloudErase, isTrue);
@@ -369,39 +394,67 @@ void main() {
 
       await t.tap(find.text('Whale'));
       await shoot(t, 'whale_nhom$tag');
-      await t.tap(find.text('Sửa vùng'));
-      await shoot(t, 'whale_but$tag');
-      for (final (i, name) in ['Chữ nhật', 'Tròn', 'Tự do'].indexed) {
-        await t.tap(find.text(name));
-        await t.pump();
-        s.clearSelection();
-        await t.pump();
-        final g = await t.startGesture(t.getCenter(photo) - const Offset(60, 190));
-        await g.moveBy(const Offset(40, 10));
-        await g.moveBy(const Offset(60, 30));
-        await g.moveBy(Offset(i == 2 ? -20 : 10, 60));
-        await t.pump();
-        await shoot(t, 'whale_keo${i + 1}$tag');
-        await g.up();
-        await t.pump();
-        expect(s.hasSelection, isTrue, reason: name);
-        if (i == 0) {
-          // Khung chữ nhật rộng đúng đoạn tay kéo: 110 điểm ngang, 100 điểm dọc.
-          final m = s.eraseMask!, pv = s.photo!.loaded!.preview;
-          final row = [for (var y = 0; y < pv.height; y++) m.sublist(y * pv.width, (y + 1) * pv.width).where((v) => v > .5).length].reduce(math.max);
-          final rows = [for (var y = 0; y < pv.height; y++) if (m.sublist(y * pv.width, (y + 1) * pv.width).any((v) => v > .5)) y].length;
-          expect(row / rows, closeTo(1.1, .05));
-        }
-      }
-      await t.tap(find.text('Mô tả'));
-      await t.pumpAndSettle();
+      expect(s.activeTool, 'whale', reason: 'vào thẳng công cụ');
+      await t.pump(const Duration(milliseconds: 400));
+      final at = t.getRect(find.byType(MaskLayer)), o = at.topLeft + Offset(at.width * .2, at.height * .2);
+      // Hai khung, dời khung sau, bỏ khung đầu bằng nút x ở góc.
+      await t.dragFrom(o, const Offset(80, 70));
+      await t.dragFrom(o + const Offset(10, 120), const Offset(110, 100));
+      await t.pump();
+      expect(s.maskParts.length, 2);
+      final second = s.maskParts.last, was = second.rect!;
+      await t.dragFrom(o + const Offset(60, 170), const Offset(30, 10));
+      await t.pump();
+      expect(second.rect!.left, greaterThan(was.left));
+      expect(second.rect!.width, closeTo(was.width, 1e-6));
+      await shoot(t, 'whale_khung$tag');
+      // Vùng nào cũng luôn có nút x riêng; chạm vào vùng thì không có gì xảy ra.
+      Offset cross(MaskPart p) => MaskPart.crosses(s.maskParts, at.size, 13)[p]!;
+      await t.tapAt(o + const Offset(40, 35));
+      await t.pump();
+      expect(s.maskParts.length, 2);
+      // Kéo góc để đổi cỡ.
+      final big = second.rect!;
+      await t.dragFrom(at.topLeft + Offset(big.right * at.width - 3, big.bottom * at.height - 3), const Offset(24, 20));
+      await t.pump();
+      expect(second.rect!.width, greaterThan(big.width));
+      expect(second.rect!.left, closeTo(big.left, 1e-6));
+      final x0 = cross(s.maskParts.first), r0 = s.maskParts.first.rect!;
+      expect(Rect.fromLTRB(r0.left * at.width, r0.top * at.height, r0.right * at.width, r0.bottom * at.height).contains(x0), isFalse, reason: 'nút x nằm ngoài vùng chọn');
+      await t.tapAt(at.topLeft + x0);
+      await t.pump();
+      expect(s.maskParts, [second]);
+      // Vuốt hai nét, nút x ở điểm cuối bỏ riêng nét đó.
+      await t.tap(find.text('Vuốt'));
+      await t.pump();
+      await t.dragFrom(o, const Offset(120, 20));
+      await t.dragFrom(o + const Offset(0, 60), const Offset(60, 10));
+      await t.pump();
+      expect(s.maskParts.length, 3);
+      await shoot(t, 'whale_vuot$tag');
+      expect(MaskPart.crosses(s.maskParts, at.size, 13).length, 3);
+      await t.tapAt(o + const Offset(60, 10));
+      await t.pump();
+      expect(s.maskParts.length, 3, reason: 'chạm vào nét cũ thì không thêm chấm mới');
+      await t.tapAt(at.topLeft + cross(s.maskParts[1]));
+      await t.pump();
+      expect(s.maskParts.length, 2);
+      expect(s.maskParts.first, second);
+      await t.tap(find.text('Tẩy').last);
+      await t.pump();
+      expect(s.modeFor('whale'), 2);
+      s.setMode('whale', 0);
+      await t.tap(find.byType(TextField));
       t.view.viewInsets = FakeViewPadding(bottom: (tag.isEmpty ? 300 : 230) * 2);
       await t.enterText(find.byType(TextField), 'Đổi áo thành màu đỏ');
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.text('Vuốt'), findsNothing, reason: 'đang gõ thì chỉ còn dòng nhập');
+      expect(t.state<EditableTextState>(find.byType(EditableText)).widget.focusNode.hasFocus, isTrue, reason: 'bàn phím không bị đóng');
       await shoot(t, 'whale_mota$tag');
       t.view.viewInsets = FakeViewPadding.zero;
-      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
       if (tag.isEmpty) {
-        await t.tap(find.text('Sửa vùng này'));
+        await t.tap(find.bySemanticsLabel('Gửi câu lệnh'));
         await waitFor(t, () => find.text('Đồng ý').evaluate().isNotEmpty);
         await shoot(t, 'whale_hoi');
         expect(sent, 0, reason: 'chưa đồng ý thì chưa gửi gì');
@@ -409,36 +462,16 @@ void main() {
         await waitFor(t, () => s.photo!.extras.patches.isNotEmpty && !s.busy);
         expect(sent, 1);
         await shoot(t, 'whale_xong');
-        expect(find.textContaining('Vẽ lại kiểu khác'), findsOneWidget);
-      } else {
-        Navigator.of(t.element(find.byType(TextField))).pop();
-        await t.pumpAndSettle();
+        expect(find.byTooltip('Vẽ lại kiểu khác'), findsOneWidget);
       }
       s.closeMobileTool();
       await t.pump(const Duration(milliseconds: 400));
-      await t.tap(find.text('Tạo ảnh'));
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(TextField), 'Cá voi bơi giữa mây, tranh màu nước');
-      await t.pump();
-      await t.tap(find.text('9:16'));
-      await shoot(t, 'whale_tao$tag');
-      final n = s.photos.length;
-      if (tag.isEmpty) {
-        await t.tap(find.widgetWithText(FilledButton, 'Tạo ảnh'));
-        await waitFor(t, () => s.photos.length > n && s.photo?.loaded != null);
-        expect(s.photo!.loaded!.fullHeight, 1280);
-        await waitFor(t, () => find.byType(WhaleSheet).evaluate().isEmpty);
-        await waitFor(t, () => s.photo?.rendered != null);
-      } else {
-        Navigator.of(t.element(find.byType(TextField))).pop();
-        await t.pumpAndSettle();
-      }
       await t.pumpWidget(const SizedBox());
     }
     await show(t, s, const DesktopEditor(), pc);
     final tools = find.byType(Scrollable).last;
     s.toggleOpen('whale');
-    await t.scrollUntilVisible(find.text('Tạo ảnh mới'), 120, scrollable: tools);
+    await t.scrollUntilVisible(find.text('Nhập câu lệnh'), 120, scrollable: tools);
     await shoot(t, 'whale_pc');
     s.toggleOpen('erase');
     await t.pump();
@@ -984,6 +1017,8 @@ void main() {
     expect(v.items.first, isNot(first));
 
     v.pick(v.items.firstWhere((m) => m.isVideo));
+    await t.pump();
+    await t.ensureVisible(find.text('Chỉnh'));
     await t.pump();
     await t.tap(find.text('Chỉnh'));
     await shoot(t, 'tl_chinh');

@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import '../engine/pipeline.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
-import 'common.dart';
 
 /// Lớp chạm của Khuyết điểm và cọ Trang điểm: một ngón chấm / vẽ, hai ngón phóng to và di chuyển.
 /// Lúc ngón tay che mất chỗ đang làm thì có kính lúp nổi phía trên.
@@ -26,6 +25,39 @@ class _TouchLayerState extends State<TouchLayer> {
   final _down = <int>{};
   Offset? _at, _hover;
   bool _finger = false;
+
+  // Ảnh cho kính lúp, giữ lại giữa các nét để kính không đen lúc mới chạm.
+  ui.Image? _lens;
+  RgbaImage? _lensOf;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLens();
+  }
+
+  @override
+  void didUpdateWidget(TouchLayer old) {
+    super.didUpdateWidget(old);
+    _loadLens();
+  }
+
+  @override
+  void dispose() {
+    _lens?.dispose();
+    super.dispose();
+  }
+
+  void _loadLens() {
+    final im = widget.image;
+    if (identical(im, _lensOf)) return;
+    _lensOf = im;
+    ui.decodeImageFromPixels(im.pixels, im.width, im.height, ui.PixelFormat.rgba8888, (out) {
+      if (!mounted || !identical(_lensOf, im)) return out.dispose();
+      _lens?.dispose();
+      setState(() => _lens = out);
+    });
+  }
 
   double get _scale => widget.zoom.value.getMaxScaleOnAxis();
 
@@ -83,7 +115,7 @@ class _TouchLayerState extends State<TouchLayer> {
                   Center(child: IgnorePointer(child: _ring(z / k, k)))
                 else if (ring != null && !(_finger && _at != null && tool == 'brush' && brush < 12))
                   Positioned(left: ring.dx - d / 2, top: ring.dy - d / 2, child: IgnorePointer(child: _ring(d, k))),
-                if (_at != null && _finger) _loupe(_at!, w, h, k, d, s),
+                if (_at != null && _finger && _lens != null) _loupe(_at!, w, h, k, d, s),
               ]),
             ),
           );
@@ -118,7 +150,7 @@ class _TouchLayerState extends State<TouchLayer> {
               width: w * more,
               height: h * more,
               child: Stack(fit: StackFit.expand, children: [
-                RgbaImageView(image: widget.image, fit: BoxFit.fill),
+                RawImage(image: _lens, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
                 CustomPaint(painter: _MarksPainter(s.live.toList(), const [], Colors.white, k)),
               ]),
             ),

@@ -17,6 +17,7 @@ import 'package:serene/screens/mobile_editor.dart';
 import 'package:serene/state/editor_state.dart';
 import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
+import 'package:serene/widgets/common.dart';
 import 'package:serene/widgets/touch_layer.dart';
 
 import 'support.dart';
@@ -81,6 +82,20 @@ void main() {
     }
     expect(s.photo!.stale, isFalse, reason: 'ảnh phải vẽ xong');
   }
+
+  /// Màu đang hiện trên màn hình tại một điểm, đúng khung hình vừa vẽ.
+  Future<(int, int, int)> pixelAt(WidgetTester t, Offset p) async {
+    final data = await t.runAsync(() async {
+      final im = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
+      final o = (p.dy.round() * im.width + p.dx.round()) * 4;
+      final b = (await im.toByteData())!;
+      im.dispose();
+      return (b.getUint8(o), b.getUint8(o + 1), b.getUint8(o + 2));
+    });
+    return data!;
+  }
+
+  int colorGap((int, int, int) a, (int, int, int) b) => (a.$1 - b.$1).abs() + (a.$2 - b.$2).abs() + (a.$3 - b.$3).abs();
 
   Future<void> shoot(WidgetTester t, String name) async {
     if (shots == null) return;
@@ -230,6 +245,95 @@ void main() {
     expect(s.photos.first.extras.paints.first.pts.length, greaterThan(4));
     s.resetTool(tool);
     expect(s.photo!.extras.paints, isEmpty);
+    await close(t, s);
+  });
+
+  testWidgets('cọ trang điểm: nét hiện ngay khi đang vẽ, thả tay không chớp', (t) async {
+    final s = await state(t), f = s.photo!.ai!.faces.first;
+    await show(t, s, const MobileEditor(), phone);
+    s.openMobileTool(toolById('makeup'));
+    await rest(t, s);
+    await t.tap(find.text('Cọ vẽ'));
+    await rest(t, s);
+    for (var kind = 0; kind < 3; kind++) {
+      s.brush.kind = kind;
+      s.brush.opacity[kind] = 100;
+      final mid = on(t, f.u(50), f.v(50));
+      final before = await pixelAt(t, mid);
+      final g = await t.startGesture(mid - const Offset(30, 0));
+      for (var i = 0; i < 6; i++) {
+        await g.moveBy(const Offset(10, 0));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      final now = colorGap(before, await pixelAt(t, mid));
+      if (kind == 0) await shoot(t, 'co_dang_ve');
+      await g.up();
+      await t.pump();
+      final after = colorGap(before, await pixelAt(t, mid));
+      print('cọ $kind: $now $after');
+      expect(now, greaterThan(9), reason: 'cọ $kind đang vẽ');
+      expect(after, greaterThan(9), reason: 'cọ $kind vừa thả');
+      await rest(t, s);
+      s.undo();
+      await rest(t, s);
+    }
+    await close(t, s);
+  });
+
+  testWidgets('đang chọn hay bôi vẫn chụm hai ngón để phóng to và di chuyển, không để lại nét', (t) async {
+    final s = await state(t), ph = s.photo!;
+    await show(t, s, const MobileEditor(), phone);
+    double scale() => t.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value.getMaxScaleOnAxis();
+    Offset shift() {
+      final m = t.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value.getTranslation();
+      return Offset(m.x, m.y);
+    }
+
+    for (final (id, mode, open) in [('whale', 0, ''), ('whale', 1, ''), ('whale', 2, ''), ('erase', 0, ''), ('erase', 1, ''), ('makeup', 0, 'Cọ vẽ'), ('blemish', 0, ''), ('local', 0, ''), ('text', 0, '')]) {
+      s.openMobileTool(toolById(id));
+      if (toolById(id).modes.length > mode) s.setMode(id, mode);
+      await rest(t, s);
+      if (open.isNotEmpty) {
+        await t.tap(find.text(open));
+        await rest(t, s);
+      }
+      final c = t.getCenter(find.byType(RgbaImageView).first), was = (ph.extras.paints.length, ph.extras.heals.length, ph.params['local.cx'], ph.undo.length);
+      final at0 = scale();
+      // Một ngón đang bôi dở thì ngón kia chạm vào.
+      final a = await t.startGesture(c - const Offset(30, 0), pointer: 11);
+      await a.moveBy(const Offset(-9, 0));
+      await t.pump();
+      final b = await t.startGesture(c + const Offset(30, 0), pointer: 12);
+      for (var i = 0; i < 8; i++) {
+        await a.moveBy(const Offset(-6, 0));
+        await b.moveBy(const Offset(6, 0));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(scale(), greaterThan(at0 * 1.3), reason: '$id $mode phóng to');
+      final from = shift();
+      for (var i = 0; i < 6; i++) {
+        await a.moveBy(const Offset(6, 5));
+        await b.moveBy(const Offset(6, 5));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect((shift() - from).distance, greaterThan(20), reason: '$id $mode di chuyển');
+      await b.up();
+      await a.moveBy(const Offset(15, 0));
+      await a.up();
+      await t.pump(const Duration(seconds: 1));
+      expect(s.hasSelection, isFalse, reason: '$id $mode không để lại vùng');
+      expect(s.live, isEmpty);
+      expect((ph.extras.paints.length, ph.extras.heals.length, ph.params['local.cx'], ph.undo.length), was, reason: '$id $mode không để lại nét');
+      // Đã phóng to thì bôi tiếp bình thường.
+      if (id == 'whale' && mode == 1) {
+        await t.dragFrom(c, const Offset(40, 10));
+        await t.pump();
+        expect(s.maskParts.length, 1);
+      }
+      t.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value = Matrix4.identity();
+      s.closeMobileTool(cancel: true);
+      await rest(t, s);
+    }
     await close(t, s);
   });
 

@@ -19,13 +19,9 @@ Reply with JSON only: {"ok":true,"en":"..."}.
 Everyday photo edits are fine: removing, replacing, adding or recolouring objects, changing the sky or the background, giving clothes another colour or swapping them for another everyday outfit.
 Reply {"ok":false} only if the description asks for nudity or sexual content, sexualises anyone, undresses a person, or sexualises a child.`;
 
-// Chỉ khi tạo ảnh mới từ mô tả, không dùng khi sửa ảnh người có thật.
-const FASHION = `
-This is for a brand new picture of invented people. Fashion references of clearly adult models are fine: evening gowns, off-shoulder dresses, swimwear at a beach or pool, sportswear, dance and magazine poses. Say "adult" in "en" for such a model and keep it a tasteful fashion photo, fully covered by the outfit.`;
-
-export async function toEnglish(env, text, rules = RULES) {
+export async function toEnglish(env, text) {
   const r = await env.AI.run(TEXT, {
-    messages: [{ role: 'system', content: rules }, { role: 'user', content: text }],
+    messages: [{ role: 'system', content: RULES }, { role: 'user', content: text }],
     max_tokens: 700,
     temperature: 0,
   });
@@ -44,7 +40,7 @@ export async function toEnglish(env, text, rules = RULES) {
 
 const file = (b64) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' });
 
-async function paint(env, { prompt, images = [], width, height, seed }) {
+async function paint(env, { prompt, images, width, height, seed }) {
   const f = new FormData();
   f.append('prompt', prompt);
   images.forEach((b, i) => f.append(`input_image_${i}`, file(b), `${i}.jpg`));
@@ -82,15 +78,11 @@ async function handle(req, env) {
     // Câu lệnh ngắn cho kết quả tốt hơn hẳn câu dài: thử với câu dài, mô hình hay để nguyên người cần tẩy.
     const what = erase ? 'Remove everything in the marked area completely: every object, animal and person there with all their parts, whatever is attached to them, and their shadows. Leave only the empty background that was behind them, with no nudity' : await toEnglish(env, text);
     const image = await paint(env, {
-      prompt: `Edit image 0: ${what}. Apply this only inside the area ${erase ? 'highlighted' : 'outlined'} in red in image 1; the red is a marker and must not appear in the result. Keep everything outside that area, the framing, perspective, light and colours exactly the same. Photorealistic, seamless with the surrounding photo.`,
+      prompt: `Edit image 0: ${what}. Apply this only inside the area ${erase ? 'highlighted' : 'outlined'} in red in image 1; the red is a marker and must not appear in the result.${erase ? '' : ' Anything new must fit completely inside the outline. Similar things outside the outline, even if they look the same, stay exactly as they are.'} Keep everything outside that area, the framing, perspective, light and colours exactly the same. Photorealistic, seamless with the surrounding photo.`,
       images: [b.image, b.mark],
       width, height, seed,
     });
     return Response.json({ image });
-  }
-  if (path === '/create') {
-    if (!text) return fail('bad');
-    return Response.json({ image: await paint(env, { prompt: await toEnglish(env, text, RULES + FASHION), width, height, seed }) });
   }
   return fail('bad', 404);
 }

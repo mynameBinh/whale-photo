@@ -235,16 +235,9 @@ const tools = <ToolDef>[
   ),
   // ── Whale ──
   ToolDef(
-    id: 'whale', name: 'Sửa vùng', short: 'Sửa vùng', group: ToolGroup.whale, hue: hueMatch, isAI: true, shortcut: 'W',
-    primary: 'Mô tả', secondary: 'Bỏ chọn',
-    desc: 'Chọn một vùng trên ảnh rồi mô tả muốn đổi gì. Ngoài vùng chọn, ảnh giữ nguyên.',
-    modes: [
-      ToolMode('Bút', [SliderDef('brush', 'Cỡ bút', min: 4, max: 200, def: 50, fmt: ValueFormat.pixels)]),
-      ToolMode('Chữ nhật', []),
-      ToolMode('Tròn', []),
-      ToolMode('Tự do', []),
-      ToolMode('Bớt', [SliderDef('eraser', 'Cỡ bút', min: 4, max: 200, def: 50, fmt: ValueFormat.pixels)]),
-    ],
+    id: 'whale', name: 'Sửa vùng', short: 'Sửa vùng', group: ToolGroup.whale, hue: hueMatch, isAI: true, shortcut: 'W', hasActions: false,
+    desc: 'Kéo khung hoặc vuốt lên chỗ muốn đổi, rồi nhập câu lệnh. Những thứ khác giữ nguyên.',
+    modes: [ToolMode('Chọn', []), ToolMode('Vuốt', []), ToolMode('Tẩy', [])],
   ),
   // ── Màu ──
   ToolDef(

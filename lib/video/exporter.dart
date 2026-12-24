@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'beauty.dart';
 import 'chip.dart';
 import 'composer.dart';
 import 'ffmpeg.dart';
@@ -45,7 +46,9 @@ Future<String> exportVideo({
     await fs.ensure(t, t);
     final p = fs.file(FrameStore.indexOf(t));
     if (p == null) throw const FormatException('Không đọc được một đoạn clip.');
-    return decodeFrame(p);
+    final im = await decodeFrame(p);
+    stampFrame(im, FrameStore.indexOf(t) / videoFps);
+    return im;
   }
 
   /// Vẽ khung thứ [i], trả về điểm ảnh RGBA.

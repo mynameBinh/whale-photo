@@ -255,7 +255,7 @@ class ToolActions extends StatelessWidget {
         child: FilledButton.icon(
           style: FilledButton.styleFrom(minimumSize: Size.fromHeight(height), backgroundColor: tk.accent, foregroundColor: tk.onAccent, shape: shape, textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700)),
           onPressed: onPrimary,
-          icon: Icon(tool.id == 'whale' ? Ic.pencilSimple : tool.id == 'erase' ? Ic.eraser : Ic.sparkle, size: 17),
+          icon: Icon(tool.id == 'erase' ? Ic.eraser : Ic.sparkle, size: 17),
           label: FittedBox(fit: BoxFit.scaleDown, child: Text(tool.primary, maxLines: 1)),
         ),
       ),

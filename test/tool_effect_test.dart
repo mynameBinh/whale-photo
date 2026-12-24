@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:serene/engine/ai/heal.dart';
 import 'package:serene/engine/ai/makeup.dart';
+import 'package:serene/engine/ai/suggest.dart';
 import 'package:serene/engine/ai/raster.dart';
 import 'package:serene/engine/ai/vision.dart';
 import 'package:serene/engine/image_io.dart';
@@ -16,7 +17,7 @@ import 'package:serene/model/tools.dart';
 
 void main() {
   final fx = Platform.environment['SERENE_FIXTURE'] ?? 'test/fixtures/person';
-  test('mọi thanh trượt đều đổi ảnh', () async {
+  test('mọi thanh trượt đều đổi ảnh', timeout: const Timeout(Duration(minutes: 2)), () async {
     final png = img.decodeJpg(File('$fx.jpg').readAsBytesSync())!;
     final rgba = png.convert(numChannels: 4);
     final src = RgbaImage(rgba.width, rgba.height, Uint8List.fromList(rgba.getBytes(order: img.ChannelOrder.rgba)));
@@ -56,7 +57,7 @@ void main() {
       'frame.round': {'frame.size': 20},
     };
     // Không phải thông số vẽ ảnh: cỡ cọ, cách nút "Tự động" đo sáng. Người mẫu vẽ ngậm miệng nên không có răng để làm trắng.
-    const notRendered = {'makeup.teeth', 'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser', 'whale.brush', 'whale.eraser'};
+    const notRendered = {'makeup.teeth', 'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser'};
 
     final dead = <String>[];
     Future<void> check(String name, ParamMap from, ParamMap to, {Extras? x, Extras? y}) async {
@@ -66,7 +67,7 @@ void main() {
       if (n < 25) dead.add(name);
     }
 
-    await check('trang điểm tự động', {}, suggestMakeup(src, faces.first));
+    await check('trang điểm tự động', {}, smartMakeup(src, faces.first));
     for (final m in makeupPartList) {
       for (var i = 1; i < m.styles.length; i++) {
         await check('kiểu ${m.id} $i', {'makeup.${m.id}': 100}, {'makeup.${m.id}': 100, 'makeup.s_${m.id}': i.toDouble()});

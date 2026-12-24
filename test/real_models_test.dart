@@ -30,7 +30,15 @@ class PyModels {
 
   static Future<PyModels> start(Directory dir) async => PyModels(await Process.start('python', ['tool/onnx_server.py', 'assets/models']), dir);
 
-  Future<Map<String, Float32List>> run(String model, ModelInputs inputs, Set<String>? want) async {
+  // Mỗi lúc một yêu cầu: đường ống trả lời theo thứ tự.
+  Future<void> _tail = Future.value();
+  Future<Map<String, Float32List>> run(String model, ModelInputs inputs, Set<String>? want) {
+    final r = _tail.then((_) => _run(model, inputs, want));
+    _tail = r.then((_) {}, onError: (_) {});
+    return r;
+  }
+
+  Future<Map<String, Float32List>> _run(String model, ModelInputs inputs, Set<String>? want) async {
     final id = _n++;
     final sw = Stopwatch()..start();
     final q = <Map<String, Object>>[];

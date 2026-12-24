@@ -2,8 +2,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../pipeline.dart';
+import 'people.dart';
 import 'raster.dart';
-import 'region.dart';
 import 'spatial.dart';
 import 'vision.dart';
 
@@ -16,11 +16,11 @@ const bodyShapeKeys = ['slim', 'shoulder', 'trap', 'neck', 'chest', 'arms', 'for
 
 double _p(ParamMap m, String k, [double d = 0]) => m[k] ?? d;
 
-bool faceShapeOn(ParamMap p) => faceShapeKeys.any((k) => _p(p, 'shape.$k') != 0);
-bool bodyShapeOn(ParamMap p) => bodyShapeKeys.any((k) => _p(p, 'shape.$k') != 0);
+bool faceShapeOn(ParamMap p) => anyParam(p, 'shape', (id, v) => v != 0 && faceShapeKeys.contains(id));
+bool bodyShapeOn(ParamMap p) => anyParam(p, 'shape', (id, v) => v != 0 && bodyShapeKeys.contains(id));
 
 class Warp {
-  Warp._(this.w, this.h, this._gw, this._gh, this._dx, this._dy, this._legs);
+  Warp._(this.w, this.h, this._gw, this._gh, this._dx, this._dy, this._legs, this._shift);
 
   /// Cỡ ảnh vào.
   final int w, h, _gw, _gh;
@@ -31,21 +31,28 @@ class Warp {
   /// Kéo dài chân: (hông, độ dài đoạn chân, hệ số giãn).
   final (double, double, double)? _legs;
 
+  /// Khung hình giữ nguyên chiều cao (video): cảnh nhích lên chừng này điểm ảnh để nhường chỗ cho chân dài ra.
+  final double _shift;
+
   int get outH => _legs == null ? h : (h + _legs.$2 * (_legs.$3 - 1)).round();
 
-  static Warp? of(ParamMap p, Analysis? ai, int w, int h) {
+  /// [step]: cỡ ô của lưới dịch chuyển (điểm ảnh), null = đủ mịn cho ảnh tĩnh.
+  /// [room]: phần của đoạn chân dài thêm được đẩy lên trên đầu (0..1), chỉ dùng khi khung hình giữ nguyên cỡ.
+  static Warp? of(ParamMap p, Analysis? ai, int w, int h, {double? step, double room = 0}) {
     if (ai == null) return null;
-    final pose = ai.pose, aspect = w / h;
+    final pose = ai.pose;
     final doFace = ai.faces.isNotEmpty && faceShapeOn(p), doBody = pose != null && bodyShapeOn(p);
     if (!doFace && !doBody) return null;
-    final f = _Field(w, h);
+    final f = _Field(w, h, step);
     if (doFace) {
-      for (final face in ai.faces) {
-        if (face.frontal(aspect)) _face(f, face, p);
+      for (final (i, face) in ai.faces.indexed) {
+        if (face.presence > 0) _face(f, face, paramsFor(p, 'shape', i));
       }
     }
     // Chỉ có khung người mà không thấy mặt thì "Đầu nhỏ" dựa vào hai tai.
-    if (doBody) _body(f, pose, p, ai.faces);
+    if (doBody) {
+      ai.bodies.isEmpty ? _body(f, pose, p, ai.faces) : ai.bodies.forEach((who, b) => _body(f, b, paramsFor(p, 'shape', who), ai.faces));
+    }
     (double, double, double)? legs;
     final leg = _p(p, 'shape.legs') / 100;
     if (doBody && leg != 0) {
@@ -53,15 +60,25 @@ class Warp {
       if (fy > hy + 8) legs = (hy, fy - hy, 1 + leg * .12);
     }
     if (!f.used && legs == null) return null;
-    return Warp._(w, h, f.gw, f.gh, f.used ? f.dx : null, f.used ? f.dy : null, legs);
+    return Warp._(w, h, f.gw, f.gh, f.used ? f.dx : null, f.used ? f.dy : null, legs, legs == null ? 0 : legs.$2 * (legs.$3 - 1) * room);
   }
 
   double _srcY(double y) {
     final l = _legs;
     if (l == null) return y;
+    y += _shift;
     final (hy, span, k) = l;
     if (y < hy) return y;
     return y < hy + span * k ? hy + (y - hy) / k : y - span * (k - 1);
+  }
+
+  /// Chỗ sát mép khung: chỉ dời trong phần hình thật có, kẻo mép bị kéo thành vệt sọc.
+  static double _inside(double at, double d, int size) {
+    final room = d < 0 ? at : size - 1 - at, a = d.abs();
+    if (room <= 0) return at;
+    if (a < room * .3) return at + d;
+    final q = a / room;
+    return at + d / math.pow(1 + q * q * q * q, .25);
   }
 
   /// Điểm trên ảnh ra (điểm ảnh) → điểm trên ảnh vào.
@@ -69,7 +86,7 @@ class Warp {
     final yy = _srcY(y), dx = _dx, dy = _dy;
     if (dx == null || dy == null) return (x, yy);
     final gx = (x + .5) * _gw / w - .5, gy = (yy + .5) * _gh / h - .5;
-    return (x + sampleBilinear(dx, _gw, _gh, gx, gy), yy + sampleBilinear(dy, _gw, _gh, gx, gy));
+    return (_inside(x, sampleBilinear(dx, _gw, _gh, gx, gy), w), _inside(yy, sampleBilinear(dy, _gw, _gh, gx, gy), h));
   }
 
   Planes apply(Planes im) {
@@ -86,8 +103,8 @@ class Warp {
           final gx = ((x + .5) * kx - .5).clamp(0.0, _gw - 1.0), i0 = gx.floor(), i1 = math.min(_gw - 1, i0 + 1), fx = gx - i0;
           final a = j0 * _gw + i0, b = j0 * _gw + i1, c = j1 * _gw + i0, d = j1 * _gw + i1;
           final w0 = (1 - fx) * (1 - fy), w1 = fx * (1 - fy), w2 = (1 - fx) * fy, w3 = fx * fy;
-          sx += dx[a] * w0 + dx[b] * w1 + dx[c] * w2 + dx[d] * w3;
-          sy += dy[a] * w0 + dy[b] * w1 + dy[c] * w2 + dy[d] * w3;
+          sx = _inside(sx, dx[a] * w0 + dx[b] * w1 + dx[c] * w2 + dx[d] * w3, w);
+          sy = _inside(sy, dy[a] * w0 + dy[b] * w1 + dy[c] * w2 + dy[d] * w3, h);
         }
         if (whole && sx == x && sy == sy0) {
           final o = sy0.toInt() * w + x;
@@ -107,7 +124,7 @@ class Warp {
 
 /// Trường dịch chuyển trên lưới thưa. Mọi phép tính ở đây dùng tọa độ điểm ảnh của ảnh lớn.
 class _Field {
-  _Field(this.w, this.h) : step = math.max(1.0, math.max(w, h) / 800) {
+  _Field(this.w, this.h, [double? cell]) : step = cell ?? math.max(1.0, math.max(w, h) / 800) {
     gw = math.max(2, (w / step).ceil());
     gh = math.max(2, (h / step).ceil());
     dx = Float32List(gw * gh);
@@ -170,21 +187,41 @@ class _Field {
   }
 }
 
+/// Đường viền hàm của nửa mặt nằm bên phải hình.
+final _leftHalf = {...jawLeft, 323, 397, 365, 379, 378};
+
 void _face(_Field fd, FaceInfo f, ParamMap p) {
   double v(String k) => _p(p, 'shape.$k') / 100;
-  final w = fd.w, h = fd.h, fs = faceSize(f, w, h);
+  final w = fd.w, h = fd.h, turn = f.turn(w / h), fs = f.span(w / h) * h;
+  // Quay tới đâu hiệu ứng chuyển dần tới đó, không tắt bật: nửa mặt khuất nhường dần, nửa mặt thấy vẫn giữ.
+  final all = 1 - smoothstep(1.4, 1.75, turn.abs());
+  if (all <= 0 || fs < 2) return;
   double x(int i) => f.u(i) * w;
   double y(int i) => f.v(i) * h;
-  // Trục ngang, dọc của khuôn mặt (đầu nghiêng thì nghiêng theo).
-  final len = math.max(1e-6, fs), ux = (x(454) - x(234)) / len, uy = (y(454) - y(234)) / len;
+  // Trục ngang, dọc của khuôn mặt (đầu nghiêng thì nghiêng theo). Quay ngang thì hai tai gần trùng nhau: dựa vào trục trán → cằm.
+  final (ux, uy) = () {
+    final ax = x(454) - x(234), ay = y(454) - y(234), dx = x(152) - x(10), dy = y(152) - y(10);
+    final a = math.sqrt(ax * ax + ay * ay), d = math.max(1e-6, math.sqrt(dx * dx + dy * dy)), side = smoothstep(.35, .8, turn.abs());
+    final px = ax / math.max(1e-6, a) * (1 - side) + dy / d * side, py = ay / math.max(1e-6, a) * (1 - side) - dx / d * side, l = math.max(1e-6, math.sqrt(px * px + py * py));
+    return (px / l, py / l);
+  }();
   final cx = (x(1) + x(152)) / 2, cy = (y(1) + y(152)) / 2;
+
+  /// Phần còn thấy của một nửa mặt: 1 = nửa bên phải hình, -1 = bên trái, 0 = giữa. [from]..[to]: góc bắt đầu khuất và khuất hẳn.
+  double half(double side, double from, double to) => all * (side == 0 ? 1 : (side * turn > 0 ? 1 - smoothstep(from, to, turn.abs()) : 1 - .45 * smoothstep(.7, 1.3, turn.abs())));
+  double sideOf(int i) => f.u(i) == f.u(1) ? 0 : _leftHalf.contains(i) ? 1 : -1;
   void inward(int i, double k, [double rad = .2]) {
-    final vx = cx - x(i), vy = cy - y(i), l = math.sqrt(vx * vx + vy * vy) + 1e-6;
-    fd.push(x(i), y(i), vx / l * fs * .06 * k, vy / l * fs * .06 * k, fs * rad);
+    final vx = cx - x(i), vy = cy - y(i), l = math.sqrt(vx * vx + vy * vy) + 1e-6, m = fs * .06 * k * half(sideOf(i), .95, 1.4);
+    // Quay ngang thì viền hàm lại gần tâm: đừng đẩy quá nửa đường.
+    final a = m.sign * math.min(m.abs(), l * .5);
+    fd.push(x(i), y(i), vx / l * a, vy / l * a, fs * rad);
   }
 
-  /// Dời theo trục mặt: [a] sang phải ảnh, [b] xuống cằm (theo phần của bề rộng mặt).
-  void move(double px, double py, double a, double b, double rad) => fd.push(px, py, (ux * a - uy * b) * fs, (uy * a + ux * b) * fs, rad * fs);
+  /// Dời theo trục mặt: [a] sang phải ảnh, [b] xuống cằm (theo phần của bề rộng mặt). [side]: thuộc nửa mặt nào.
+  void move(double px, double py, double a, double b, double rad, [double side = 0]) {
+    final m = fs * half(side, .7, 1.15);
+    fd.push(px, py, (ux * a - uy * b) * m, (uy * a + ux * b) * m, rad * fs);
+  }
 
   if (v('face') != 0) {
     for (final i in [...jawRight, ...jawLeft, 93, 323]) {
@@ -197,60 +234,60 @@ void _face(_Field fd, FaceInfo f, ParamMap p) {
     }
   }
   if (v('cheek') != 0) {
-    move(x(123), y(123), v('cheek') * .055, 0, .15);
-    move(x(352), y(352), -v('cheek') * .055, 0, .15);
-    move(x(93), y(93), v('cheek') * .03, 0, .15);
-    move(x(323), y(323), -v('cheek') * .03, 0, .15);
+    move(x(123), y(123), v('cheek') * .055, 0, .15, -1);
+    move(x(352), y(352), -v('cheek') * .055, 0, .15, 1);
+    move(x(93), y(93), v('cheek') * .03, 0, .15, -1);
+    move(x(323), y(323), -v('cheek') * .03, 0, .15, 1);
   }
   if (v('chin') != 0) move(x(152), y(152), 0, v('chin') * .075, .15);
   if (v('forehead') != 0) {
     // Trán cao / thấp: dời đường chân tóc, mày giữ yên.
     move(x(10), y(10), 0, -v('forehead') * .075, .19);
-    move(x(103), y(103), 0, -v('forehead') * .04, .15);
-    move(x(332), y(332), 0, -v('forehead') * .04, .15);
+    move(x(103), y(103), 0, -v('forehead') * .04, .15, -1);
+    move(x(332), y(332), 0, -v('forehead') * .04, .15, 1);
   }
   if (v('head') != 0) {
     // Tâm hơi thấp hơn giữa mặt để cổ và vai đứng yên.
     final hx = (x(168) + x(10)) / 2 * .5 + x(152) * .5, hy = (y(168) + y(10)) / 2 * .5 + y(152) * .5;
-    fd.scale(hx, hy, fs * 1.9, -v('head') * .16, flat: .42);
+    fd.scale(hx, hy, fs * 1.9, -v('head') * .16 * all, flat: .42);
   }
   double midX(List<int> l) => l.map(x).reduce((a, b) => a + b) / l.length;
   double midY(List<int> l) => l.map(y).reduce((a, b) => a + b) / l.length;
   if (v('eyes') != 0) {
-    for (final e in [eyeLeft, eyeRight]) {
-      fd.scale(midX(e), midY(e), fs * .19, v('eyes') * .34);
+    for (final (e, side) in [(eyeLeft, 1.0), (eyeRight, -1.0)]) {
+      fd.scale(midX(e), midY(e), fs * .19, v('eyes') * .34 * half(side, .6, 1.05));
     }
   }
   if (v('eyeGap') != 0) {
-    move(midX(eyeRight), midY(eyeRight), -v('eyeGap') * .035, 0, .1);
-    move(midX(eyeLeft), midY(eyeLeft), v('eyeGap') * .035, 0, .1);
+    move(midX(eyeRight), midY(eyeRight), -v('eyeGap') * .035, 0, .1, -1);
+    move(midX(eyeLeft), midY(eyeLeft), v('eyeGap') * .035, 0, .1, 1);
   }
   if (v('eyeTilt') != 0) {
-    for (final (o, i) in const [(33, 133), (263, 362)]) {
-      move(x(o), y(o), 0, -v('eyeTilt') * .032, .065);
-      move(x(i), y(i), 0, v('eyeTilt') * .01, .05);
+    for (final (o, i, side) in const [(33, 133, -1.0), (263, 362, 1.0)]) {
+      move(x(o), y(o), 0, -v('eyeTilt') * .032, .065, side);
+      move(x(i), y(i), 0, v('eyeTilt') * .01, .05, side);
     }
   }
   if (v('brow') != 0) {
-    for (final l in [browLeft, browRight]) {
+    for (final (l, side) in [(browLeft, 1.0), (browRight, -1.0)]) {
       for (final i in [l[1], l[2], l[4]]) {
-        move(x(i), y(i), 0, -v('brow') * .026, .075);
+        move(x(i), y(i), 0, -v('brow') * .026, .075, side);
       }
     }
   }
   if (v('nose') != 0) {
-    move(x(129), y(129), v('nose') * .034, 0, .055);
-    move(x(358), y(358), -v('nose') * .034, 0, .055);
-    move(x(217), y(217), v('nose') * .014, 0, .06);
-    move(x(437), y(437), -v('nose') * .014, 0, .06);
+    move(x(129), y(129), v('nose') * .034, 0, .055, -1);
+    move(x(358), y(358), -v('nose') * .034, 0, .055, 1);
+    move(x(217), y(217), v('nose') * .014, 0, .06, -1);
+    move(x(437), y(437), -v('nose') * .014, 0, .06, 1);
   }
   if (v('noseLen') != 0) move(x(4) * .5 + x(2) * .5, y(4) * .5 + y(2) * .5, 0, v('noseLen') * .045, .085);
   final mx = (x(61) + x(291)) / 2, my = (y(61) + y(291)) / 2;
-  if (v('mouth') != 0) fd.scale(mx, my, fs * .34, v('mouth') * .26, ux: ux, uy: uy, ay: .75, flat: .35);
-  if (v('lips') != 0) fd.scale(x(13) * .5 + x(14) * .5, y(13) * .5 + y(14) * .5, fs * .27, v('lips') * .42, ux: ux, uy: uy, ax: .06, flat: .1);
+  if (v('mouth') != 0) fd.scale(mx, my, fs * .34, v('mouth') * .26 * half(1, 1.1, 1.6) * half(-1, 1.1, 1.6), ux: ux, uy: uy, ay: .75, flat: .35);
+  if (v('lips') != 0) fd.scale(x(13) * .5 + x(14) * .5, y(13) * .5 + y(14) * .5, fs * .27, v('lips') * .42 * half(1, 1.1, 1.6) * half(-1, 1.1, 1.6), ux: ux, uy: uy, ax: .06, flat: .1);
   if (v('smile') != 0) {
-    move(x(61), y(61), -v('smile') * .014, -v('smile') * .036, .062);
-    move(x(291), y(291), v('smile') * .014, -v('smile') * .036, .062);
+    move(x(61), y(61), -v('smile') * .014, -v('smile') * .036, .062, -1);
+    move(x(291), y(291), v('smile') * .014, -v('smile') * .036, .062, 1);
   }
 }
 
@@ -284,7 +321,8 @@ void _body(_Field fd, PoseInfo pose, ParamMap p, List<FaceInfo> faces) {
       if (k == 0) return;
       final mx = (xx + .5) * pose.mw / w - .5, my = (yy + .5) * pose.mh / h - .5;
       // Thu vào thì chỉ phần thân bị kéo, nền giữ thẳng. Nở ra thì vùng sát mép cũng phải nhường chỗ.
-      final wgt = k > 0 ? math.pow(sampleBilinear(sharp, pose.mw, pose.mh, mx, my), 1 + keepBg * 2).toDouble() : math.min(1.0, sampleBilinear(wide, pose.mw, pose.mh, mx, my) * 1.7);
+      // Phép làm mờ cộng trừ dồn có thể ra số âm li ti; lũy thừa lẻ của số âm là NaN và hỏng cả hình.
+      final wgt = k > 0 ? math.pow(math.max(0.0, sampleBilinear(sharp, pose.mw, pose.mh, mx, my)), 1 + keepBg * 2).toDouble() : math.min(1.0, sampleBilinear(wide, pose.mw, pose.mh, mx, my) * 1.7);
       if (wgt < .01) return;
       fd.dx[i] += (xx - axis(yy)) * k * wgt;
     });

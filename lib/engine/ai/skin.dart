@@ -332,9 +332,9 @@ Map<String, double>? autoSkin(RgbaImage src, Analysis a) {
 }
 
 /// Gợi ý nắn mặt theo chính khuôn mặt: mặt đã thon, mắt đã to thì gần như để nguyên.
-Map<String, double> suggestShape(Analysis a, double aspect) {
+Map<String, double> suggestShape(Analysis a, double aspect, [FaceInfo? who]) {
   double size(FaceInfo f) => (f.u(454) - f.u(234)).abs();
-  final f = a.faces.reduce((x, y) => size(y) > size(x) ? y : x);
+  final f = who ?? a.faces.reduce((x, y) => size(y) > size(x) ? y : x);
   double d(int i, int j) {
     final x = (f.u(i) - f.u(j)) * aspect, y = f.v(i) - f.v(j);
     return math.sqrt(x * x + y * y);
@@ -344,7 +344,7 @@ Map<String, double> suggestShape(Analysis a, double aspect) {
   // Tỉ lệ thường gặp: rộng/cao ≈ 0,84; hàm/gò má ≈ 0,80; mắt/mặt ≈ 0,205.
   final face = wide / tall, jaw = d(172, 397) / wide, eye = (d(33, 133) + d(263, 362)) / 2 / wide;
   // Mặt nghiêng thì số đo không còn đúng: làm nhẹ theo mức chung.
-  final front = f.yaw(aspect).abs() < .25 ? 1.0 : 0.0;
+  final front = f.turn(aspect).abs() < .22 ? 1.0 : 0.0;
   double r(double v, double lo, double hi) => v.clamp(lo, hi).roundToDouble();
   return {
     'shape.face': r(12 + front * (face - .84) * 130, 4, 26),

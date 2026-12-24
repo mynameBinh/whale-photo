@@ -11,6 +11,7 @@ import '../image_io.dart';
 import '../pipeline.dart';
 import 'inpaint.dart';
 import 'raster.dart';
+import 'select.dart' show components;
 
 /// Việc trên mạng không xong; [message] nói được với người dùng.
 class CloudError implements Exception {
@@ -87,15 +88,168 @@ class CloudCrop {
     return img.encodeJpg(img.copyResize(cut, width: sw, height: sh, interpolation: w > sw ? img.Interpolation.average : img.Interpolation.cubic), quality: 94);
   }
 
+  /// Tìm đúng những chỗ mô hình đã đổi theo yêu cầu, để phần còn lại của vùng chọn giữ nguyên ảnh gốc.
+  /// Vật mới lấn ra ngoài một chút thì lấy trọn, không cắt cụt theo khung; vật nằm phần lớn ngoài vùng chọn thì bỏ qua hẳn.
+  /// Null khi không thấy chỗ nào khác rõ (chỉnh rất nhẹ): khi đó dán cả vùng chọn.
+  Float32List? changed(RgbaImage src, Float32List sel, RgbaImage got) {
+    final k = math.min(1.0, 256 / math.max(w, h)), gw = math.max(8, (w * k).round()), gh = math.max(8, (h * k).round()), n = gw * gh;
+    // Thu nhỏ bằng trung bình từng ô.
+    List<Float32List> small(int sw, int sh, double Function(int c, int px, int py) at) {
+      final out = [Float32List(n), Float32List(n), Float32List(n)];
+      for (var y = 0; y < gh; y++) {
+        final y0 = y * sh ~/ gh, y1 = math.max(y0 + 1, (y + 1) * sh ~/ gh);
+        for (var x = 0; x < gw; x++) {
+          final x0 = x * sw ~/ gw, x1 = math.max(x0 + 1, (x + 1) * sw ~/ gw);
+          for (var c = 0; c < 3; c++) {
+            var s = 0.0;
+            for (var v = y0; v < y1; v++) {
+              for (var u = x0; u < x1; u++) {
+                s += at(c, u, v);
+              }
+            }
+            out[c][y * gw + x] = s / ((y1 - y0) * (x1 - x0));
+          }
+        }
+      }
+      return [for (final p in out) gaussBlur(p, gw, gh, 1.5)];
+    }
+
+    final a = small(w, h, (c, u, v) => src.pixels[((y + v) * src.width + x + u) * 4 + c].toDouble());
+    final b = small(got.width, got.height, (c, u, v) => got.pixels[(v * got.width + u) * 4 + c].toDouble());
+    final inside = Uint8List(n);
+    var area = 0;
+    for (var yy = 0; yy < gh; yy++) {
+      for (var xx = 0; xx < gw; xx++) {
+        if (sel[((yy + .5) * h / gh).floor() * w + ((xx + .5) * w / gw).floor()] > .5) {
+          inside[yy * gw + xx] = 1;
+          area++;
+        }
+      }
+    }
+    if (area == 0) return null;
+    // Cả khung lệch màu đều nhau thì không tính là thay đổi.
+    double mid(List<double> v) => v.isEmpty ? 0 : (v..sort())[v.length ~/ 2];
+    for (var c = 0; c < 3; c++) {
+      final off = mid([for (var i = 0; i < n; i++) if (inside[i] == 0) a[c][i] - b[c][i]]).clamp(-24.0, 24.0);
+      for (var i = 0; i < n; i++) {
+        b[c][i] += off;
+      }
+    }
+    // Độ khác biệt, bỏ qua xê dịch một hai điểm ảnh: so với chỗ giống nhất ngay cạnh.
+    final d = Float32List(n);
+    for (var yy = 0; yy < gh; yy++) {
+      for (var xx = 0; xx < gw; xx++) {
+        final i = yy * gw + xx;
+        final ar = a[0][i], ag = a[1][i], ab = a[2][i], am = (ar + ag + ab) / 3;
+        var best = 1e9;
+        for (var dy = -2; dy <= 2; dy++) {
+          for (var dx = -2; dx <= 2; dx++) {
+            final j = (yy + dy).clamp(0, gh - 1) * gw + (xx + dx).clamp(0, gw - 1);
+            final br = b[0][j], bg = b[1][j], bb = b[2][j], m = (br + bg + bb) / 3 - am;
+            final light = (br - ar).abs() * .3 + (bg - ag).abs() * .59 + (bb - ab).abs() * .11;
+            final hue = math.max((br - ar - m).abs(), math.max((bg - ag - m).abs(), (bb - ab - m).abs()));
+            best = math.min(best, light * .7 + hue);
+          }
+        }
+        d[i] = best;
+      }
+    }
+    // Ngưỡng theo mức xê dịch tự nhiên của chính ảnh này.
+    final calm = mid([for (var i = 0; i < n; i++) if (inside[i] == 0) d[i]]);
+    final low = (calm * 1.9).clamp(13.0, 30.0), high = (calm * 3.2).clamp(24.0, 52.0);
+    final on = Float32List(n);
+    for (var i = 0; i < n; i++) {
+      on[i] = d[i] > low ? 1 : 0;
+    }
+    // Số thứ tự mảnh của từng ô, -1 là không thuộc mảnh nào.
+    (Int32List, int) parts(bool Function(int i) test) {
+      final (l, sizes) = components(gw, gh, test);
+      return (Int32List.fromList([for (final v in l) v - 1]), sizes.length);
+    }
+
+    // Nối các mảnh sát nhau rồi lấp lỗ bên trong vật.
+    Float32List cut(Float32List m, double t) => Float32List.fromList([for (final v in m) v > t ? 1 : 0]);
+    final whole = cut(boxBlur(cut(boxBlur(on, gw, gh, 2), .02), gw, gh, 2), .98);
+    final (air, airs) = parts((i) => whole[i] < .5);
+    final open = List.filled(airs, false);
+    for (var i = 0; i < n; i++) {
+      final xx = i % gw, yy = i ~/ gw;
+      if (air[i] >= 0 && (xx == 0 || yy == 0 || xx == gw - 1 || yy == gh - 1)) open[air[i]] = true;
+    }
+    for (var i = 0; i < n; i++) {
+      if (air[i] >= 0 && !open[air[i]]) whole[i] = 1;
+    }
+    final (lab, count) = parts((i) => whole[i] > .5);
+    final size = List.filled(count, 0), within = List.filled(count, 0), sure = List.filled(count, 0);
+    for (var i = 0; i < n; i++) {
+      final l = lab[i];
+      if (l < 0) continue;
+      size[l]++;
+      if (inside[i] == 0) continue;
+      within[l]++;
+      if (d[i] > high) sure[l]++;
+    }
+    var main = -1;
+    for (var l = 0; l < count; l++) {
+      if (sure[l] >= 6 && (main < 0 || within[l] > within[main])) main = l;
+    }
+    if (main < 0) return null;
+    final mostly = within[main] * 2 >= size[main];
+    final keep = [for (var l = 0; l < count; l++) l == main || (sure[l] >= 6 && within[l] * 2 >= size[l]) || (!mostly && sure[l] >= 6)];
+    // Phần lấn ra ngoài: ngắn thì là mép của vật nên giữ, dài thì là mô hình lan ra (đổi trời kéo theo mặt nước) nên cắt ở vùng chọn.
+    final far = _reach(inside, gw, gh), limit = math.sqrt(area) * .35;
+    final (tail, tails) = parts((i) => lab[i] >= 0 && keep[lab[i]] && inside[i] == 0);
+    final long = List.filled(tails, false);
+    for (var i = 0; i < n; i++) {
+      if (tail[i] >= 0 && far[i] > limit) long[tail[i]] = true;
+    }
+    final out = Float32List(n);
+    for (var i = 0; i < n; i++) {
+      if (lab[i] >= 0 && keep[lab[i]] && (inside[i] == 1 || (mostly && !long[tail[i]]))) out[i] = 1;
+    }
+    final soft = gaussBlur(out, gw, gh, 1.2);
+    return Float32List.fromList([
+      for (var yy = 0; yy < h; yy++)
+        for (var xx = 0; xx < w; xx++) sampleBilinear(soft, gw, gh, (xx + .5) * gw / w - .5, (yy + .5) * gh / h - .5) > .3 ? 1 : 0,
+    ]);
+  }
+
+  /// Khoảng cách (ô) từ mỗi ô tới vùng [inside].
+  static Float32List _reach(Uint8List inside, int w, int h) {
+    final d = Float32List.fromList([for (final v in inside) v == 1 ? 0 : 1e6]);
+    void near(int i, int j, double s) => d[i] = math.min(d[i], d[j] + s);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        final i = y * w + x;
+        if (x > 0) near(i, i - 1, 1);
+        if (y > 0) near(i, i - w, 1);
+        if (x > 0 && y > 0) near(i, i - w - 1, math.sqrt2);
+        if (x < w - 1 && y > 0) near(i, i - w + 1, math.sqrt2);
+      }
+    }
+    for (var y = h - 1; y >= 0; y--) {
+      for (var x = w - 1; x >= 0; x--) {
+        final i = y * w + x;
+        if (x < w - 1) near(i, i + 1, 1);
+        if (y < h - 1) near(i, i + w, 1);
+        if (x < w - 1 && y < h - 1) near(i, i + w + 1, math.sqrt2);
+        if (x > 0 && y < h - 1) near(i, i + w - 1, math.sqrt2);
+      }
+    }
+    return d;
+  }
+
   /// Dán ảnh nhận về [got] vào đúng vùng chọn: chỉnh màu cho khớp nền quanh đó, mép tan dần.
-  ErasePatch patch(RgbaImage src, Float32List mask, RgbaImage got) {
+  /// [only]: chỉ dán những món thật sự thay đổi (sửa theo mô tả), không phải cả vùng.
+  ErasePatch patch(RgbaImage src, Float32List mask, RgbaImage got, {bool only = false}) {
     final n = w * h;
-    final sel = Float32List(n);
+    var sel = Float32List(n);
     for (var yy = 0; yy < h; yy++) {
       for (var xx = 0; xx < w; xx++) {
         sel[yy * w + xx] = mask[(y + yy) * src.width + x + xx] > .5 ? 1 : 0;
       }
     }
+    if (only) sel = changed(src, sel, got) ?? sel;
     final soft = math.max(w, h) * .006 + 1;
     // Lấn ra ngoài một chút rồi mới tan, để viền vật cũ không còn sót.
     final wide = gaussBlur(sel, w, h, soft);
@@ -222,15 +376,7 @@ class WhaleCloud {
       'height': crop.outH,
       if (seed != null) 'seed': seed,
     });
-    return Isolate.run(() => crop.patch(src, mask, _decode(got)));
-  }
-
-  static Future<Uint8List> create(String prompt, {required int width, required int height, int? seed}) async {
-    final got = await _ask('/create', {'prompt': prompt, 'width': width, 'height': height, if (seed != null) 'seed': seed});
-    return Isolate.run(() {
-      final im = _decode(got);
-      return img.encodeJpg(img.Image.fromBytes(width: im.width, height: im.height, bytes: im.pixels.buffer, numChannels: 4).convert(numChannels: 3), quality: 95);
-    });
+    return Isolate.run(() => crop.patch(src, mask, _decode(got), only: prompt != null));
   }
 
   static RgbaImage _decode(Uint8List b) {

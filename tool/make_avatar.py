@@ -18,6 +18,7 @@ COLORS = {
     'purple': ('#8b5cf6', '#ddd6fe'),
     'orange': ('#f97316', '#fed7aa'),
 }
+CAM = (.36, .457, .51)           # máy ảnh: bề rộng, trái, trên (theo cỡ cá voi)
 INK = (27, 34, 56, 255)        # nét viền giống tranh cá voi
 CREAM = (255, 248, 236, 255)
 GREY = (64, 70, 92, 255)
@@ -42,7 +43,7 @@ def camera(size, accent):
     # thân máy
     d.rounded_rectangle([lw / 2, top, W - lw / 2, H - lw / 2], radius=W * .16, fill=CREAM, outline=INK, width=lw)
     # dải da tối giữa thân
-    d.rectangle([lw, top + (H - top) * .38, W - lw, top + (H - top) * .62], fill=(232, 222, 206, 255))
+    d.rectangle([lw * 1.55, top + (H - top) * .38, W - lw * 1.55, top + (H - top) * .62], fill=(232, 222, 206, 255))
     # đèn flash
     d.rounded_rectangle([W * .1, top + H * .1, W * .24, top + H * .2], radius=W * .02, fill=(255, 235, 170, 255), outline=INK, width=int(lw * .6))
     # ống kính
@@ -65,9 +66,9 @@ def avatar(color):
     pad_top = int(h * .02)
     canvas = Image.new('RGBA', (w, int(h * 1.1) + pad_top), (0, 0, 0, 0))
     canvas.alpha_composite(whale, (0, pad_top))
-    cam = camera(int(w * .3), accent).rotate(8, resample=Image.BICUBIC, expand=True)
+    cam = camera(int(w * CAM[0]), accent).rotate(8, resample=Image.BICUBIC, expand=True)
     # cá voi "ôm" máy trước vây ngực
-    canvas.alpha_composite(cam, (int(w * .47), int(h * .56)))
+    canvas.alpha_composite(cam, (int(w * CAM[1]), int(h * CAM[2])))
     return canvas.crop(canvas.getbbox())
 
 

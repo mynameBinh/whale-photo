@@ -7,6 +7,7 @@ import '../engine/image_io.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
 import '../widgets/text_layer.dart';
+import 'beauty.dart';
 import 'chip.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
@@ -52,6 +53,10 @@ class MediaSource {
   ui.Image? get cover => _image;
 
   FrameStore? frames;
+
+  /// Mặt, dáng người trong clip và lớp trang điểm đã tính.
+  late final beauty = _beauty = BeautyStudio(this);
+  BeautyStudio? _beauty;
   final _cache = <int, ui.Image>{};
   final _loading = <int>{};
   bool _closed = false;
@@ -113,6 +118,7 @@ class MediaSource {
     decodeFrame(p).then((im) {
       _loading.remove(i);
       if (_closed || frames != fs) return im.dispose();
+      stampFrame(im, i / videoFps);
       _cache[i] = im;
       while (_cache.length > 16) {
         _cache.remove(_cache.keys.first)?.dispose();
@@ -149,6 +155,9 @@ class MediaSource {
     }
   }
 
+  /// Khung rõ nét ở giây [t], cạnh ngắn [short], đúng màu đang áp.
+  Future<ui.Image?> still(double t, int short) async => _still(await videoTempDir(), t, short, frames?.cube);
+
   Future<ui.Image?> _still(Directory tmp, double t, int short, String? cube, {bool exact = true}) async {
     final f = File('${tmp.path}/whale_still_${DateTime.now().microsecondsSinceEpoch}.jpg');
     List<String> pick(List<String> how) => [
@@ -178,6 +187,7 @@ class MediaSource {
       final im = isVideo ? await _openVideo(want) : await _loadPhoto(path, want);
       if (_closed) return im.dispose();
       _image?.dispose();
+      stampFrame(im, 0);
       _image = im;
       look = want;
       ready = true;
@@ -223,6 +233,7 @@ class MediaSource {
 
   void dispose() {
     _closed = true;
+    _beauty?.dispose();
     _image?.dispose();
     for (final im in thumbs) {
       im?.dispose();
@@ -266,6 +277,9 @@ class MediaItem {
   double volume = 1; // tiếng gốc của clip
   bool clean = false; // lọc ồn, làm rõ giọng
 
+  /// Trang điểm, nắn mặt, nắn dáng: cùng khóa với chỉnh ảnh ("makeup.lip", "shape.waist", "makeup.@1.lip"…).
+  ParamMap beauty = {};
+
   /// Lúc quay (clip quay trong app), để điền giờ vào chữ.
   DateTime? shotAt;
 
@@ -283,7 +297,7 @@ class MediaItem {
   double get usable => isVideo ? math.max(0, source.total - start) / rate : double.infinity;
 
   bool get edited =>
-      caption.isNotEmpty || beats != null || length != null || focusX != 0 || focusY != 0 || start > 0 || speed != 1 || curve != SpeedCurve.none || effect != ClipEffect.none || motion != ClipMotion.none || zoom != 1 || flip || clean || volume != 1;
+      caption.isNotEmpty || beats != null || length != null || focusX != 0 || focusY != 0 || start > 0 || speed != 1 || curve != SpeedCurve.none || effect != ClipEffect.none || motion != ClipMotion.none || zoom != 1 || flip || clean || volume != 1 || beautyOn(beauty);
 
   /// Thời điểm trong clip khi cảnh đã chạy [local] giây; hết đoạn chọn thì đứng ở khung cuối.
   /// [slack] giây lấy dư hai đầu, để lúc chuyển cảnh hình vẫn chạy chứ không đứng.
@@ -323,6 +337,7 @@ class MediaItem {
     ..flip = flip
     ..volume = volume
     ..clean = clean
+    ..beauty = Map.of(beauty)
     ..shotAt = shotAt;
 
   Map<String, dynamic> toJson() => {
@@ -345,6 +360,7 @@ class MediaItem {
         if (flip) 'flip': true,
         if (volume != 1) 'volume': volume,
         if (clean) 'clean': true,
+        if (beauty.isNotEmpty) 'beauty': beauty,
         if (shotAt != null) 'shotAt': shotAt!.millisecondsSinceEpoch,
       };
 
@@ -369,6 +385,7 @@ class MediaItem {
     flip = m['flip'] as bool? ?? false;
     volume = n('volume') ?? 1;
     clean = m['clean'] as bool? ?? false;
+    beauty = {for (final e in (m['beauty'] as Map? ?? const {}).entries) e.key as String: (e.value as num).toDouble()};
     shotAt = switch (m['shotAt']) { final int v => DateTime.fromMillisecondsSinceEpoch(v), _ => null };
   }
 }

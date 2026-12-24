@@ -10,7 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
-import '../widgets/whale_sheet.dart';
+import '../widgets/whale_panel.dart';
 import '../widgets/batch_progress.dart';
 import '../widgets/beauty_panel.dart';
 import '../widgets/common.dart';
@@ -45,7 +45,7 @@ const toolIcons = <String, IconData>{
   'makeup': Ic.lipstick,
   'shape': Ic.person,
   'erase': Ic.eraser,
-  'whale': Ic.selectionPlus,
+  'whale': Ic.selection,
   'bokeh': Ic.aperture,
   'basic': Ic.slidersHorizontal,
   'curve': Ic.bezierCurve,
@@ -322,7 +322,6 @@ class _ToolPicker extends StatelessWidget {
                     dot: touched.contains(t.id),
                     onTap: () => s.openMobileTool(t),
                   ),
-                if (s.group == ToolGroup.whale) _RoundTool(icon: Ic.imagePlus, label: 'Tạo ảnh', onTap: () => openWhaleCreate(context)),
               ],
             ),
           ),
@@ -397,11 +396,14 @@ class _ToolPanel extends StatelessWidget {
     final hue = t.hue.of(context);
     final mode = s.modeFor(t.id);
     final sliders = t.slidersFor(mode);
-    final custom = _customPanels.contains(t.id), whale = t.id == 'whale';
+    final custom = _customPanels.contains(t.id);
     final current = custom ? null : sliders.where((d) => d.id == s.activeParam).firstOrNull ?? sliders.firstOrNull;
     final maxH = MediaQuery.sizeOf(context).height * (custom ? .4 : .28);
-    final secondary = t.hasActions && t.secondary != 'Đặt lại' ? t.secondary : null;
+    // Vùng chọn có nút x ngay trên ảnh nên Tẩy không cần nút bỏ chọn.
+    final secondary = t.hasActions && t.id != 'erase' && t.secondary != 'Đặt lại' ? t.secondary : null;
 
+    // Đang gõ câu lệnh của Whale: chỉ giữ dòng nhập ngay trên bàn phím, nhường chỗ cho ảnh.
+    final whale = t.id == 'whale', keys = whale ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
     return Container(
       decoration: BoxDecoration(
         color: tk.panel,
@@ -409,7 +411,10 @@ class _ToolPanel extends StatelessWidget {
         boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
       ),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (beautyTools.contains(t.id)) BeautyPanel(key: ValueKey(t.id), tool: t) else ...[
+        if (whale) ...[
+          if (keys == 0) const Padding(padding: EdgeInsets.only(top: 8), child: WhaleModes(wide: true)),
+          const Padding(key: ValueKey('lệnh'), padding: EdgeInsets.fromLTRB(16, 10, 16, 12), child: WhalePrompt()),
+        ] else if (beautyTools.contains(t.id)) BeautyPanel(key: ValueKey(t.id), tool: t) else ...[
         // Điều khiển riêng của công cụ (tỉ lệ cắt, đường cong, vòng màu…).
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxH),
@@ -431,24 +436,7 @@ class _ToolPanel extends StatelessWidget {
             ),
           ),
         // Hàng thông số: Tự động · nút phụ · từng thanh trượt.
-        if (whale) ...[
-          // Năm cách chọn vùng đều nhau một hàng, nút Mô tả luôn hiện bên dưới.
-          SizedBox(
-            height: 80,
-            child: Row(children: [
-              for (final (i, m) in t.modes.indexed) Expanded(child: _RoundTool(icon: whaleModeIcons[i], label: m.label, size: 42, selected: i == mode, onTap: () => s.setMode(t.id, i))),
-            ]),
-          ),
-          SizedBox(
-            height: 54,
-            child: Row(children: [
-              const SizedBox(width: 8),
-              Expanded(child: _ActionPill(icon: Ic.pencilSimple, label: t.primary, filled: true, wide: true, busy: s.busy, onTap: () => openWhaleEdit(context, s))),
-              _ActionPill(icon: _secondaryIcon(t.id), label: t.secondary, onTap: () => runSecondary(context, s, t)),
-              const SizedBox(width: 8),
-            ]),
-          ),
-        ] else if (hasAuto(t) || t.id == 'erase' || secondary != null || (!custom && sliders.length > 1)) SizedBox(
+        if (hasAuto(t) || t.id == 'erase' || secondary != null || (!custom && sliders.length > 1)) SizedBox(
           height: 80,
           child: ListView(
             scrollDirection: Axis.horizontal,
@@ -484,7 +472,7 @@ class _ToolPanel extends StatelessWidget {
           ),
         ),
         ],
-        Container(
+        if (keys == 0) Container(
           height: 50,
           decoration: BoxDecoration(border: Border(top: BorderSide(color: tk.border))),
           child: Row(children: [
@@ -499,14 +487,13 @@ class _ToolPanel extends StatelessWidget {
             IconButton(tooltip: 'Xong', onPressed: s.closeMobileTool, icon: Icon(Ic.check, color: tk.accent)),
           ]),
         ),
-        SizedBox(height: bottomGap(context)),
+        SizedBox(height: keys > 0 ? keys : bottomGap(context)),
       ]),
     );
   }
 
   IconData _secondaryIcon(String id) => switch (id) {
         'norm' => Ic.eyedropper,
-        'erase' || 'whale' => Ic.selectionSlash,
         _ => Ic.arrowCounterClockwise,
       };
 }
@@ -680,7 +667,11 @@ class _GroupDock extends StatelessWidget {
                     label: g.label,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => s.setGroup(g),
+                      onTap: () {
+                        s.setGroup(g);
+                        // Whale chỉ có một việc: vào thẳng.
+                        if (g == ToolGroup.whale && s.photo != null) s.openMobileTool(toolById('whale'));
+                      },
                       child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                         Icon(_groupIcons[g], size: 21, color: s.group == g ? tk.accent : tk.muted),
                         const SizedBox(height: 2),
@@ -705,11 +696,11 @@ class _GroupDock extends StatelessWidget {
 
 /// Nút hành động dạng viên thuốc: "Tự động" tô màu nhấn, nút phụ chỉ có viền.
 class _ActionPill extends StatelessWidget {
-  const _ActionPill({required this.icon, required this.label, required this.onTap, this.filled = false, this.busy = false, this.wide = false});
+  const _ActionPill({required this.icon, required this.label, required this.onTap, this.filled = false, this.busy = false});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final bool filled, busy, wide;
+  final bool filled, busy;
 
   @override
   Widget build(BuildContext context) {
@@ -726,7 +717,7 @@ class _ActionPill extends StatelessWidget {
             onTap: busy ? null : onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-              child: Row(mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
                 busy && filled
                     ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: fg))
                     : Icon(icon, size: 18, color: filled ? fg : tk.accent),

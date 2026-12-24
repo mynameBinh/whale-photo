@@ -23,6 +23,7 @@ import '../video/notes.dart';
 import '../video/templates.dart';
 import '../video/video_state.dart';
 import '../widgets/common.dart';
+import '../widgets/video_beauty_panel.dart';
 import '../widgets/video_panels.dart';
 import '../widgets/video_timeline.dart';
 import '../widgets/ic.dart';
@@ -97,6 +98,7 @@ enum _Tool {
   color,
   aspect,
   template,
+  beauty,
   music,
   look,
   ink,
@@ -288,6 +290,11 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     HapticFeedback.selectionClick();
     _pause();
     if (_s.cut != null) _s.pickCut(null);
+    // Làm đẹp cho một cảnh thì phải nhìn thấy cảnh đó.
+    if (_s.picked case final m? when t == _Tool.beauty) {
+      final x = _s.shotOf(_s.items.indexOf(m));
+      if (x != null && (_time.value < x.start || _time.value >= x.end)) _seek(x.start + math.min(.4, x.length / 2));
+    }
     setState(() => _tool = t);
   }
 
@@ -372,6 +379,10 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     Object? error;
     s.exporting = true;
     try {
+      // Dò nốt mặt, dáng của những đoạn chưa xem tới rồi mới vẽ.
+      var lead = 0.0;
+      await s.readyBeauty(onProgress: (p) => progress.value = lead = p * .3, stop: () => cancelled);
+      if (cancelled) throw ExportCancelled();
       out = await exportVideo(
         composerFor: (f) => s.composer(frames: f.isEmpty ? null : f),
         duration: s.duration,
@@ -380,13 +391,14 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
         music: s.music,
         sounds: s.sounds,
         duck: s.duck,
-        onProgress: (p) => progress.value = p,
+        onProgress: (p) => progress.value = lead + p * (1 - lead),
         isCancelled: () => cancelled,
       );
     } catch (e) {
       error = e;
     }
     s.exporting = false;
+    s.resumeBeauty();
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
     if (error is ExportCancelled) return;
@@ -462,6 +474,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
       onPause: _pause,
       onType: _typeNote,
       onFull: _fullScreen,
+      beauty: _tool == _Tool.beauty && s.cut == null ? _beautyOf(s) : null,
     );
     final Widget timeline = s.items.isEmpty
         ? SizedBox(
@@ -574,6 +587,9 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     );
   }
 
+  /// Ảnh, clip mà bảng Làm đẹp đang chỉnh: thứ đang chọn, không thì cái đầu tiên của cảnh ở vạch phát.
+  MediaItem? _beautyOf(VideoState s) => s.picked ?? switch (_scene(s)) { final x? => s.items[x.items.first], _ => null };
+
   static const _panelHeight = timelineHeight + 80;
 
   Widget? _toolPanel(VideoState s) {
@@ -590,6 +606,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
       _Tool.color => LutPanel(state: s, scene: scene, onClose: _closeTool),
       _Tool.aspect => AspectPanel(state: s, onClose: _closeTool),
       _Tool.template => _TemplateTab(onRestart: _restart, onClose: _closeTool),
+      _Tool.beauty => BeautyPanelVideo(state: s, item: _beautyOf(s), onClose: _closeTool, wide: MediaQuery.sizeOf(context).width >= 900),
       _Tool.music => MusicPanel(state: s, onChoose: _chooseMusic, onRestart: _restart, onPause: _pause, onClose: _closeTool),
       _Tool.look || _Tool.ink || _Tool.anim => s.note == null ? null : _notePanel(s, _tool.index - _Tool.look.index, _closeTool),
       _ when m == null => null,
@@ -641,6 +658,7 @@ class _Bar extends StatelessWidget {
       tools = [
         split,
         if (m.isVideo) open(Ic.gauge, 'Tốc độ', _Tool.speed),
+        open(Ic.lipstick, 'Làm đẹp', _Tool.beauty),
         open(Ic.magicWand, 'Hiệu ứng', _Tool.effect),
         open(Ic.personSimpleRun, 'Chuyển động', _Tool.motion),
         open(Ic.crop, 'Chỉnh', _Tool.frame),
@@ -654,6 +672,7 @@ class _Bar extends StatelessWidget {
         split,
         open(Ic.layout, 'Kiểu ghép', _Tool.layout),
         open(Ic.cube, 'LUT', _Tool.color),
+        open(Ic.lipstick, 'Làm đẹp', _Tool.beauty),
         open(Ic.frameCorners, 'Tỉ lệ', _Tool.aspect),
         open(Ic.cardsThree, 'Mẫu', _Tool.template),
       ];
@@ -714,11 +733,14 @@ String _fmt(double s) {
 // ───────────────────────── Hình xem trước ─────────────────────────
 
 class _Preview extends StatefulWidget {
-  const _Preview({required this.state, required this.time, required this.playing, required this.onToggle, required this.onPause, required this.onType, required this.onFull});
+  const _Preview({required this.state, required this.time, required this.playing, required this.onToggle, required this.onPause, required this.onType, required this.onFull, this.beauty});
   final VideoState state;
   final PlayClock time;
   final ValueNotifier<bool> playing;
   final VoidCallback onToggle, onPause, onFull;
+
+  /// Đang mở bảng Làm đẹp cho ảnh, clip này: hiện vòng chọn người trên hình.
+  final MediaItem? beauty;
   final Future<bool> Function(TextNote n) onType;
 
   @override
@@ -770,6 +792,7 @@ class _PreviewState extends State<_Preview> {
   Offset _from = Offset.zero, _down = Offset.zero;
   double _x = 0, _y = 0, _scale = 1, _angle = 0;
   bool _snapX = false, _snapY = false, _snapA = false;
+  final _spots = <DrawnSpot>[];
 
   VideoState get s => widget.state;
 
@@ -808,6 +831,10 @@ class _PreviewState extends State<_Preview> {
         widget.onType(s.note!);
         return;
       default:
+    }
+    if (widget.beauty case final m? when !widget.playing.value) {
+      if (!tapPeople(s, m, _spots, _in(p))) widget.onToggle();
+      return;
     }
     final n = widget.playing.value ? null : _noteAt(p);
     if (n == null) {
@@ -934,7 +961,8 @@ class _PreviewState extends State<_Preview> {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(kRadius),
                       child: Stack(fit: StackFit.expand, children: [
-                        RepaintBoundary(child: CustomPaint(painter: ComposerPainter(s.composer(pixelRatio: MediaQuery.devicePixelRatioOf(context), focus: on ? null : s.note), widget.time, s.repaint, playing: on))),
+                        RepaintBoundary(child: CustomPaint(painter: ComposerPainter(s.composer(pixelRatio: MediaQuery.devicePixelRatioOf(context), focus: on ? null : s.note, spots: widget.beauty == null ? null : _spots), widget.time, s.repaint, playing: on))),
+                        if (widget.beauty case final m? when !on) IgnorePointer(child: CustomPaint(painter: PeopleRingPainter(s, m, _spots, tk.accent, Listenable.merge([widget.time.frame, s.repaint, s.beautyTick])))),
                         if (s.preparing && s.items.every((m) => !m.ready))
                           Container(color: const Color(0x66000000), alignment: Alignment.center, child: const CircularProgressIndicator(color: Colors.white)),
                       ]),
@@ -991,6 +1019,7 @@ class ComposerPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.clipRect(Offset.zero & size);
+    composer.spots?.clear();
     // Đang dừng ở đầu: cho xem giữa cảnh đầu (đã hiện đủ hình và chữ) thay vì khung đen lúc mở màn.
     final t = time.frame.value;
     composer.paint(canvas, size, !playing && t == 0 && composer.focus == null ? composer.posterTime : t);

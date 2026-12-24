@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart' show Matrix4;
 
+import 'beauty.dart' show frameTimeOf;
 import 'effects.dart';
 import 'media.dart';
 import 'music.dart';
@@ -153,6 +154,9 @@ TextStyle _font(String family, {required double fontSize, int weight = 400, Colo
       fontStyle: fontStyle,
     );
 
+/// Chỗ một ảnh, clip vừa được vẽ: [place] đổi tọa độ trong hình (0..1) ra tọa độ trên khung vẽ.
+typedef DrawnSpot = ({MediaItem item, double time, Rect box, Offset Function(double u, double v) place});
+
 /// Vẽ một khung hình của video tại thời điểm [t]. Dùng chung cho xem trước và xuất,
 /// nên video xuất ra giống hệt bản xem trước.
 class VideoComposer {
@@ -169,6 +173,7 @@ class VideoComposer {
     this.frames,
     this.pixelRatio = 1,
     this.focus,
+    this.spots,
   });
 
   final VideoTemplate template;
@@ -190,6 +195,9 @@ class VideoComposer {
 
   /// Số điểm ảnh thật cho mỗi đơn vị của khung vẽ, để hình qua hiệu ứng vẫn nét.
   final double pixelRatio;
+
+  /// Có thì mỗi lần vẽ ghi lại chỗ từng ảnh, clip vào đây.
+  final List<DrawnSpot>? spots;
 
   /// Chuyển cảnh từ cảnh trước vào cảnh [s]: kiểu và độ dài (giây), cân đều hai bên chỗ cắt.
   (VideoTransition, double) into(Shot s) => enterOf(timeline, items, transition, s);
@@ -317,6 +325,9 @@ class VideoComposer {
     return i < 0 ? 0 : math.exp(-(t - timeline.grid.at(i)) / .13);
   }
 
+  /// Đang vẽ vào một hình trung gian: cách đổi tọa độ của nó ra khung vẽ chính.
+  Offset Function(Offset o)? _up;
+
   /// Vẽ [f] ra ảnh phủ đúng vùng [area], để đưa qua chuyển cảnh, hiệu ứng.
   ui.Image _picture(Rect area, void Function(Canvas c) f) {
     final k = math.min(pixelRatio, 1080 / math.min(area.width, area.height));
@@ -327,7 +338,13 @@ class VideoComposer {
     c.translate(-area.left, -area.top);
     c.clipRect(area);
     c.drawRect(area, Paint()..color = style.background);
+    final up = _up;
+    _up = (o) {
+      final q = Offset(o.dx * area.width / w + area.left, o.dy * area.height / h + area.top);
+      return up == null ? q : up(q);
+    };
     f(c);
+    _up = up;
     final pic = rec.endRecording();
     final im = pic.toImageSync(w, h);
     pic.dispose();
@@ -401,7 +418,8 @@ class VideoComposer {
   }
 
   /// Vẽ ảnh phủ kín [dst], có phóng / lia chậm (Ken Burns).
-  void _cover(Canvas c, ui.Image im, Rect dst, {double zoom = 1, Offset pan = Offset.zero, double radius = 0, bool flip = false, Paint? paint}) {
+  void _cover(Canvas c, ui.Image im, Rect dst, {double zoom = 1, Offset pan = Offset.zero, double radius = 0, bool flip = false, Paint? paint, MediaItem? beauty}) {
+    if (beauty != null) _note(c, im, dst, zoom, pan, flip, beauty);
     final iw = im.width.toDouble(), ih = im.height.toDouble();
     final k = math.max(dst.width / iw, dst.height / ih) * zoom;
     // Sai số làm tròn có thể khiến phần lấy nhỉnh hơn ảnh một chút.
@@ -414,8 +432,41 @@ class VideoComposer {
       c.translate(dst.center.dx * 2, 0);
       c.scale(-1, 1);
     }
-    c.drawImageRect(im, src, dst, paint ?? (Paint()..filterQuality = FilterQuality.medium));
+    if (beauty == null || !_beautified(c, beauty, im, src, dst)) c.drawImageRect(im, src, dst, paint ?? (Paint()..filterQuality = FilterQuality.medium));
     c.restore();
+  }
+
+  /// Ghi lại chỗ mỗi ảnh, clip vừa được vẽ, để chạm vào khuôn mặt trên hình là chọn được người.
+  void _note(Canvas c, ui.Image im, Rect dst, double zoom, Offset pan, bool flip, MediaItem m) {
+    final out = spots, t = frameTimeOf(im);
+    if (out == null || t == null) return;
+    final iw = im.width.toDouble(), ih = im.height.toDouble(), k = math.max(dst.width / iw, dst.height / ih) * zoom;
+    final sw = math.min(iw, dst.width / k), sh = math.min(ih, dst.height / k);
+    final cx = (iw / 2 + pan.dx * (iw - sw) / 2).clamp(sw / 2, iw - sw / 2), cy = (ih / 2 + pan.dy * (ih - sh) / 2).clamp(sh / 2, ih - sh / 2);
+    final s = c.getTransform(), up = _up;
+    out.add((
+      item: m,
+      time: t,
+      box: dst,
+      place: (u, v) {
+        final x = dst.center.dx + (u * iw - cx) * k * (flip ? -1 : 1), y = dst.center.dy + (v * ih - cy) * k;
+        final o = Offset(s[0] * x + s[4] * y + s[12], s[1] * x + s[5] * y + s[13]);
+        return up == null ? o : up(o);
+      },
+    ));
+  }
+
+  /// Vẽ [im] đã trang điểm, nắn dáng. False khi cảnh này không chỉnh gì.
+  bool _beautified(Canvas c, MediaItem m, ui.Image im, Rect src, Rect dst) {
+    if (m.beauty.isEmpty) return false;
+    c.save();
+    c.clipRect(dst);
+    c.translate(dst.left, dst.top);
+    c.scale(dst.width / src.width, dst.height / src.height);
+    c.translate(-src.left, -src.top);
+    final done = m.source.beauty.paint(c, im, m.beauty, FilterQuality.medium);
+    c.restore();
+    return done;
   }
 
   /// Ảnh của item [i] nhòe hẳn đi, phủ kín [r]. Làm nhòe trên hình thu nhỏ rồi phóng lên:
@@ -434,7 +485,7 @@ class VideoComposer {
 
   /// Ảnh của item [i] phủ kín [r], theo phần phóng, lật, điểm lấy khung người dùng đã chỉnh.
   void _item(Canvas c, int i, ui.Image im, Rect r, {double zoom = 1, Offset pan = Offset.zero, double radius = 0}) =>
-      _cover(c, im, r, zoom: zoom * items[i].zoom, pan: _focus(i, pan), radius: radius, flip: items[i].flip);
+      _cover(c, im, r, zoom: zoom * items[i].zoom, pan: _focus(i, pan), radius: radius, flip: items[i].flip, beauty: items[i]);
 
   (double, Offset) _kenBurns(int index, double progress) {
     final kb = style.kenBurns;

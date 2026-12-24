@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -16,12 +17,16 @@ import '../engine/ai/cloud.dart';
 import '../engine/ai/heal.dart';
 import '../engine/ai/inpaint.dart';
 import '../engine/ai/makeup.dart';
+import '../engine/ai/people.dart';
+import '../engine/ai/mask_parts.dart';
 import '../engine/ai/models.dart';
 import '../engine/ai/raster.dart';
 import '../engine/ai/region.dart';
+import '../engine/ai/reshape.dart';
 import '../engine/ai/select.dart';
 import '../engine/ai/skin.dart';
 import '../engine/ai/spatial.dart';
+import '../engine/ai/suggest.dart';
 import '../engine/ai/view_map.dart';
 import '../engine/ai/vision.dart';
 import '../engine/auto.dart';
@@ -64,6 +69,10 @@ class Photo {
   /// Kết quả AI (mặt, khung người); null = chưa phân tích.
   Analysis? ai;
   bool analyzing = false;
+
+  /// Người đang chỉnh trong ảnh nhiều người. Null khi chỉnh tất cả ([everyone]) hoặc chưa chọn ai.
+  int? person;
+  bool everyone = false;
   Illuminant? _light;
 
   /// [rendered] đang là cả khung (chưa cắt), dùng khi mở công cụ Cắt.
@@ -90,7 +99,7 @@ class Photo {
     final s = <String>{};
     params.forEach((k, v) {
       final id = k.split('.').first;
-      if (!tools.any((t) => t.id == id) || k.contains('.c_') || k.contains('.s_') || k == 'blemish.moles' || maskTools.contains(id)) return;
+      if (!tools.any((t) => t.id == id) || k.contains('.c_') || k.contains('.s_') || k.endsWith('.own') || k == 'blemish.moles' || maskTools.contains(id)) return;
       if (v != _defaultOf(k)) s.add(id);
     });
     if (extras.match != null && (params['match.strength'] ?? 0) > 0) s.add('match');
@@ -179,7 +188,11 @@ class EditorState extends ChangeNotifier {
 
   int modeFor(String toolId) => modeOf[toolId] ?? 0;
 
-  double value(String tool, SliderDef s) => photo?.params['$tool.${s.id}'] ?? s.def;
+  double value(String tool, SliderDef s) {
+    final p = photo?.params;
+    if (p == null) return s.def;
+    return (isPersonal(tool, s.id) && who != null ? paramsFor(p, tool, who) : p)['$tool.${s.id}'] ?? s.def;
+  }
 
   // ── Ảnh ──
   /// Thêm ảnh vào lô và mở ảnh đầu tiên vừa thêm. Xong ngay khi ảnh đã vào danh sách;
@@ -330,10 +343,7 @@ class EditorState extends ChangeNotifier {
     grayPicking = false;
     grayAt = null;
     final ph = photos[i];
-    _picks = const [];
-    _stroke = null;
-    eraseMask = null;
-    eraseOverlay = null;
+    _dropMask();
     selectedText = null;
     live.clear();
     _healTryOf = -1;
@@ -400,9 +410,7 @@ class EditorState extends ChangeNotifier {
   void toggleOpen(String id) {
     final was = cropping;
     if (maskTools.contains(openTool) || maskTools.contains(id)) {
-      _picks = const [];
-      eraseMask = null;
-      eraseOverlay = null;
+      _dropMask();
     }
     openTool = openTool == id ? null : id;
     _afterTool(was);
@@ -476,9 +484,7 @@ class EditorState extends ChangeNotifier {
       _schedule(ph);
     }
     if (maskTools.contains(activeTool)) {
-      _picks = const [];
-      eraseMask = null;
-      eraseOverlay = null;
+      _dropMask();
     }
     activeTool = null;
     selectedText = null;
@@ -638,7 +644,7 @@ class EditorState extends ChangeNotifier {
     final ph = photo;
     if (ph == null) return;
     if (record) _snapshot(ph);
-    ph.params['$tool.$slider'] = v;
+    putParam(ph.params, tool, isFaceTool(tool) && isPersonal(tool, slider) ? who : null, slider, v);
     if (maskTools.contains(tool)) {
       if (slider == 'grow') unawaited(_applyPick());
       notifyListeners();
@@ -654,13 +660,14 @@ class EditorState extends ChangeNotifier {
     final ph = photo;
     if (ph == null) return;
     _snapshot(ph);
-    ph.params.removeWhere((k, _) => k.startsWith('${t.id}.'));
+    final one = isFaceTool(t.id) ? who : null;
+    one != null ? clearParams(ph.params, t.id, one, ids: t.id != 'shape' ? null : (bodyTab ? [...bodyShapeKeys, 'keepBg'] : faceShapeKeys)) : ph.params.removeWhere((k, _) => k.startsWith('${t.id}.'));
     if (t.id == 'curve') ph.extras.curveRgb = Extras.identityCurve();
     if (t.id == 'mixer') ph.extras.mixer = List.generate(8, (_) => [0.0, 0.0, 0.0]);
     if (t.id == 'grading') ph.extras.grading = List.generate(3, (_) => [0.0, 0.0]);
     if (t.id == 'match') ph.extras.match = null;
     if (t.id == 'blemish') ph.extras.heals = [];
-    if (t.id == 'makeup') ph.extras.paints = [];
+    if (t.id == 'makeup' && one == null) ph.extras.paints = [];
     _schedule(ph);
   }
 
@@ -687,6 +694,16 @@ class EditorState extends ChangeNotifier {
 
   void undo() => _step((ph) => ph.undo, (ph) => ph.redo);
   void redoEdit() => _step((ph) => ph.redo, (ph) => ph.undo);
+
+  /// Bỏ việc vừa mở bằng [beginEdit] (đang kéo thì người dùng chụm hai ngón): trả ảnh về như trước, không để lại mốc nào.
+  void cancelEdit() {
+    final ph = photo;
+    if (ph == null || ph.undo.isEmpty) return;
+    final (p, x) = ph.undo.removeLast();
+    ph.params = p;
+    ph.extras = x;
+    _schedule(ph);
+  }
 
   void _step(List<(ParamMap, Extras)> Function(Photo) from, List<(ParamMap, Extras)> Function(Photo) to) {
     final ph = photo;
@@ -765,10 +782,18 @@ class EditorState extends ChangeNotifier {
         _snapshot(ph);
         if (skin != null) ph.params.addAll(skin);
         if (t.id == 'makeup') {
-          final look = suggestMakeup(pv, a.faces.first);
-          ph.params
-            ..removeWhere((k, _) => k.startsWith('makeup.'))
-            ..addAll(look);
+          // Mỗi người một màu hợp nước da của chính người đó.
+          final one = who;
+          if (one == null) ph.params.removeWhere((k, _) => k.startsWith('makeup.'));
+          for (final i in one != null ? [one] : peopleIn(a.faces)) {
+            final look = smartMakeup(pv, a.faces[i]);
+            if (a.faces.length < 2) {
+              ph.params.addAll(look);
+              continue;
+            }
+            clearParams(ph.params, 'makeup', i);
+            look.forEach((k, v) => putParam(ph.params, 'makeup', i, k.split('.').last, v));
+          }
         }
         _schedule(ph);
       case 'shape':
@@ -778,8 +803,17 @@ class EditorState extends ChangeNotifier {
           return;
         }
         _snapshot(ph);
-        if (a.hasFace) ph.params.addAll(suggestShape(a, pv.width / pv.height));
-        if (a.pose != null) ph.params.addAll({'shape.slim': 12, 'shape.waist': 16});
+        // Đang xem ai, phần nào thì chỉ gợi ý cho người đó, phần đó. Ảnh một người thì làm cả mặt lẫn dáng.
+        final one = who, aspect = pv.width / pv.height, many = {...a.faces.asMap().keys, ...a.bodies.keys}.length > 1;
+        final body = one == null || bodyTab, face = one == null || !bodyTab;
+        for (final i in one != null ? [one] : {...peopleIn(a.faces), ...a.bodies.keys}) {
+          final b = a.bodies[i];
+          final look = {
+            if (face && i < a.faces.length) ...suggestShape(a, aspect, a.faces[i]),
+            if (body && b != null) ...smartBody(b, aspect, legs: !many),
+          };
+          look.forEach((k, v) => putParam(ph.params, 'shape', many ? i : null, k.split('.').last, v));
+        }
         _schedule(ph);
       case 'bokeh':
         final a = await _needAi(ph);
@@ -860,73 +894,98 @@ class EditorState extends ChangeNotifier {
   bool get edited => photo?.touchedTools.isNotEmpty ?? false;
 
   // ── Tẩy, Whale: vùng chọn ──
-  /// Mặt nạ vùng cần xóa, cùng cỡ ảnh xem trước (0..1).
-  Float32List? eraseMask;
-  RgbaImage? eraseOverlay;
-  int _maskVersion = 0;
+  /// Các vùng đang chọn, theo thứ tự đã chọn. Mỗi vùng bỏ riêng được.
+  final List<MaskPart> maskParts = [];
 
-  void _ensureMask(RgbaImage pv) {
-    if (eraseMask == null || eraseMask!.length != pv.width * pv.height) eraseMask = Float32List(pv.width * pv.height);
-  }
+  Float32List? _mask;
+  int _maskFor = -1, _maskVersion = 0;
 
-  /// Tô (hoặc tẩy) một nét cọ tại (u, v) 0..1; [radius] tính theo pixel ảnh xem trước.
-  void paintMask(double u, double v, double radius, {bool erase = false}) {
+  /// Mặt nạ chung của các vùng đang chọn, cùng cỡ ảnh xem trước (0..1); chỉ tính khi cần.
+  Float32List? get eraseMask {
     final pv = photo?.loaded?.preview;
-    if (pv == null) return;
-    _ensureMask(pv);
-    final m = eraseMask!;
-    final cx = u * pv.width, cy = v * pv.height;
-    if (erase) {
-      final x0 = (cx - radius).floor().clamp(0, pv.width - 1), x1 = (cx + radius).ceil().clamp(0, pv.width - 1);
-      final y0 = (cy - radius).floor().clamp(0, pv.height - 1), y1 = (cy + radius).ceil().clamp(0, pv.height - 1);
-      for (var y = y0; y <= y1; y++) {
-        for (var x = x0; x <= x1; x++) {
-          if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius * radius) m[y * pv.width + x] = 0;
-        }
-      }
-    } else {
-      stampCircle(m, pv.width, pv.height, cx, cy, radius, soft: .05);
+    if (pv == null || !hasSelection) return null;
+    if (_maskFor != _maskVersion || _mask?.length != pv.width * pv.height) {
+      _mask = MaskPart.all(maskParts, pv.width, pv.height);
+      _maskFor = _maskVersion;
     }
-    _refreshOverlay(pv);
+    return _mask;
   }
 
-  /// Thêm một hình vào vùng chọn; các điểm (u, v) trong 0..1. [kind]: 1 = chữ nhật, 2 = tròn (hai góc đối nhau), 3 = nét tự do khép kín.
-  void addShape(int kind, List<(double, double)> pts) {
+  bool get hasSelection => maskParts.any((p) => !p.less);
+
+  void _maskChanged() {
+    _maskVersion++;
+    if (!hasSelection) maskParts.clear();
+    if (maskParts.isEmpty) _mask = null;
+    notifyListeners();
+  }
+
+  void _dropMask() {
+    _picks = const [];
+    _picked = null;
+    maskParts.clear();
+    _mask = null;
+    _maskVersion++;
+  }
+
+  /// Vùng trên cùng tại điểm chạm (0..1); chỗ đã bị bớt thì không tính.
+  MaskPart? maskAt(double u, double v, {double slop = 0}) {
     final pv = photo?.loaded?.preview;
-    if (pv == null || pts.length < 2) return;
-    _ensureMask(pv);
-    final m = eraseMask!, w = pv.width, h = pv.height;
-    if (kind == 3) {
-      fillPolygon(m, w, h, [for (final p in pts) p.$1 * w], [for (final p in pts) p.$2 * h]);
-    } else {
-      final a = pts.first, b = pts.last;
-      final x0 = math.min(a.$1, b.$1) * w, x1 = math.max(a.$1, b.$1) * w, y0 = math.min(a.$2, b.$2) * h, y1 = math.max(a.$2, b.$2) * h;
-      if (x1 - x0 < 2 || y1 - y0 < 2) return;
-      final cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
-      for (var y = y0.floor().clamp(0, h - 1); y < y1.ceil().clamp(0, h); y++) {
-        for (var x = x0.floor().clamp(0, w - 1); x < x1.ceil().clamp(0, w); x++) {
-          final dx = (x + .5 - cx) / rx, dy = (y + .5 - cy) / ry;
-          if (kind == 1 ? dx.abs() <= 1 && dy.abs() <= 1 : dx * dx + dy * dy <= 1) m[y * w + x] = 1;
-        }
-      }
+    if (pv == null) return null;
+    for (final p in maskParts.reversed) {
+      if (p.hit(u, v, pv.width / pv.height, slop)) return p.less ? null : p;
     }
-    _refreshOverlay(pv);
+    return null;
   }
 
-  bool get hasSelection => eraseMask?.any((v) => v > .5) ?? false;
+  void addMask(MaskPart p) {
+    final pv = photo?.loaded?.preview;
+    if (pv == null || (p.less && !hasSelection)) return;
+    maskParts.add(p);
+    _maskVersion++;
+    if (p.less) {
+      // Vùng nào đã bị bớt sạch thì bỏ hẳn, khỏi còn nút x trơ lại.
+      final m = eraseMask!;
+      maskParts.removeWhere((q) {
+        if (q.less) return false;
+        final own = Float32List(m.length);
+        q.into(own, pv.width, pv.height);
+        for (var i = 0; i < m.length; i++) {
+          if (own[i] > .5 && m[i] > .5) return false;
+        }
+        return true;
+      });
+    }
+    _maskChanged();
+  }
+
+  /// Dời hoặc đổi cỡ một khung chữ nhật.
+  void moveMask(MaskPart p, Rect r) {
+    p.rect = r;
+    _maskChanged();
+  }
+
+  void removeMask(MaskPart p) {
+    maskParts.remove(p);
+    if (identical(p, _picked)) {
+      _picked = null;
+      _picks = const [];
+    }
+    _maskChanged();
+  }
 
   // Chọn thông minh: các phương án của lần chọn gần nhất (hẹp → rộng) và vùng đã chọn trước đó.
   List<Float32List> _picks = const [];
   int _pick = 0;
-  Float32List? _pickBase;
-  Stroke? _stroke;
+  MaskPart? _picked;
   bool _selecting = false;
   bool _selectFailed = false;
 
   /// Đang tìm vật quanh chỗ chạm.
   bool get selecting => _selecting;
-  bool get canPickWider => _pick < _picks.length - 1;
-  bool get canPickNarrower => _pick > 0 && _picks.isNotEmpty;
+  bool get _pickOnTop => _picked != null && identical(maskParts.lastOrNull, _picked);
+  bool get canPickWider => _pickOnTop && _pick < _picks.length - 1;
+  bool get canPickNarrower => _pickOnTop && _pick > 0 && _picks.isNotEmpty;
   bool get hasPick => _picks.isNotEmpty;
 
   /// Ảnh đang hiện khi xóa vật (đã có các miếng vá trước đó).
@@ -946,68 +1005,41 @@ class EditorState extends ChangeNotifier {
     }
   }
 
-  /// Chạm chọn: tìm cả vật tại điểm chạm. Chạm lại vào vật đã chọn thì bỏ chọn vật đó.
+  /// Chạm chọn: tìm cả vật tại điểm chạm. Chỗ đã chọn rồi thì thôi.
   Future<void> selectAt(double u, double v) async {
     final pv = photo?.loaded?.preview;
     if (pv == null || _selecting || busy) return;
-    _ensureMask(pv);
-    final m = eraseMask!, w = pv.width, h = pv.height;
-    final at = (v * (h - 1)).round().clamp(0, h - 1) * w + (u * (w - 1)).round().clamp(0, w - 1);
-    if (m[at] > .5) {
-      final (lab, _) = components(w, h, (i) => m[i] > .5);
-      final l = lab[at];
-      for (var i = 0; i < m.length; i++) {
-        if (lab[i] == l) m[i] = 0;
-      }
-      _picks = const [];
-      _refreshOverlay(pv);
-      return;
-    }
+    if (maskAt(u, v) != null) return;
     await _select([Hint(u, v)], null);
   }
 
   /// Nét khoanh hoặc tô ở chế độ chọn thông minh; tọa độ 0..1.
-  void strokeTo(double u, double v, {bool start = false}) {
+  Future<void> selectStroke(List<(double, double)> pts) async {
     final pv = photo?.loaded?.preview;
-    if (pv == null || _selecting || busy) return;
-    _ensureMask(pv);
-    final r = math.max(pv.width, pv.height) * .009;
-    if (start || _stroke == null) {
-      _stroke = Stroke([], r);
-      _pickBase = Float32List.fromList(eraseMask!);
-      _picks = const [];
-    }
-    _stroke!.points.add((u * pv.width, v * pv.height));
-    stampCircle(eraseMask!, pv.width, pv.height, u * pv.width, v * pv.height, r, soft: .05);
-    _refreshOverlay(pv);
-  }
-
-  Future<void> endStroke() async {
-    final st = _stroke, pv = photo?.loaded?.preview;
-    _stroke = null;
-    if (st == null || pv == null || st.points.isEmpty) return;
-    final base = _pickBase;
-    if (base != null) eraseMask = Float32List.fromList(base);
-    await _select(st.hints(pv.width, pv.height), st);
+    if (pv == null || _selecting || busy || pts.isEmpty) return;
+    final w = pv.width, h = pv.height, st = Stroke([for (final (u, v) in pts) (u * w, v * h)], math.max(w, h) * .009);
+    await _select(st.hints(w, h), st);
   }
 
   Future<void> _select(List<Hint> hints, Stroke? stroke) async {
     final ph = photo;
-    final img = await _eraseImage();
-    if (ph == null || img == null) return;
-    final w = img.width, h = img.height;
-    _ensureMask(img);
-    _pickBase = Float32List.fromList(eraseMask!);
     _selecting = true;
     notifyListeners();
+    final img = await _eraseImage();
+    if (ph == null || img == null) {
+      _selecting = false;
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    final w = img.width, h = img.height;
     var picks = <Float32List>[];
     var best = 0;
     try {
       final found = await AiModels.instance.objectsAt(img, hints);
       _selectFailed = false;
       if (found.isNotEmpty) {
-        final pose = ph.ai?.pose;
         final tapped = hints.first;
+        final pose = ph.ai?.at(tapped.u, tapped.v);
         final (list, i) = await compute(_choose, (found, w, h, stroke, tapped.kind == 1 ? pose : null, tapped.u, tapped.v));
         picks = list;
         best = i;
@@ -1017,12 +1049,14 @@ class EditorState extends ChangeNotifier {
     }
     if (picks.isEmpty) {
       // Không tách được vật: dùng đúng nét người dùng vẽ, hoặc vùng cùng màu quanh chỗ chạm.
-      picks = [stroke?.fill(w, h) ?? await compute(_regionSelect, (img, hints.first.u, hints.first.v, 0, ph.ai?.pose))];
+      picks = [stroke?.fill(w, h) ?? await compute(_regionSelect, (img, hints.first.u, hints.first.v, 0, ph.ai?.at(hints.first.u, hints.first.v)))];
       best = 0;
       if (_selectFailed) _say('Bộ tách vật chưa chạy được trên máy này, tạm chọn theo màu.');
     }
     _selecting = false;
-    if (!identical(ph, photo) || _disposed) return;
+    if (_disposed) return;
+    if (!identical(ph, photo)) return notifyListeners();
+    _picked = null;
     _picks = picks;
     _pick = best;
     await _applyPick();
@@ -1040,49 +1074,24 @@ class EditorState extends ChangeNotifier {
     unawaited(_applyPick());
   }
 
-  /// Bỏ riêng lần chọn gần nhất.
-  void dropPick() {
-    final pv = photo?.loaded?.preview, base = _pickBase;
-    if (pv == null || base == null) return;
-    eraseMask = Float32List.fromList(base);
-    _picks = const [];
-    _refreshOverlay(pv);
-  }
-
   Future<void> _applyPick() async {
-    final ph = photo, pv = ph?.loaded?.preview, base = _pickBase;
-    if (ph == null || pv == null || base == null || _picks.isEmpty) return;
-    final want = _picks[_pick];
-    final m = await compute(_merge, (base, want, pv.width, pv.height, (ph.params['erase.grow'] ?? 8).round()));
+    final ph = photo, pv = ph?.loaded?.preview;
+    if (ph == null || pv == null || _picks.isEmpty) return;
+    final want = _picks[_pick], w = pv.width, h = pv.height;
+    final m = await compute(_growBy, (want, w, h, (ph.params['erase.grow'] ?? 8).round()));
     if (_picks.isEmpty || !identical(want, _picks[_pick]) || !identical(ph, photo)) return;
-    eraseMask = m;
-    _refreshOverlay(pv);
+    if (_picked case final p? when maskParts.contains(p)) {
+      p.setPick(m, w, h);
+    } else {
+      maskParts.add(_picked = MaskPart.pick(m, w, h));
+    }
+    _maskChanged();
   }
 
   void clearSelection() {
-    _picks = const [];
-    _stroke = null;
-    eraseMask = null;
-    eraseOverlay = null;
+    _dropMask();
     notifyListeners();
   }
-
-  void _refreshOverlay(RgbaImage pv) {
-    final m = eraseMask!;
-    final px = Uint8List(pv.width * pv.height * 4);
-    for (var i = 0, o = 0; i < m.length; i++, o += 4) {
-      if (m[i] <= 0) continue;
-      px[o] = 232;
-      px[o + 1] = 72;
-      px[o + 2] = 96;
-      px[o + 3] = (m[i] * 150).round();
-    }
-    eraseOverlay = RgbaImage(pv.width, pv.height, px);
-    _maskVersion++;
-    notifyListeners();
-  }
-
-  int get maskVersion => _maskVersion;
 
   /// Tẩy bằng AI trên mạng (true) hay ngay trong máy.
   bool cloudErase = false;
@@ -1095,7 +1104,7 @@ class EditorState extends ChangeNotifier {
   Future<void> eraseSelection() => _repaint(_Repaint(photo, eraseMask?.sublist(0), photo?.extras.patches ?? const [], cloud: cloudErase));
 
   /// Whale: vẽ lại vùng đã chọn theo mô tả.
-  Future<void> whaleEdit(String prompt) => _repaint(_Repaint(photo, eraseMask?.sublist(0), photo?.extras.patches ?? const [], cloud: true, prompt: prompt));
+  Future<bool> whaleEdit(String prompt) => _repaint(_Repaint(photo, eraseMask?.sublist(0), photo?.extras.patches ?? const [], cloud: true, prompt: prompt));
 
   _Repaint? _last;
 
@@ -1110,13 +1119,14 @@ class EditorState extends ChangeNotifier {
     if (_last case final l? when !busy) await _repaint(l.again());
   }
 
-  Future<void> _repaint(_Repaint r) async {
+  /// Xong và đã đổi ảnh thì trả về true.
+  Future<bool> _repaint(_Repaint r) async {
     final ph = r.photo, m = r.mask;
     final pv = ph?.loaded?.preview;
-    if (busy) return;
+    if (busy) return false;
     if (ph == null || pv == null || m == null || !m.any((v) => v > .5)) {
       _say(r.prompt == null ? 'Chọn vật cần tẩy trước.' : 'Chọn vùng cần sửa trước.');
-      return;
+      return false;
     }
     busy = true;
     notifyListeners();
@@ -1129,18 +1139,17 @@ class EditorState extends ChangeNotifier {
       } else {
         patches = [await WhaleCloud.repaint(base, m, prompt: r.prompt, seed: r.tries + 1)];
       }
-      if (patches.isEmpty || _disposed || !photos.contains(ph)) return;
+      if (patches.isEmpty || _disposed || !photos.contains(ph)) return false;
       _snapshot(ph);
       ph.extras.patches = [...r.before, ...patches];
       ph.edited = DateTime.now();
       _last = r;
       if (identical(ph, photo)) {
-        _picks = const [];
-        eraseMask = null;
-        eraseOverlay = null;
+        _dropMask();
         eraseBase = null;
       }
       _schedule(ph);
+      return true;
     } on CloudError catch (e) {
       _say(e.message);
     } catch (e) {
@@ -1149,22 +1158,7 @@ class EditorState extends ChangeNotifier {
       busy = false;
       if (!_disposed) notifyListeners();
     }
-  }
-
-  /// Whale: tạo ảnh mới theo mô tả rồi mở nó như một ảnh vừa thêm. Lỗi thì ném [CloudError].
-  Future<void> whaleCreate(String prompt, (int, int) size) async {
-    final jpg = await WhaleCloud.create(prompt, width: size.$1, height: size.$2, seed: DateTime.now().millisecondsSinceEpoch % 1000000);
-    if (_disposed) return;
-    final t = DateTime.now(), two = (int v) => v.toString().padLeft(2, '0');
-    final dir = Directory('${(await _appDir()).path}${Platform.pathSeparator}photos')..createSync(recursive: true);
-    final f = File('${dir.path}${Platform.pathSeparator}Whale ${two(t.day)}-${two(t.month)} ${two(t.hour)}${two(t.minute)}${two(t.second)}.jpg');
-    _copying++;
-    try {
-      await f.writeAsBytes(jpg);
-      await addPhotos([f.path]);
-    } finally {
-      _copying--;
-    }
+    return false;
   }
 
   /// Đã đồng ý gửi vùng ảnh lên mạng chưa (hỏi một lần).
@@ -1293,7 +1287,7 @@ class EditorState extends ChangeNotifier {
   void copySettings() {
     final ph = photo;
     if (ph == null) return;
-    clipboard = (Map.of(ph.params), ph.extras.copy());
+    clipboard = (withoutPeople(ph.params), ph.extras.copy());
     _say('Đã sao chép chỉnh sửa của ${ph.name}.');
   }
 
@@ -1329,7 +1323,7 @@ class EditorState extends ChangeNotifier {
   void applyToAll() {
     final ph = photo;
     if (ph == null) return;
-    _applyLook((Map.of(ph.params), ph.extras.copy()), [for (var i = 0; i < photos.length; i++) if (i != current) i]);
+    _applyLook((withoutPeople(ph.params), ph.extras.copy()), [for (var i = 0; i < photos.length; i++) if (i != current) i]);
   }
 
   /// Bỏ mọi chỉnh sửa của ảnh đang xem (hoàn tác được).
@@ -1352,7 +1346,7 @@ class EditorState extends ChangeNotifier {
       _snapshot(ph);
       ph.params.removeWhere((k, _) => toolIds.contains(k.split('.').first));
       src.params.forEach((k, v) {
-        if (toolIds.contains(k.split('.').first)) ph.params[k] = v;
+        if (toolIds.contains(k.split('.').first) && !k.contains('.@')) ph.params[k] = v;
       });
       final x = src.extras.copy();
       if (toolIds.contains('curve')) ph.extras.curveRgb = x.curveRgb;
@@ -1654,7 +1648,7 @@ class EditorState extends ChangeNotifier {
     notifyListeners();
     try {
       await _exportOne(ph, outPath, keepPlace: keepPlace);
-      if (ph.touchedTools.isNotEmpty) lastLook = (Map.of(ph.params), ph.extras.copy());
+      if (ph.touchedTools.isNotEmpty) lastLook = (withoutPeople(ph.params), ph.extras.copy());
       return outPath;
     } finally {
       busy = false;
@@ -2175,11 +2169,7 @@ Float32List _regionSelect((RgbaImage, double, double, int, PoseInfo?) a) {
   return ([for (final f in found) f.at(w, h)], bestObject(found, person: person));
 }
 
-Float32List _merge((Float32List, Float32List, int, int, int) a) {
-  final (base, add, w, h, grow) = a;
-  final g = _grow(add, w, h, grow);
-  return Float32List.fromList([for (var i = 0; i < base.length; i++) math.max(base[i], g[i])]);
-}
+Float32List _growBy((Float32List, int, int, int) a) => _grow(a.$1, a.$2, a.$3, a.$4);
 
 Float32List _grow(Float32List m, int w, int h, int px) {
   if (px <= 0) return m;

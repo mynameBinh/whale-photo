@@ -35,6 +35,50 @@ class LiveStroke {
 }
 
 extension BeautyTools on EditorState {
+  // ── Chọn người ──
+  /// Các khuôn mặt chỉnh riêng được, từ trái sang phải. Rỗng khi ảnh chỉ có một người.
+  List<int> get people {
+    final ph = photo, a = ph?.ai, f = a?.faces ?? const <FaceInfo>[], pv = ph?.loaded?.preview;
+    if (a == null || pv == null) return const [];
+    if (bodyTab) return a.bodies.length < 2 ? const [] : (a.bodies.keys.toList()..sort((x, y) => a.bodies[x]!.u(0).compareTo(a.bodies[y]!.u(0))));
+    if (f.length < 2) return const [];
+    final ok = [for (final i in peopleIn(f)) if (f[i].frontal(pv.width / pv.height)) i];
+    return ok.length < 2 ? const [] : ok;
+  }
+
+  /// Bảng đang mở là phần dáng người (không phải khuôn mặt).
+  bool get bodyTab => (activeTool ?? openTool) == 'shape' && modeFor('shape') == 0;
+
+  /// Người đang chỉnh; null = mọi người. Chưa chọn thì là người chính (mặt lớn nhất).
+  int? get who {
+    final ph = photo, all = people;
+    if (ph == null || all.isEmpty || ph.everyone) return null;
+    if (all.contains(ph.person)) return ph.person;
+    if (!bodyTab) return leadFace(ph.ai!.faces, all);
+    final b = ph.ai!.bodies;
+    double tall(int i) => (b[i]!.v(23) - b[i]!.v(11)).abs();
+    return all.reduce((x, y) => tall(y) > tall(x) ? y : x);
+  }
+
+  void pickPerson(int? i) {
+    photo
+      ?..person = i
+      ..everyone = i == null;
+    _tell();
+  }
+
+  /// Công cụ chỉnh riêng được từng người.
+  bool isFaceTool(String id) => id == 'makeup' || id == 'shape';
+
+  /// Đang chỉnh khuôn mặt trong ảnh nhiều người: hiện vòng chọn người ngay trên ảnh.
+  bool get choosing {
+    final id = activeTool ?? openTool;
+    return id != null && isFaceTool(id) && touchTool == null && people.isNotEmpty;
+  }
+
+  /// Thông số đang thấy trong bảng của [tool].
+  ParamMap deskParams(String tool) => paramsFor(photo?.params ?? const {}, tool, isFaceTool(tool) ? who : null);
+
   /// Mục đang chọn trong bảng làm đẹp.
   String itemOf(ToolDef t) => beautyItem['${t.id}${modeFor(t.id)}'] ?? switch (t.id) { 'blemish' => 'dot', 'makeup' => 'lip', _ => t.slidersFor(modeFor(t.id)).first.id };
 
@@ -241,8 +285,8 @@ extension BeautyTools on EditorState {
   }
 
   // ── Trang điểm ──
-  int colorOf(String part) => makeupColor(photo?.params ?? const {}, part);
-  int styleOf(String part) => (photo?.params['makeup.s_$part'] ?? 0).round();
+  int colorOf(String part) => makeupColor(deskParams('makeup'), part);
+  int styleOf(String part) => (deskParams('makeup')['makeup.s_$part'] ?? 0).round();
 
   /// Chọn màu hoặc kiểu. Phần chưa bật thì bật luôn ở mức vừa phải.
   /// [live] = đang kéo trên bảng màu: không ghi thêm bước hoàn tác.
@@ -250,9 +294,9 @@ extension BeautyTools on EditorState {
     final ph = photo;
     if (ph == null) return;
     if (!live) _snapshot(ph);
-    if (color != null) ph.params['makeup.c_$part'] = color.toDouble();
-    if (style != null) ph.params['makeup.s_$part'] = style.toDouble();
-    if ((ph.params['makeup.$part'] ?? 0) <= 0) ph.params['makeup.$part'] = 50;
+    if (color != null) putParam(ph.params, 'makeup', who, 'c_$part', color.toDouble());
+    if (style != null) putParam(ph.params, 'makeup', who, 's_$part', style.toDouble());
+    if ((deskParams('makeup')['makeup.$part'] ?? 0) <= 0) putParam(ph.params, 'makeup', who, part, 50);
     ph.edited = DateTime.now();
     _schedule(ph, live: live);
   }
@@ -280,7 +324,7 @@ extension BeautyTools on EditorState {
   // ── Nắn dáng ──
   /// Kiểu có sẵn đang khớp đúng thanh kéo hiện tại (-1 = không).
   int lookOf(List<(String, Map<String, double>)> looks, List<String> keys) {
-    final p = photo?.params ?? const <String, double>{};
+    final p = deskParams('shape');
     return looks.indexWhere((l) => keys.every((k) => (p['shape.$k'] ?? 0) == (l.$2[k] ?? 0)));
   }
 
@@ -290,9 +334,11 @@ extension BeautyTools on EditorState {
     if (ph == null) return;
     final off = lookOf(looks, keys) == i;
     _snapshot(ph);
-    ph.params.removeWhere((k, _) => keys.any((e) => k == 'shape.$e'));
+    final one = isFaceTool('shape') ? who : null;
+    for (final k in keys) {
+      putParam(ph.params, 'shape', one, k, off ? null : looks[i].$2[k]);
+    }
     if (!off) {
-      looks[i].$2.forEach((k, v) => ph.params['shape.$k'] = v);
       beautyItem['shape${modeFor('shape')}'] = looks[i].$2.keys.first;
     }
     ph.edited = DateTime.now();

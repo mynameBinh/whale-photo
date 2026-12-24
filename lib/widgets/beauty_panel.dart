@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../engine/ai/makeup.dart';
@@ -8,6 +9,7 @@ import '../engine/pipeline.dart';
 import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
+import 'beauty_desk.dart';
 import 'color_pick.dart';
 import 'common.dart';
 import 'slim_slider.dart';
@@ -53,25 +55,12 @@ class _BeautyPanelState extends State<BeautyPanel> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<EditorState>();
+    if (t.id == 'makeup' || t.id == 'shape') return BeautyBoard(desk: PhotoDesk(s), tool: t, mode: s.modeFor(t.id), wide: widget.wide, brush: s);
     final (Widget top, Widget? mid, List<Widget> items) = switch (t.id) {
       'blemish' => _blemish(s),
-      'makeup' => _makeup(s),
-      'shape' => _shape(s),
       _ => _match(s),
     };
-    if (widget.wide) {
-      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Wrap(crossAxisAlignment: WrapCrossAlignment.center, runSpacing: 4, children: items),
-        if (mid != null) ...[const SizedBox(height: 6), SingleChildScrollView(scrollDirection: Axis.horizontal, child: mid)],
-        top,
-      ]);
-    }
-    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SizedBox(height: 6),
-      Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: top),
-      if (mid != null) SizedBox(height: 42, child: SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 14), child: mid)),
-      SizedBox(height: 82, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: items)),
-    ]);
+    return _panel(widget.wide, top, mid, items);
   }
 
   // ── Mảnh ghép chung ──
@@ -92,15 +81,7 @@ class _BeautyPanelState extends State<BeautyPanel> {
         onChanged: (v) => s.setValue(t.id, d.id, v),
       );
 
-  /// Mục cần thấy mặt / dáng người mà ảnh không có: nói thẳng ở chỗ thanh kéo.
-  Widget? _missing(EditorState s, {bool body = false}) {
-    final a = s.photo?.ai;
-    if (s.photo == null || a == null || (body ? a.pose != null : a.hasFace)) return null;
-    return SizedBox(
-      height: 40,
-      child: Center(child: Text(body ? 'Không thấy dáng người trong ảnh' : 'Không thấy khuôn mặt nhìn rõ trong ảnh', style: TextStyle(fontSize: 12.5, color: context.tk.muted))),
-    );
-  }
+  Widget? _missing(EditorState s) => switch (PhotoDesk(s).missing(t.id, 0)) { final String m => _Note(m), _ => null };
 
   bool _set(EditorState s, SliderDef d) => (s.value(t.id, d) - d.def).abs() > 1e-6;
 
@@ -143,100 +124,6 @@ class _BeautyPanelState extends State<BeautyPanel> {
     );
   }
 
-  // ── Trang điểm ──
-  (Widget, Widget?, List<Widget>) _makeup(EditorState s) {
-    final it = s.itemOf(t);
-    final paints = s.photo?.extras.paints.isNotEmpty ?? false;
-    final Widget top, mid;
-    if (it == 'brush') {
-      final b = s.brush, k = b.kind;
-      top = Row(children: [
-        Expanded(
-          child: SlimSlider(
-            key: const ValueKey('brush.size'),
-            label: 'Cỡ cọ',
-            leading: Ic.circle,
-            value: b.sizes[k],
-            min: 2,
-            max: 90,
-            def: 2,
-            onStart: () => s.setSizing(b.sizes[k]),
-            onEnd: () => s.setSizing(null),
-            onChanged: (v) {
-              s.setBrush(size: v);
-              s.setSizing(v);
-            },
-          ),
-        ),
-        if (k != PaintStroke.eraser) Expanded(child: SlimSlider(key: const ValueKey('brush.opacity'), label: 'Độ đậm nét', leading: Ic.dropHalf, value: b.opacity[k], min: 5, max: 100, def: 5, onChanged: (v) => s.setBrush(opacity: v))),
-      ]);
-      mid = Row(children: [
-        for (final (i, (name, icon)) in const [('Phấn', Ic.blushBrush), ('Son', Ic.lipstick), ('Kẻ', Ic.pencilSimple), ('Tẩy', Ic.eraser)].indexed) _Style(name, i == k, () => s.setBrush(kind: i), icon: icon),
-        if (k != PaintStroke.eraser) ...[
-          const SizedBox(width: 6),
-          SwatchRow(colors: makeupPalette[const ['blush', 'lip', 'liner'][k]]!, selected: b.colors[k], onPick: (c) => s.setBrush(color: c), onCustom: (c, _) => s.setBrush(color: c)),
-        ],
-      ]);
-    } else {
-      final part = makeupPart(it), pal = makeupPalette[it];
-      top = _missing(s) ?? _param(s, t.sliders.firstWhere((d) => d.id == it));
-      final on = (s.photo?.params['makeup.$it'] ?? 0) > 0;
-      mid = Row(children: [
-        for (final (i, name) in part.styles.indexed) _Style(name, on && s.styleOf(it) == i, () => s.setMakeup(it, style: i)),
-        if (part.styles.isNotEmpty) const SizedBox(width: 6),
-        if (pal != null)
-          SwatchRow(
-            colors: pal,
-            selected: on ? s.colorOf(it) : null,
-            onPick: (c) => s.setMakeup(it, color: c),
-            onCustom: (c, live) => s.setMakeup(it, color: c, live: live),
-          ),
-      ]);
-    }
-    return (
-      top,
-      mid,
-      [
-        _auto(s),
-        _line,
-        _Tile(label: 'Cọ vẽ', on: it == 'brush', dot: paints, onTap: () => s.pickItem(t, 'brush'), child: _icon(Ic.paintBrush, it == 'brush')),
-        for (final d in t.sliders)
-          _Tile(
-            label: d.label,
-            on: it == d.id,
-            dot: _set(s, d),
-            onTap: () => s.pickItem(t, d.id),
-            child: _icon(_makeupIcons[d.id] ?? Ic.paintBrush, it == d.id),
-          ),
-        if (paints || t.sliders.any((e) => _set(s, e))) ...[_line, _Tile(label: 'Gỡ hết', onTap: () => s.resetTool(t), child: _icon(Ic.arrowCounterClockwise, false))],
-      ]
-    );
-  }
-
-  // ── Nắn dáng ──
-  (Widget, Widget?, List<Widget>) _shape(EditorState s) {
-    final face = s.modeFor(t.id) == 1, defs = t.slidersFor(s.modeFor(t.id)), it = s.itemOf(t);
-    final d = defs.firstWhere((e) => e.id == it, orElse: () => defs.first);
-    final looks = face ? faceLooks : bodyLooks, keys = face ? faceShapeKeys : bodyShapeKeys, cur = s.lookOf(looks, keys);
-    return (
-      _missing(s, body: !face) ?? _param(s, d),
-      Row(children: [for (final (i, l) in looks.indexed) _Style(l.$1, i == cur, () => s.setShapeLook(looks, keys, i))]),
-      [
-        _auto(s),
-        _line,
-        for (final e in defs)
-          _Tile(
-            label: e.label,
-            on: e.id == d.id,
-            dot: _set(s, e),
-            onTap: () => s.pickItem(t, e.id),
-            child: _icon(Ic.parts[e.id == 'brow' ? 'browShape' : e.id] ?? Ic.person, e.id == d.id, size: 27),
-          ),
-        if (defs.any((e) => _set(s, e))) ...[_line, _Tile(label: 'Gỡ hết', onTap: () => s.resetTool(t), child: _icon(Ic.arrowCounterClockwise, false))],
-      ]
-    );
-  }
-
   // ── Match màu ──
   Future<void> _add(EditorState s) async {
     final r = await FilePicker.platform.pickFiles(type: FileType.image, allowCompression: false);
@@ -275,6 +162,219 @@ class _BeautyPanelState extends State<BeautyPanel> {
           ),
         ),
       );
+}
+
+/// Khung chung: thanh kéo, hàng kiểu và màu, hàng món.
+/// [first]: thanh kéo nằm trên các món, cho cột thấp phải cuộn (màn video trên máy tính).
+Widget _panel(bool wide, Widget top, Widget? mid, List<Widget> items, {Widget? people, bool first = false}) {
+  if (wide) {
+    final row = mid == null ? null : SingleChildScrollView(scrollDirection: Axis.horizontal, child: mid);
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (people != null) ...[people, const SizedBox(height: 8)],
+      if (first) ...[top, if (row != null) row, const SizedBox(height: 6)],
+      Wrap(crossAxisAlignment: WrapCrossAlignment.center, runSpacing: 4, children: items),
+      if (!first) ...[if (row != null) ...[const SizedBox(height: 6), row], top],
+    ]);
+  }
+  return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    const SizedBox(height: 6),
+    if (people != null) people,
+    Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: top),
+    if (mid != null) SizedBox(height: 42, child: SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 14), child: mid)),
+    SizedBox(height: 82, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: items)),
+  ]);
+}
+
+/// Một dòng báo ở chỗ thanh kéo.
+class _Note extends StatelessWidget {
+  const _Note(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) => SizedBox(height: 40, child: Center(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: context.tk.muted))));
+}
+
+/// Trang điểm và nắn dáng: dùng chung cho ảnh và video, khác nhau ở [desk].
+class BeautyBoard extends StatelessWidget {
+  const BeautyBoard({super.key, required this.desk, required this.tool, required this.mode, this.wide = false, this.sliderFirst = false, this.brush});
+  final BeautyDesk desk;
+  final ToolDef tool;
+  final int mode;
+  final bool wide, sliderFirst;
+
+  /// Cọ vẽ tay (chỉ có ở chỉnh ảnh).
+  final EditorState? brush;
+
+  @override
+  Widget build(BuildContext context) {
+    final (top, mid, items) = tool.id == 'makeup' ? _makeup(context) : _shape(context);
+    final people = desk.people;
+    return _panel(wide, top, mid, items, first: sliderFirst, people: people.isEmpty ? null : PeopleRow(people: people, selected: desk.who, onPick: desk.pickPerson, wide: wide));
+  }
+
+  Widget _icon(BuildContext context, IconData i, bool on, {double size = 24}) => Icon(i, size: size, color: on ? context.tk.accent : context.tk.text);
+  Widget _line(BuildContext context) => Center(widthFactor: 1, child: Container(width: 1, height: 34, margin: const EdgeInsets.symmetric(horizontal: 6), color: context.tk.border));
+  Widget _auto() => _Tile(label: 'Tự động', strong: true, busy: desk.busy, onTap: () => desk.auto(tool, mode), child: const Icon(Ic.sparkle, size: 21));
+  Widget _clear(BuildContext context) => _Tile(label: 'Gỡ hết', onTap: () => desk.clear(tool, mode), child: _icon(context, Ic.arrowCounterClockwise, false));
+  bool _set(SliderDef d) => (desk.value(tool.id, d) - d.def).abs() > 1e-6;
+
+  Widget _param(SliderDef d) => switch (desk.missing(tool.id, mode)) {
+        final String m => _Note(m),
+        _ => SlimSlider(
+            key: ValueKey('${tool.id}.${d.id}.${desk.who}'),
+            label: d.label,
+            value: desk.value(tool.id, d),
+            min: d.min,
+            max: d.max,
+            def: d.def,
+            onStart: desk.begin,
+            onReset: () => desk.resetSlider(tool.id, d),
+            onChanged: (v) => desk.change(tool.id, d.id, v),
+          ),
+      };
+
+  (Widget, Widget?, List<Widget>) _makeup(BuildContext context) {
+    final it = desk.itemOf(tool, mode), s = brush, p = desk.params('makeup');
+    final paints = s?.photo?.extras.paints.isNotEmpty ?? false;
+    final Widget top, mid;
+    if (it == 'brush' && s != null) {
+      final b = s.brush, k = b.kind;
+      top = Row(children: [
+        Expanded(
+          child: SlimSlider(
+            key: const ValueKey('brush.size'),
+            label: 'Cỡ cọ',
+            leading: Ic.circle,
+            value: b.sizes[k],
+            min: 2,
+            max: 90,
+            def: 2,
+            onStart: () => s.setSizing(b.sizes[k]),
+            onEnd: () => s.setSizing(null),
+            onChanged: (v) {
+              s.setBrush(size: v);
+              s.setSizing(v);
+            },
+          ),
+        ),
+        if (k != PaintStroke.eraser) Expanded(child: SlimSlider(key: const ValueKey('brush.opacity'), label: 'Độ đậm nét', leading: Ic.dropHalf, value: b.opacity[k], min: 5, max: 100, def: 5, onChanged: (v) => s.setBrush(opacity: v))),
+      ]);
+      mid = Row(children: [
+        for (final (i, (name, icon)) in const [('Phấn', Ic.blushBrush), ('Son', Ic.lipstick), ('Kẻ', Ic.pencilSimple), ('Tẩy', Ic.eraser)].indexed) _Style(name, i == k, () => s.setBrush(kind: i), icon: icon),
+        if (k != PaintStroke.eraser) ...[
+          const SizedBox(width: 6),
+          SwatchRow(colors: makeupPalette[const ['blush', 'lip', 'liner'][k]]!, selected: b.colors[k], onPick: (c) => s.setBrush(color: c), onCustom: (c, _) => s.setBrush(color: c)),
+        ],
+      ]);
+    } else {
+      final part = makeupPart(it), pal = makeupPalette[it];
+      top = _param(tool.sliders.firstWhere((d) => d.id == it));
+      final on = (p['makeup.$it'] ?? 0) > 0;
+      mid = Row(children: [
+        for (final (i, name) in part.styles.indexed) _Style(name, on && (p['makeup.s_$it'] ?? 0).round() == i, () => desk.setMakeup(it, style: i)),
+        if (part.styles.isNotEmpty) const SizedBox(width: 6),
+        if (pal != null)
+          SwatchRow(
+            colors: pal,
+            selected: on ? makeupColor(p, it) : null,
+            onPick: (c) => desk.setMakeup(it, color: c),
+            onCustom: (c, live) => desk.setMakeup(it, color: c, live: live),
+          ),
+      ]);
+    }
+    return (
+      top,
+      mid,
+      [
+        _auto(),
+        _line(context),
+        if (s != null) _Tile(label: 'Cọ vẽ', on: it == 'brush', dot: paints, onTap: () => desk.pickItem(tool, mode, 'brush'), child: _icon(context, Ic.paintBrush, it == 'brush')),
+        for (final d in tool.sliders)
+          _Tile(
+            label: d.label,
+            on: it == d.id,
+            dot: _set(d),
+            onTap: () => desk.pickItem(tool, mode, d.id),
+            child: _icon(context, _makeupIcons[d.id] ?? Ic.paintBrush, it == d.id),
+          ),
+        if (paints || tool.sliders.any(_set)) ...[_line(context), _clear(context)],
+      ]
+    );
+  }
+
+  (Widget, Widget?, List<Widget>) _shape(BuildContext context) {
+    final face = mode == 1, defs = tool.slidersFor(mode), it = desk.itemOf(tool, mode);
+    final d = defs.firstWhere((e) => e.id == it, orElse: () => defs.first);
+    final looks = face ? faceLooks : bodyLooks, keys = face ? faceShapeKeys : bodyShapeKeys, p = desk.params('shape');
+    // Kiểu có sẵn đang khớp đúng các thanh kéo.
+    final cur = looks.indexWhere((l) => keys.every((k) => (p['shape.$k'] ?? 0) == (l.$2[k] ?? 0)));
+    return (
+      _param(d),
+      Row(children: [for (final (i, l) in looks.indexed) _Style(l.$1, i == cur, () => desk.setShapeLook(looks, keys, i, mode))]),
+      [
+        _auto(),
+        _line(context),
+        for (final e in defs)
+          _Tile(
+            label: e.label,
+            on: e.id == d.id,
+            dot: _set(e),
+            onTap: () => desk.pickItem(tool, mode, e.id),
+            child: _icon(context, Ic.parts[e.id == 'brow' ? 'browShape' : e.id] ?? Ic.person, e.id == d.id, size: 27),
+          ),
+        if (defs.any(_set)) ...[_line(context), _clear(context)],
+      ]
+    );
+  }
+}
+
+/// Ảnh nhiều người: chọn đang chỉnh cho ai.
+class PeopleRow extends StatelessWidget {
+  const PeopleRow({super.key, required this.people, required this.selected, required this.onPick, this.wide = false});
+  final List<BeautyPerson> people;
+  final Object? selected;
+  final ValueChanged<Object?> onPick;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk, all = selected == null;
+    void pick(Object? id) {
+      HapticFeedback.selectionClick();
+      onPick(id);
+    }
+
+    return SizedBox(
+      height: 50,
+      child: ListView(scrollDirection: Axis.horizontal, padding: EdgeInsets.symmetric(horizontal: wide ? 0 : 14), children: [
+        for (final (i, p) in people.indexed)
+          Semantics(
+            button: true,
+            selected: p.id == selected,
+            label: 'Người ${i + 1}',
+            excludeSemantics: true,
+            child: GestureDetector(
+              key: ValueKey(('nguoi', i)),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => pick(p.id),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    width: 44,
+                    height: 44,
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: p.id == selected ? tk.accent : Colors.transparent, width: 2)),
+                    child: AnimatedOpacity(duration: const Duration(milliseconds: 160), opacity: all || p.id == selected ? 1 : .55, child: ClipOval(child: p.face)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Center(child: _Style('Tất cả', all, () => pick(null))),
+      ]),
+    );
+  }
 }
 
 const _makeupIcons = <String, IconData>{

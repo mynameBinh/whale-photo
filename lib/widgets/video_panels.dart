@@ -99,8 +99,8 @@ class AutoPill extends StatelessWidget {
   }
 }
 
-class _SmallButton extends StatelessWidget {
-  const _SmallButton(this.label, this.onTap, {this.on = false});
+class PanelButton extends StatelessWidget {
+  const PanelButton(this.label, this.onTap, {super.key, this.on = false});
   final String label;
   final VoidCallback onTap;
   final bool on;
@@ -350,7 +350,7 @@ class _TransitionPanelState extends State<TransitionPanel> {
             _show(shot);
           },
         ),
-        _SmallButton('Cho tất cả', () {
+        PanelButton('Cho tất cả', () {
           s.setTransition(kind);
           HapticFeedback.mediumImpact();
           showSereneMessage(context, 'Mọi chỗ cắt đều dùng "${kind.label}".');
@@ -459,7 +459,7 @@ class _EffectPanelState extends State<EffectPanel> {
     ui.Image? still() => _stills.of(s, shot, shot.start + shot.length * .6);
     return ToolPanel(
       title: '',
-      heading: _Heads(labels: const ['Hiệu ứng', 'Chuyển động'], selected: _motion ? 1 : 0, onPick: (i) => setState(() => _motion = i == 1)),
+      heading: PanelHeads(labels: const ['Hiệu ứng', 'Chuyển động'], selected: _motion ? 1 : 0, onPick: (i) => setState(() => _motion = i == 1)),
       onClose: widget.onClose,
       actions: [_ScopePick(_all, (v) => setState(() => _all = v))],
       child: ListView(padding: EdgeInsets.only(top: 6, bottom: 8 + bottomGap(context)), children: [
@@ -584,11 +584,11 @@ class _LayoutPanelState extends State<LayoutPanel> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
             child: Wrap(spacing: 8, runSpacing: 8, children: [
-              _SmallButton('Đổi chỗ các ô', () {
+              PanelButton('Đổi chỗ các ô', () {
                 s.turnCells(lead);
                 HapticFeedback.selectionClick();
               }),
-              _SmallButton('Tách thành từng cảnh', () => s.unjoin(lead)),
+              PanelButton('Tách thành từng cảnh', () => s.unjoin(lead)),
             ]),
           ),
         if (s.timeline.shots.any((x) => !x.layout.covers) || s.template.overlay.roomy) ..._backdrop(s, shot, tk),
@@ -1016,10 +1016,10 @@ class FramePanel extends StatelessWidget {
       title: m.isVideo ? 'Chỉnh clip' : 'Chỉnh ảnh',
       onClose: onClose,
       actions: [
-        _SmallButton('Chú thích', () => _caption(context), on: m.caption.isNotEmpty),
-        _SmallButton('Lật ngang', () => s.editItem(m, (x) => x.flip = !x.flip), on: m.flip),
+        PanelButton('Chú thích', () => _caption(context), on: m.caption.isNotEmpty),
+        PanelButton('Lật ngang', () => s.editItem(m, (x) => x.flip = !x.flip), on: m.flip),
         if (m.zoom != 1 || m.focusX != 0 || m.focusY != 0 || m.flip)
-          _SmallButton('Đặt lại', () => s.editItem(m, (x) => x
+          PanelButton('Đặt lại', () => s.editItem(m, (x) => x
             ..zoom = 1
             ..focusX = 0
             ..focusY = 0
@@ -1207,7 +1207,7 @@ class _NotePanelState extends State<NotePanel> {
         ]);
     return ToolPanel(
       title: '',
-      heading: _Heads(labels: ['Kiểu', 'Màu', 'Chuyển động', if (n.look.timed) 'Ngày giờ'], selected: _page, onPick: (i) => setState(() => _page = i)),
+      heading: PanelHeads(labels: ['Kiểu', 'Màu', 'Chuyển động', if (n.look.timed) 'Ngày giờ'], selected: _page, onPick: (i) => setState(() => _page = i)),
       onClose: widget.onClose,
       child: ListView(padding: EdgeInsets.only(top: 4, bottom: 10 + bottomGap(context)), children: switch (_page) {
         0 => [
@@ -1289,8 +1289,8 @@ class _NotePanelState extends State<NotePanel> {
 }
 
 /// Các trang của một bảng, nằm ngay ở chỗ tiêu đề.
-class _Heads extends StatelessWidget {
-  const _Heads({required this.labels, required this.selected, required this.onPick});
+class PanelHeads extends StatelessWidget {
+  const PanelHeads({super.key, required this.labels, required this.selected, required this.onPick});
   final List<String> labels;
   final int selected;
   final ValueChanged<int> onPick;

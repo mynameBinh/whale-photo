@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../pipeline.dart';
+import 'people.dart';
 import 'raster.dart';
 import 'region.dart';
 import 'spatial.dart';
@@ -43,7 +44,8 @@ int makeupColor(ParamMap p, String id) {
   return v.round() & 0xFFFFFF;
 }
 
-bool makeupOn(ParamMap p) => makeupPartList.any((m) => (p['makeup.${m.id}'] ?? 0) > 0);
+/// Có ai trong ảnh đang được trang điểm không.
+bool makeupOn(ParamMap p) => anyParam(p, 'makeup', (id, v) => v > 0 && makeupPartList.any((m) => m.id == id));
 
 /// Một nét cọ. Tọa độ 0..1 theo hai cạnh ảnh gốc, cỡ cọ theo phần của cạnh dài.
 class PaintStroke {
@@ -172,7 +174,24 @@ void applyMakeup(Planes im, FaceInfo f, ParamMap p, {List<PaintStroke> strokes =
   double y(int i) => f.v(i) * H - reg.y0;
   double amt(String id) => _p(p, 'makeup.$id') / 100;
   int style(String id) => _p(p, 'makeup.s_$id').round();
-  List<double> col(String id) => _rgb(makeupColor(p, id));
+  // Đèn vàng hay ánh xanh nhuộm cả khuôn mặt thì son phấn cũng phải ngả theo, nếu không son đỏ sẽ thành tím.
+  final tint = () {
+    final s = [0.0, 0.0, 0.0], r = math.max(1, (fs * .03).round());
+    for (final i in const [50, 280, 205, 425]) {
+      final cx = x(i).round(), cy = y(i).round();
+      for (var yy = math.max(0, cy - r); yy <= math.min(h - 1, cy + r); yy++) {
+        for (var xx = math.max(0, cx - r); xx <= math.min(w - 1, cx + r); xx++) {
+          for (var c = 0; c < 3; c++) {
+            s[c] += ch[c][yy * w + xx];
+          }
+        }
+      }
+    }
+    double off(double v, double lo, double hi) => math.pow(v < lo ? v / lo : (v > hi ? v / hi : 1), .85).clamp(.35, 1.5).toDouble();
+    final red = math.max(1e-6, s[0]);
+    return [1.0, off(s[1] / red, .64, .92), off(s[2] / red, .5, .9)];
+  }();
+  List<double> col(String id) => switch (_rgb(makeupColor(p, id))) { final v => [for (var c = 0; c < 3; c++) math.min(1, v[c] * tint[c])] };
   Float32List mask() => Float32List(n);
   void fill(Float32List m, List<int> idx, [double v = 1]) => fillFace(m, reg, f, idx, W, H, value: v);
 
@@ -507,38 +526,21 @@ void applyMakeup(Planes im, FaceInfo f, ParamMap p, {List<PaintStroke> strokes =
       }
     }
   }
+  // Tóc rủ, bàn tay, đồ vật che mặt thì giữ nguyên màu của chúng.
+  if (f.cover case final cover?) {
+    for (var yy = 0, i = 0; yy < h; yy++) {
+      for (var xx = 0; xx < w; xx++, i++) {
+        if (ch[0][i] == first[0][i] && ch[1][i] == first[1][i] && ch[2][i] == first[2][i]) continue;
+        final k = 1 - cover.at((xx + reg.x0 + .5) / W, (yy + reg.y0 + .5) / H);
+        if (k <= 0) continue;
+        for (var c = 0; c < 3; c++) {
+          ch[c][i] += (first[c][i] - ch[c][i]) * k;
+        }
+      }
+    }
+  }
   for (var c = 0; c < 3; c++) {
     reg.put(im.ch[c], W, ch[c]);
   }
 }
 
-/// "Tự động": chọn màu hợp nước da rồi trang điểm nhẹ. Da ấm nghiêng cam đất, da lạnh nghiêng hồng.
-Map<String, double> suggestMakeup(RgbaImage img, FaceInfo f) {
-  var r = 0.0, g = 0.0, b = 0.0, n = 0;
-  for (final i in const [50, 280, 205, 425, 151]) {
-    final cx = (f.u(i) * img.width).round(), cy = (f.v(i) * img.height).round();
-    for (var dy = -2; dy <= 2; dy++) {
-      for (var dx = -2; dx <= 2; dx++) {
-        final o = ((cy + dy).clamp(0, img.height - 1) * img.width + (cx + dx).clamp(0, img.width - 1)) * 4;
-        r += img.pixels[o];
-        g += img.pixels[o + 1];
-        b += img.pixels[o + 2];
-        n++;
-      }
-    }
-  }
-  r /= n * 255;
-  g /= n * 255;
-  b /= n * 255;
-  final l = .299 * r + .587 * g + .114 * b, warm = (r - b) / math.max(.1, l) > .52;
-  final deep = l < .42;
-  double c(int v) => v.toDouble();
-  return {
-    'makeup.lip': deep ? 52 : 44, 'makeup.c_lip': c(warm ? (deep ? 0xA8473C : 0xC4625A) : (deep ? 0x9A3A4A : 0xC45A6C)), 'makeup.s_lip': 2, //
-    'makeup.blush': 30, 'makeup.c_blush': c(warm ? 0xEE9A80 : 0xEC8E98), 'makeup.s_blush': 0,
-    'makeup.eye': 26, 'makeup.c_eye': c(warm ? 0xB07A5E : 0xB07C80), 'makeup.s_eye': 0,
-    'makeup.liner': 38, 'makeup.s_liner': 0,
-    'makeup.brow': 22,
-    'makeup.lash': 30, 'makeup.s_lash': 0,
-  };
-}

@@ -247,7 +247,7 @@ class Stroke {
   }
 
   /// Phần được tô; nét khoanh thì tính cả phần bên trong.
-  Float32List fill(int w, int h) {
+  Float32List fill(int w, int h, {bool close = true}) {
     final m = Float32List(w * h);
     var last = points.first;
     for (final p in points) {
@@ -258,7 +258,7 @@ class Stroke {
       }
       last = p;
     }
-    if (isLoop) fillPolygon(m, w, h, [for (final p in points) p.$1], [for (final p in points) p.$2]);
+    if (close && isLoop) fillPolygon(m, w, h, [for (final p in points) p.$1], [for (final p in points) p.$2]);
     return m;
   }
 

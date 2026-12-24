@@ -8,6 +8,9 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import '../pipeline.dart';
 import 'inpaint.dart';
 import 'select.dart';
+import 'spatial.dart' show faceOval;
+import 'face_mesh.dart';
+import 'raster.dart' show smoothstep;
 import 'vision.dart';
 
 /// Đầu vào của mô hình: tên → (dữ liệu, kích thước).
@@ -97,27 +100,118 @@ class AiModels {
     final faces = <FaceInfo>[];
     String? problem;
     try {
-      final dets = <Detection>[];
-      for (final (x, y, tw, th) in scanTiles(img.width, img.height)) {
-        final m = Affine(1, 0, 0, 1, -x.toDouble(), -y.toDouble()).then(Affine.letterbox(tw, th, 128));
-        final o = await _run('face_detector', {'input': (cropTensor(img, m, 128, signed: true), const [1, 128, 128, 3])});
-        final back = m.inverse();
-        dets.addAll(decodeSsd(o['regressors']!, o['classificators']!, _faceAnchors, 128, 6).map((d) => d.map(back)));
-      }
-      for (final d in mergeTiles(dets).take(6)) {
-        final f = await _landmarks(img, d);
-        if (f != null) faces.add(f);
-      }
+      faces.addAll(await findFaces(img));
     } catch (e) {
       problem = _short(e);
     }
-    PoseInfo? pose;
+    // Tóc rủ, tay che và màu tóc: thiếu thì trang điểm vẫn chạy như thường.
     try {
-      pose = await _pose(img);
+      for (final f in faces) {
+        final parts = await faceParts(img, f);
+        f
+          ..cover = parts.cover(f, img.width, img.height)
+          ..hair = parts.hair(img);
+      }
+    } catch (_) {}
+    var bodies = <int, PoseInfo>{};
+    try {
+      bodies = await followBodies(img, const {}, faces.asMap(), maskSide: math.max(1, img.width ~/ 4), search: true, most: 5);
+      // Người không thấy mặt: đánh số tiếp sau các khuôn mặt.
+      var n = faces.length;
+      bodies = {for (final e in bodies.entries) (e.key < 0 ? n++ : e.key): e.value};
     } catch (e) {
       problem ??= _short(e);
     }
-    return Analysis(faces: faces, pose: pose, problem: problem);
+    return Analysis(faces: faces, pose: everybody(bodies.values), bodies: bodies, problem: problem);
+  }
+
+  /// Các khuôn mặt trong ảnh. [quick]: chỉ quét cả khung và các ô vuông lớn (cho video, chạy nhiều lần).
+  Future<List<FaceInfo>> findFaces(RgbaImage img, {bool quick = false}) async {
+    final faces = <FaceInfo>[], big = math.min(img.width, img.height);
+    final dets = <Detection>[];
+    for (final (x, y, tw, th) in scanTiles(img.width, img.height)) {
+      if (quick && math.min(tw, th) < big) continue;
+      final m = Affine(1, 0, 0, 1, -x.toDouble(), -y.toDouble()).then(Affine.letterbox(tw, th, 128));
+      final o = await _run('face_detector', {'input': (cropTensor(img, m, 128, signed: true), const [1, 128, 128, 3])});
+      final back = m.inverse();
+      dets.addAll(decodeSsd(o['regressors']!, o['classificators']!, _faceAnchors, 128, 6).map((d) => d.map(back)));
+    }
+    for (final d in mergeTiles(dets).take(6)) {
+      final f = await _landmarks(img, d);
+      if (f != null) faces.add(f);
+    }
+    return faces;
+  }
+
+  /// Tìm lại khuôn mặt [last] ở hình kế tiếp, không cần dò từ đầu. Null khi mặt đã rời khung hay bị che.
+  Future<FaceInfo?> followFace(RgbaImage img, FaceInfo last, {double least = .5}) async {
+    final w = img.width, h = img.height;
+    var x0 = double.infinity, y0 = double.infinity, x1 = -double.infinity, y1 = -double.infinity;
+    for (var i = 0; i < 468; i++) {
+      x0 = math.min(x0, last.u(i) * w);
+      x1 = math.max(x1, last.u(i) * w);
+      y0 = math.min(y0, last.v(i) * h);
+      y1 = math.max(y1, last.v(i) * h);
+    }
+    if (x1 < 0 || y1 < 0 || x0 > w || y0 > h) return null;
+    final f = await _landmarksAt(img, Affine.roi((x0 + x1) / 2, (y0 + y1) / 2, math.max(x1 - x0, y1 - y0) * 1.5, math.atan2((last.v(263) - last.v(33)) * h, (last.u(263) - last.u(33)) * w), 256));
+    return f.presence > least ? f : null;
+  }
+
+  /// Tóc, da, quần áo quanh khuôn mặt [f]: để son phấn không lem lên tóc rủ hay bàn tay đang che mặt.
+  Future<FaceParts> faceParts(RgbaImage img, FaceInfo f) async {
+    final w = img.width, h = img.height, cx = (f.u(10) + f.u(152)) / 2 * w, cy = (f.v(10) + f.v(152)) / 2 * h;
+    final tall = math.sqrt(math.pow((f.u(10) - f.u(152)) * w, 2) + math.pow((f.v(10) - f.v(152)) * h, 2)), wide = math.sqrt(math.pow((f.u(454) - f.u(234)) * w, 2) + math.pow((f.v(454) - f.v(234)) * h, 2));
+    final m = Affine.roi(cx, cy, math.max(tall, wide) * 1.9, math.atan2((f.v(263) - f.v(33)) * h, (f.u(263) - f.u(33)) * w), 256);
+    final o = await _run('face_parts', {'input': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
+    return FaceParts(o['parts']!, m);
+  }
+
+  /// Trả lại bộ nhớ sau khi dò xong clip.
+  Future<void> releaseVideo() => _unload('face_parts');
+
+  /// Dáng của từng người trong khung. [last]: dáng ở hình trước, [faces]: mặt đang thấy, cùng số thứ tự.
+  /// [search]: dò thêm người quay lưng, không thấy mặt; người mới tìm ra mang số âm.
+  Future<Map<int, PoseInfo>> followBodies(RgbaImage img, Map<int, PoseInfo> last, Map<int, FaceInfo> faces, {required int maskSide, bool search = false, int most = 3}) async {
+    final w = img.width, h = img.height, out = <int, PoseInfo>{};
+    double gap(double ax, double ay, double bx, double by) => math.sqrt(math.pow((ax - bx) * w, 2) + math.pow((ay - by) * h, 2));
+    double wide(FaceInfo f) => math.max(4, gap(f.u(454), f.v(454), f.u(234), f.v(234)));
+    double span(PoseInfo p) => math.max(4, gap((p.u(11) + p.u(12)) / 2, (p.v(11) + p.v(12)) / 2, (p.u(23) + p.u(24)) / 2, (p.v(23) + p.v(24)) / 2));
+    bool taken(PoseInfo p) => out.values.any((o) => gap(o.u(0), o.v(0), p.u(0), p.v(0)) < span(o) * .3);
+    // Mặt của ai thì dáng của người đó: mũi ở hai bộ dò phải trùng chỗ.
+    bool fits(PoseInfo p, FaceInfo f) => gap(p.u(0), p.v(0), f.u(1), f.v(1)) < wide(f) * .7;
+
+    for (final e in last.entries) {
+      final roi = e.value.roi, f = faces[e.key];
+      if (roi == null || out.length >= most) continue;
+      final p = await _poseAt(img, roi, maskSide: maskSide);
+      if (p != null && !taken(p) && (f == null || fits(p, f))) out[e.key] = p;
+    }
+    var n = -1;
+    if (search && out.length < most) {
+      for (final roi in await _findBodies(img)) {
+        if (out.length >= most) break;
+        if (out.values.any((o) => gap((o.u(23) + o.u(24)) / 2, (o.v(23) + o.v(24)) / 2, roi.$1 / w, roi.$2 / h) < span(o) * .5)) continue;
+        final p = await _poseAt(img, roi, maskSide: maskSide);
+        if (p == null || taken(p)) continue;
+        final own = faces.keys.where((k) => !out.containsKey(k) && fits(p, faces[k]!)).firstOrNull;
+        out[own ?? n--] = p;
+      }
+    }
+    // Vừa lạc sang người bên cạnh thì dò lại ngay từ khuôn mặt của họ, khỏi chờ lượt tìm sau.
+    final rest = [for (final k in faces.keys) if (!out.containsKey(k) && (search || last.containsKey(k))) k]..sort((a, b) => wide(faces[b]!).compareTo(wide(faces[a]!)));
+    for (final k in rest) {
+      if (out.length >= most) break;
+      final f = faces[k]!, cx = (f.u(10) + f.u(152)) / 2 * w, cy = (f.v(10) + f.v(152)) / 2 * h;
+      final dx = (f.u(152) - f.u(10)) * w, dy = (f.v(152) - f.v(10)) * h;
+      // Hông nằm dưới giữa mặt chừng bốn lần chiều cao mặt.
+      final hx = cx + dx * .8, hy = cy + dy.abs() * 4;
+      var p = await _poseAt(img, (hx, hy, hx, hy - math.sqrt(dx * dx + dy * dy) * 4.8), maskSide: maskSide);
+      // Khung đoán từ mặt còn thô: nhìn lại một lần nữa bằng khung vừa tìm được.
+      if (p?.roi case final r?) p = await _poseAt(img, r, maskSide: maskSide) ?? p;
+      if (p != null && !taken(p) && fits(p, f)) out[k] = p;
+    }
+    return out;
   }
 
   static String _short(Object e) {
@@ -130,33 +224,40 @@ class AiModels {
     final (lx, ly) = d.kps[1];
     FaceInfo? best;
     for (final angle in [math.atan2(ly - ry, lx - rx), 0.0]) {
-      final m = Affine.roi(d.cx, d.cy, math.max(d.w, d.h) * 1.5, angle, 256);
-      final o = await _run('face_landmarks', {'input_12': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
-      final lm = o['Identity']!, pres = 1 / (1 + math.exp(-o['Identity_1']![0]));
-      final inv = m.inverse();
-      final pts = Float32List(478 * 2);
-      for (var i = 0; i < 478; i++) {
-        final (x, y) = inv.apply(lm[i * 3], lm[i * 3 + 1]);
-        pts[i * 2] = x / img.width;
-        pts[i * 2 + 1] = y / img.height;
-      }
-      final f = FaceInfo(pts, pres);
-      if (best == null || pres > best.presence) best = f;
-      if (pres > .5) break;
+      final f = await _landmarksAt(img, Affine.roi(d.cx, d.cy, math.max(d.w, d.h) * 1.5, angle, 256));
+      if (best == null || f.presence > best.presence) best = f;
+      if (f.presence > .5) break;
     }
     return best != null && best.presence > .5 ? best : null;
   }
 
-  Future<PoseInfo?> _pose(RgbaImage img) async {
+  Future<FaceInfo> _landmarksAt(RgbaImage img, Affine m) async {
+    final o = await _run('face_landmarks', {'input_12': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
+    final lm = o['Identity']!, inv = m.inverse();
+    final pts = Float32List(478 * 2);
+    for (var i = 0; i < 478; i++) {
+      final (x, y) = inv.apply(lm[i * 3], lm[i * 3 + 1]);
+      pts[i * 2] = x / img.width;
+      pts[i * 2 + 1] = y / img.height;
+    }
+    return FaceInfo(pts, 1 / (1 + math.exp(-o['Identity_1']![0])));
+  }
+
+  /// Khung quanh từng người: giữa hông và một điểm trên vòng tròn bao người.
+  Future<List<(double, double, double, double)>> _findBodies(RgbaImage img) async {
     final lb = Affine.letterbox(img.width, img.height, 224);
     final o = await _run('pose_detector', {'input_1': (cropTensor(img, lb, 224, signed: true), const [1, 224, 224, 3])});
     final keys = o.keys.toList();
     final reg = o[keys.firstWhere((k) => o[k]!.length == 2254 * 12)]!, cls = o[keys.firstWhere((k) => o[k]!.length == 2254)]!;
     final dets = decodeSsd(reg, cls, _poseAnchors, 224, 4, threshold: .5);
-    if (dets.isEmpty) return null;
-    final d = dets.first.map(lb.inverse());
-    final (x0, y0) = d.kps[0];
-    final (x1, y1) = d.kps[1];
+    final back = lb.inverse();
+    return [
+      for (final d in dets.map((d) => d.map(back))) (d.kps[0].$1, d.kps[0].$2, d.kps[1].$1, d.kps[1].$2),
+    ];
+  }
+
+  Future<PoseInfo?> _poseAt(RgbaImage img, (double, double, double, double) roi, {required int maskSide}) async {
+    final (x0, y0, x1, y1) = roi;
     final rad = math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
     final rot = math.pi / 2 - math.atan2(-(y1 - y0), x1 - x0);
     final m = Affine.roi(x0, y0, rad * 2.5, rot, 256);
@@ -175,7 +276,7 @@ class AiModels {
     // Mặt nạ người: chiếu từ khung cắt 256 về ảnh (độ phân giải 1/4).
     final segList = seg;
     final iw = img.width, ih = img.height;
-    final mw = math.max(1, iw ~/ 4), mh = math.max(1, ih ~/ 4);
+    final mw = maskSide, mh = math.max(1, (maskSide * ih / iw).round());
     final mask = await Isolate.run(() {
       final out = Float32List(mw * mh);
       for (var y = 0; y < mh; y++) {
@@ -190,7 +291,10 @@ class AiModels {
       }
       return out;
     });
-    return PoseInfo(pts, mask, mw, mh);
+    // Hai điểm phụ cuối cùng của mô hình: khung tìm cho hình kế tiếp.
+    final (ax, ay) = inv.apply(lm[33 * 5], lm[33 * 5 + 1]);
+    final (bx, by) = inv.apply(lm[34 * 5], lm[34 * 5 + 1]);
+    return PoseInfo(pts, mask, mw, mh, roi: (ax, ay, bx, by));
   }
 
   // ── Chọn vật ──
@@ -271,5 +375,79 @@ class AiModels {
       onProgress?.call(1 - work.pending.length / total);
     }
     return out;
+  }
+}
+
+/// Từng điểm quanh khuôn mặt là gì: nền, tóc, da người (tay, cổ), da mặt, quần áo, đồ vật.
+class FaceParts {
+  FaceParts(this._raw, this._m);
+  final Float32List _raw; // 256×256×6, chưa chuẩn hóa
+  final Affine _m;
+  static const _n = 256;
+
+  List<double> _at(int x, int y) {
+    final o = (y.clamp(0, _n - 1) * _n + x.clamp(0, _n - 1)) * 6, v = [for (var k = 0; k < 6; k++) math.exp(_raw[o + k])];
+    final sum = v.reduce((a, b) => a + b);
+    return [for (final a in v) a / sum];
+  }
+
+  /// Phần còn nhìn thấy (0..255) ở từng đỉnh của lưới mặt [mesh]. Null = không bị gì che.
+  Uint8List? seen(Float32List mesh) {
+    final v = Float32List(meshPoints);
+    var hidden = 0.0, lost = 0.0, face = 0.0, low = 1.0;
+    for (var i = 0; i < 468; i++) {
+      final (x, y) = _m.apply(mesh[i * 2], mesh[i * 2 + 1]);
+      final xi = x.round(), yi = y.round();
+      var p = 0.0;
+      for (final (dx, dy) in const [(0, 0), (-2, 0), (2, 0), (0, -2), (0, 2)]) {
+        final a = _at(xi + dx, yi + dy);
+        p += a[3] / 5;
+        hidden += a[1] + a[2] + a[5];
+        lost += a[0] + a[4];
+      }
+      face += p;
+      v[i] = smoothstep(.25, .6, p);
+      low = math.min(low, v[i]);
+    }
+    // Không nhận ra khuôn mặt (ngược sáng, tranh vẽ…): đừng dựa vào.
+    if (low > .9 || face / 468 < .4 && hidden < lost) return null;
+    for (final (k, i) in faceOval.indexed) {
+      v[468 + k] = v[i];
+    }
+    return Uint8List.fromList([for (final a in v) (a * 255).round()]);
+  }
+
+  /// Như [seen] nhưng cho ảnh tĩnh: cả một lưới mịn quanh mặt.
+  FaceCover? cover(FaceInfo f, int w, int h) {
+    if (seen(meshOf(f, w.toDouble(), h.toDouble())) == null) return null;
+    const side = _n ~/ 2;
+    final out = Uint8List(side * side);
+    for (var y = 0; y < side; y++) {
+      for (var x = 0; x < side; x++) {
+        final p = (_at(x * 2, y * 2)[3] + _at(x * 2 + 1, y * 2 + 1)[3]) / 2;
+        out[y * side + x] = (smoothstep(.25, .6, p) * 255).round();
+      }
+    }
+    return FaceCover(side, out, Affine(_m.a * w / 2, _m.b * h / 2, _m.c * w / 2, _m.d * h / 2, _m.tx / 2, _m.ty / 2));
+  }
+
+  /// Màu tóc trung bình, null khi không thấy tóc.
+  int? hair(RgbaImage im) {
+    final inv = _m.inverse();
+    var r = 0.0, g = 0.0, b = 0.0, n = 0;
+    for (var y = 2; y < _n; y += 4) {
+      for (var x = 2; x < _n; x += 4) {
+        if (_at(x, y)[1] < .8) continue;
+        final (u, v) = inv.apply(x + .5, y + .5);
+        final px = u.floor(), py = v.floor();
+        if (px < 0 || py < 0 || px >= im.width || py >= im.height) continue;
+        final o = (py * im.width + px) * 4;
+        r += im.pixels[o];
+        g += im.pixels[o + 1];
+        b += im.pixels[o + 2];
+        n++;
+      }
+    }
+    return n < 40 ? null : (r / n).round() << 16 | (g / n).round() << 8 | (b / n).round();
   }
 }

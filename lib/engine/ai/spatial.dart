@@ -6,6 +6,7 @@ import '../pipeline.dart';
 import 'heal.dart';
 import 'inpaint.dart';
 import 'makeup.dart';
+import 'people.dart';
 import 'raster.dart';
 import 'region.dart';
 import 'reshape.dart';
@@ -86,8 +87,8 @@ RgbaImage applyRetouch(RgbaImage src, ParamMap p, List<ErasePatch> patches, Anal
   }
   applySkin(im, p, faces, ai?.pose);
   if (makeupOn(p)) {
-    for (final f in faces) {
-      if (f.frontal(aspect)) applyMakeup(im, f, p, strokes: paints);
+    for (final (i, f) in faces.indexed) {
+      if (f.frontal(aspect)) applyMakeup(im, f, paramsFor(p, 'makeup', i), strokes: paints);
     }
   }
   applyPaint(im, paints);

@@ -200,6 +200,8 @@ abstract final class Ic {
   static const whale = IconData(0xe0c3, fontFamily: 'WhaleIcons');
   static const lasso = IconData(0xe0c4, fontFamily: 'WhaleIcons');
   static const imagePlus = IconData(0xe0c5, fontFamily: 'WhaleIcons');
+  static const selection = IconData(0xe0c6, fontFamily: 'WhaleIcons');
+  static const tilde = IconData(0xe0c7, fontFamily: 'WhaleIcons');
 
   /// Icon theo mã bộ phận của Nắn dáng.
   static const parts = <String, IconData>{
