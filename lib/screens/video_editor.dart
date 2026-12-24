@@ -587,7 +587,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     return switch (_tool) {
       _Tool.none => null,
       _Tool.layout => LayoutPanel(state: s, scene: scene, onClose: _closeTool, onPlay: _tryOut),
-      _Tool.color => ColorPanel(state: s, scene: scene, onClose: _closeTool),
+      _Tool.color => LutPanel(state: s, scene: scene, onClose: _closeTool),
       _Tool.aspect => AspectPanel(state: s, onClose: _closeTool),
       _Tool.template => _TemplateTab(onRestart: _restart, onClose: _closeTool),
       _Tool.music => MusicPanel(state: s, onChoose: _chooseMusic, onRestart: _restart, onPause: _pause, onClose: _closeTool),
@@ -653,7 +653,7 @@ class _Bar extends StatelessWidget {
       tools = [
         split,
         open(Ic.layout, 'Kiểu ghép', _Tool.layout),
-        open(Ic.palette, 'Màu', _Tool.color),
+        open(Ic.cube, 'LUT', _Tool.color),
         open(Ic.frameCorners, 'Tỉ lệ', _Tool.aspect),
         open(Ic.cardsThree, 'Mẫu', _Tool.template),
       ];

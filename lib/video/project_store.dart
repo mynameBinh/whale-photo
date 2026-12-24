@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../engine/pipeline.dart';
+
 /// Một dự án video đang làm, như hiện ở trang Video.
 class VideoProjectInfo {
   const VideoProjectInfo(this.id, this.name, this.edited, this.seconds, this.count, this.cover, this.bytes, {this.daily, this.named = true});
@@ -103,8 +105,10 @@ abstract final class VideoProjects {
   static Future<Map<String, dynamic>> read(String id) =>
       _run(() async => jsonDecode(await File('${(await folder(id)).path}/project.json').readAsString()) as Map<String, dynamic>);
 
-  static Future<void> write(String id, Map<String, dynamic> json, {Future<Uint8List?>? cover}) => _run(() async {
+  /// [lut]: LUT riêng của dự án và tên tệp cất nó, chỉ ghi lần đầu.
+  static Future<void> write(String id, Map<String, dynamic> json, {Future<Uint8List?>? cover, (String, CubeLut)? lut}) => _run(() async {
         final dir = await folder(id);
+        if (lut case (final file, final own) when !File('${dir.path}/$file').existsSync()) await _safely('${dir.path}/$file', own.fade(1).pack());
         await _safely('${dir.path}/project.json', utf8.encode(jsonEncode(json)));
         final png = await cover;
         if (png != null) await _safely('${dir.path}/cover.png', png);
@@ -149,7 +153,7 @@ abstract final class VideoProjects {
   static String absolute(Directory dir, String path) => path.startsWith('/') || path.contains(':') ? path : '${dir.path}/$path';
 
   /// Bỏ các bản chép ảnh, clip, nhạc không còn cảnh nào dùng.
-  static void clean(Directory dir, Set<String> used, {String? music}) {
+  static void clean(Directory dir, Set<String> used, {String? music, String? lut}) {
     final media = Directory('${dir.path}/media');
     if (media.existsSync()) {
       for (final f in media.listSync().whereType<File>()) {
@@ -159,7 +163,7 @@ abstract final class VideoProjects {
     final song = music == null ? null : relative(dir, music);
     for (final f in dir.listSync().whereType<File>()) {
       final n = relative(dir, f.path);
-      if (n.startsWith('music_') && n != song) f.deleteSync();
+      if (n.startsWith('music_') && n != song || n.startsWith('lut_') && n != lut) f.deleteSync();
     }
   }
 
@@ -184,7 +188,7 @@ abstract final class VideoProjects {
             }
             final m = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
             final song = (m['music'] as Map?)?['path'] as String?;
-            clean(d, {for (final x in m['items'] as List) (x as Map)['path'] as String}, music: song == null ? null : absolute(d, song));
+            clean(d, {for (final x in m['items'] as List) (x as Map)['path'] as String}, music: song == null ? null : absolute(d, song), lut: (m['lut'] as Map?)?['file'] as String?);
           } catch (_) {}
         }
       });

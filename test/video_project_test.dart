@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serene/video/effects.dart';
 import 'package:serene/video/exporter.dart';
 import 'package:serene/video/ffmpeg.dart';
+import 'package:serene/engine/pipeline.dart' show CubeLut;
+import 'package:serene/video/look.dart';
 import 'package:serene/video/media.dart';
 import 'package:serene/video/music.dart';
 import 'package:serene/video/notes.dart';
@@ -125,6 +127,14 @@ void main() {
       await runFFmpeg(['-y', '-ss', '1.0', '-i', out, '-frames:v', '1', still]);
       final (r2, _, b2) = await pixel(await decodeFrame(still));
       expect(b2, greaterThan(150));
+
+      // LUT riêng đổi xanh thành đỏ: hình trong clip lúc xem trước và lúc xuất cùng đổi, dự án mở lại vẫn còn.
+      z.setLook(VideoLook(0, own: CubeLut.parse('LUT_3D_SIZE 2\n${[for (var i = 0; i < 8; i++) '${i >> 2} ${i >> 1 & 1} ${i & 1}'].join('\n')}'), name: 'Đổi màu'));
+      await until(() => !z.preparing, what: 'áp LUT');
+      final red = await exportVideo(composerFor: (f) => z.composer(frames: f.isEmpty ? null : f), duration: z.duration, width: 360, height: 360, music: null, onProgress: (_) {});
+      await runFFmpeg(['-y', '-ss', '1.0', '-i', red, '-frames:v', '1', still]);
+      final (r3, _, b3) = await pixel(await decodeFrame(still));
+      expect(r3, greaterThan(b3 + 60));
       expect(r2, lessThan(90));
       z.dispose();
 

@@ -1332,6 +1332,15 @@ class EditorState extends ChangeNotifier {
     return true;
   }
 
+  /// Preset gói thành một bảng màu, để dùng cho video.
+  Future<CubeLut> lutOf(UserPreset p) async {
+    final x = p.extras, lut = x.lut;
+    if (lut != null && p.params.isEmpty && !p.full) return lut;
+    return _baked[p] ??= await _bakeLut(p.params, x, p.name);
+  }
+
+  final _baked = Expando<CubeLut>();
+
   /// Gộp màu đang chỉnh thành một LUT của người dùng.
   Future<void> saveLut(String name) async {
     final ph = photo;
@@ -1506,7 +1515,8 @@ class EditorState extends ChangeNotifier {
   }
 
   /// Nhập các tệp LUT .cube / preset .xmp. Trả về câu báo cho người dùng.
-  Future<String> importPresets(List<(String, Uint8List)> files) async {
+  /// [apply]: áp luôn LUT vừa nhập vào ảnh đang mở.
+  Future<String> importPresets(List<(String, Uint8List)> files, {bool apply = true}) async {
     final ok = <String>[], bad = <String>[];
     for (final (file, bytes) in files) {
       final dot = file.lastIndexOf('.');
@@ -1526,11 +1536,11 @@ class EditorState extends ChangeNotifier {
       }
     }
     if (ok.isNotEmpty) {
-      applyPreset(presets.length - 1);
+      apply ? applyPreset(presets.length - 1) : notifyListeners();
       unawaited(_savePresets());
     }
     return [
-      if (ok.length == 1) 'Đã nhập "${ok.first}"${photo == null ? '' : ' và áp vào ảnh'}.',
+      if (ok.length == 1) 'Đã nhập "${ok.first}"${photo == null || !apply ? '' : ' và áp vào ảnh'}.',
       if (ok.length > 1) 'Đã nhập ${ok.length} preset.',
       ...bad,
     ].join('\n');

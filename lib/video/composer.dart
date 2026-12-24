@@ -232,7 +232,10 @@ class VideoComposer {
   ui.Image? _imageFor(int i, double local) => frames?[i] ?? items[i].previewFrame(local, slack: _slack);
 
   /// Hình nhỏ của cảnh [s] ở giây [t] (chưa hiệu ứng, chưa chữ), cho các thẻ chọn.
-  ui.Image still(Shot s, double t, Size size) => _picture(Offset.zero & size, (c) => _shot(c, size, Offset.zero & size, s, t));
+  ui.Image still(Shot s, double t, Size size) => _picture(Offset.zero & size, (c) {
+        _ground(c, size, Offset.zero & size, s, t);
+        _shot(c, size, Offset.zero & size, s, t);
+      });
 
   Offset _focus(int i, Offset kb) => Offset((items[i].focusX + kb.dx).clamp(-1.0, 1.0), (items[i].focusY + kb.dy).clamp(-1.0, 1.0));
 
@@ -247,13 +250,20 @@ class VideoComposer {
     if (s != null) {
       final x = _crossing(t, s);
       if (x == null) {
+        _ground(c, size, content, s, t);
         _shotWithBeat(c, size, content, s, t);
       } else {
         final (prev, cur, kind, p) = x;
         final from = _contentRect(size, prev.layout), to = _contentRect(size, cur.layout);
         final area = from == to ? from : Offset.zero & size;
-        final a = _picture(area, (k) => _shotWithBeat(k, size, from, prev, t));
-        final b = _picture(area, (k) => _shotWithBeat(k, size, to, cur, t));
+        final a = _picture(area, (k) {
+          _ground(k, size, from, prev, t);
+          _shotWithBeat(k, size, from, prev, t);
+        });
+        final b = _picture(area, (k) {
+          _ground(k, size, to, cur, t);
+          _shotWithBeat(k, size, to, cur, t);
+        });
         TransitionPainter.paint(c, area, a, b, kind, p, seed: (cur.index * .618) % 1);
         a.dispose();
         b.dispose();
@@ -376,7 +386,10 @@ class VideoComposer {
     }
 
     if (lead.effect == ClipEffect.none || !EffectPainter.ready) return draw(c);
-    final im = _picture(content, draw);
+    final im = _picture(content, (k) {
+      _ground(k, size, content, s, t);
+      draw(k);
+    });
     EffectPainter.paint(c, content, im, lead.effect, local, beat, lead.effectAmount);
     im.dispose();
   }
@@ -449,11 +462,8 @@ class VideoComposer {
         final im = _imageFor(first, local);
         if (im == null) return;
         final card = s.layout == SceneLayout.card;
-        // Nền là chính ảnh ấy, nhòe hẳn đi.
         c.save();
         c.clipRect(content);
-        _blurred(c, first, im, content, 42 * u);
-        c.drawRect(content, Paint()..color = card ? const Color(0x5CFFFFFF) : const Color(0x40000000));
         final pad = card ? 26 * u : 0.0, room = card ? content.deflate(content.shortestSide * .09) : content;
         final src = Size(im.width.toDouble(), im.height.toDouble());
         final fit = applyBoxFit(BoxFit.contain, src, Size(room.width - pad * 2, room.height - pad * (card ? 5 : 2))).destination;
@@ -469,7 +479,6 @@ class VideoComposer {
         c.restore();
         _caption(c, items[first].caption, Offset(content.center.dx, card ? photo.bottom + pad * 2 : content.top + content.height * .87), content.width * .86, u, color: card ? const Color(0xFF2B2722) : null);
       case SceneLayout.polaroid:
-        _paper(c, size);
         for (var k = 0; k < s.items.length; k++) {
           if (hidden(k)) continue;
           final cap = items[s.items[k]].caption;
@@ -497,14 +506,12 @@ class VideoComposer {
       case final l when l.cells && s.items.length > 1:
         final gap = style.gap * 44 * u, area = content.deflate(gap);
         final cells = cellsOf(l, area, s.items.length, gap);
-        if (s.appear.last > 0) _under(c, content, s, local);
         for (var k = 0; k < s.items.length; k++) {
           if (hidden(k)) continue;
           final r = cells[k], im = _imageFor(s.items[k], local - s.appear[k]);
           if (im == null) continue;
           final e = enter(k, .36), round = style.corner * 64 * u;
           final (zz, pp) = _kenBurns(s.index * 4 + k, local / math.max(.01, s.length));
-          c.drawRect(r.inflate(gap), Paint()..color = style.background.withValues(alpha: e));
           c.save();
           if (l == SceneLayout.split) {
             c.clipRect(r);
@@ -553,7 +560,7 @@ class VideoComposer {
     c.saveLayer(pr, Paint()..color = Color.fromRGBO(0, 0, 0, alpha));
     _item(c, item, im, pr);
     c.restore();
-    _text(c, caption, _font('WhaleHand', fontSize: 58 * u, weight: 700, color: style.ink.withValues(alpha: alpha)), Offset(0, pr.bottom + (card.bottom - pr.bottom) / 2), maxWidth: photo);
+    _text(c, caption, _font('WhaleHand', fontSize: 58 * u, weight: 700, color: const Color(0xFF3A3632).withValues(alpha: alpha)), Offset(0, pr.bottom + (card.bottom - pr.bottom) / 2), maxWidth: photo);
     c.restore();
   }
 
@@ -594,15 +601,17 @@ class VideoComposer {
     }
   }
 
+  /// Vân giấy phủ lên màu nền: sợi tối trên nền sáng, sợi sáng trên nền tối.
   void _paper(Canvas c, Size size) {
     final g = _grain;
     if (g == null) return;
+    final dark = style.background.computeLuminance() < .18;
     c.drawRect(
         Offset.zero & size,
         Paint()
           ..shader = ImageShader(g, TileMode.repeated, TileMode.repeated, Matrix4.identity().storage)
-          ..blendMode = BlendMode.multiply
-          ..color = const Color(0x14000000));
+          ..blendMode = dark ? BlendMode.screen : BlendMode.multiply
+          ..color = dark ? const Color(0x1C000000) : const Color(0x14000000));
   }
 
   void _overlay(Canvas c, Size size, Rect content, double t, double u, SceneLayout layout) {
@@ -649,18 +658,18 @@ class VideoComposer {
           _text(c, d, _font('WhaleMono', fontSize: 44 * u, weight: 500, color: const Color(0xFFFFA040), shadows: glow), at, align: TextAlign.right);
         }
       case VideoOverlay.polaroid:
-        _title(c, size, _titleStyle('WhaleHand', 96 * u, 700, style.ink, alpha: .9), Offset(w / 2, h * .1));
+        _title(c, size, _titleStyle('WhaleHand', 96 * u, 700, _ink, alpha: .9), Offset(w / 2, h * .1));
         if (showDate) {
-          _text(c, dateStr, _font('WhaleSans', fontSize: 26 * u, weight: 600, letterSpacing: 3 * u, color: style.ink.withValues(alpha: .55)), Offset(w / 2, h * .92));
+          _text(c, dateStr, _font('WhaleSans', fontSize: 26 * u, weight: 600, letterSpacing: 3 * u, color: _ink.withValues(alpha: .55)), Offset(w / 2, h * .92));
         }
       case VideoOverlay.soft:
         final below = content.bottom + (h - content.bottom) / 2;
-        _title(c, size, _titleStyle('WhaleSerif', 46 * u, 500, style.ink, fontStyle: FontStyle.italic), Offset(w / 2, below - (showDate ? 18 * u : 0)));
-        if (showDate) _text(c, dateStr, _font('WhaleSans', fontSize: 22 * u, weight: 600, letterSpacing: 4 * u, color: style.ink.withValues(alpha: .5)), Offset(w / 2, below + 34 * u));
+        _title(c, size, _titleStyle('WhaleSerif', 46 * u, 500, _ink, fontStyle: FontStyle.italic), Offset(w / 2, below - (showDate ? 18 * u : 0)));
+        if (showDate) _text(c, dateStr, _font('WhaleSans', fontSize: 22 * u, weight: 600, letterSpacing: 4 * u, color: _ink.withValues(alpha: .5)), Offset(w / 2, below + 34 * u));
       case VideoOverlay.grid:
         final top = content.top;
-        _title(c, size, _titleStyle('WhaleSans', 64 * u, 800, style.ink), Offset(w / 2, top * .46));
-        if (showDate) _text(c, dateStr, _font('WhaleSans', fontSize: 24 * u, weight: 600, letterSpacing: 3 * u, color: style.ink.withValues(alpha: .5)), Offset(w / 2, top * .78));
+        _title(c, size, _titleStyle('WhaleSans', 64 * u, 800, _ink), Offset(w / 2, top * .46));
+        if (showDate) _text(c, dateStr, _font('WhaleSans', fontSize: 24 * u, weight: 600, letterSpacing: 3 * u, color: _ink.withValues(alpha: .5)), Offset(w / 2, top * .78));
       case VideoOverlay.beat:
         // Tiêu đề lớn đập theo 4 phách đầu, sau đó thu nhỏ xuống góc.
         final g = timeline.grid;

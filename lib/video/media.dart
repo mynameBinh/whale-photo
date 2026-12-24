@@ -3,7 +3,6 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import '../engine/filters.dart';
 import '../engine/image_io.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
@@ -11,6 +10,7 @@ import '../widgets/text_layer.dart';
 import 'chip.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
+import 'look.dart';
 import 'effects.dart';
 import 'scenes.dart';
 import 'speed.dart';
@@ -34,7 +34,8 @@ class MediaSource {
   String get path => _path;
   final bool isVideo;
 
-  int filter = -1;
+  /// Màu đang áp trên hình đã đọc. Null khi chưa đọc.
+  VideoLook? look;
   bool ready = false;
   String? error;
 
@@ -72,7 +73,7 @@ class MediaSource {
   /// Ảnh nhỏ rải đều suốt clip, cho dải phim trên timeline.
   List<ui.Image?> thumbs = const [];
 
-  bool readyFor(int filterIndex) => ready && filter == filterIndex;
+  bool readyFor(VideoLook want) => ready && look == want;
 
   /// Khung xem trước gần nhất với thời điểm [t] của clip. Tự nạp trước vài khung kế tiếp.
   /// [step]: mỗi khung hình của video đi mấy khung của clip (tốc độ).
@@ -163,22 +164,22 @@ class MediaSource {
     }
   }
 
-  /// Chuẩn bị theo bộ lọc [filterIndex]: ảnh thì giải mã + áp lọc; clip thì đọc thời lượng và khung đầu.
-  Future<void> prepare(int filterIndex) {
-    final next = _tail.catchError((_) {}).then((_) => _prepare(filterIndex));
+  /// Chuẩn bị theo màu [want]: ảnh thì giải mã + áp màu; clip thì đọc thời lượng và khung đầu.
+  Future<void> prepare(VideoLook want) {
+    final next = _tail.catchError((_) {}).then((_) => _prepare(want));
     _tail = next;
     return next;
   }
 
-  Future<void> _prepare(int filterIndex) async {
-    if (readyFor(filterIndex) || _closed) return;
+  Future<void> _prepare(VideoLook want) async {
+    if (readyFor(want) || _closed) return;
     error = null;
     try {
-      final im = isVideo ? await _openVideo(filterIndex) : await _loadPhoto(path, filterIndex);
+      final im = isVideo ? await _openVideo(want) : await _loadPhoto(path, want);
       if (_closed) return im.dispose();
       _image?.dispose();
       _image = im;
-      filter = filterIndex;
+      look = want;
       ready = true;
     } catch (e) {
       error = '$e';
@@ -186,7 +187,7 @@ class MediaSource {
     }
   }
 
-  Future<ui.Image> _openVideo(int filterIndex) async {
+  Future<ui.Image> _openVideo(VideoLook want) async {
     if (total <= 0) {
       final info = this.info = await probeMedia(path);
       if (info == null || !info.hasVideo || info.seconds <= 0) throw const FormatException('Không đọc được clip này.');
@@ -197,7 +198,7 @@ class MediaSource {
     final tmp = await videoTempDir();
     final dir = Directory('${tmp.path}/whale_clip_${DateTime.now().microsecondsSinceEpoch}');
     await dir.create(recursive: true);
-    final cube = await writeLook(dir, filterIndex);
+    final cube = await writeLook(dir, want);
     final first = await _still(tmp, 0, 720, cube);
     if (first == null) {
       dir.delete(recursive: true).ignore();
@@ -372,15 +373,6 @@ class MediaItem {
   }
 }
 
-/// Ghi bộ lọc màu thành tệp .cube cho FFmpeg. Null khi không lọc.
-Future<String?> writeLook(Directory dir, int filterIndex) async {
-  if (filterIndex <= 0) return null;
-  final f = filters[filterIndex];
-  final cube = File('${dir.path}/look.cube');
-  await cube.writeAsString(ColorPipeline(f.params, f.extras).toCube(size: 25));
-  return cube.path;
-}
-
 Future<ui.Image> decodeFrame(String path) async {
   final codec = await ui.instantiateImageCodec(await File(path).readAsBytes());
   final f = await codec.getNextFrame();
@@ -389,16 +381,16 @@ Future<ui.Image> decodeFrame(String path) async {
 }
 
 /// Đọc ảnh, xoay đúng chiều, thu về cạnh ngắn ~1200 px, áp bộ lọc.
-Future<ui.Image> _loadPhoto(String path, int filterIndex) async {
+Future<ui.Image> _loadPhoto(String path, VideoLook want) async {
   final (im, _, _) = await decodePhoto(await readPhotoBytes(path), maxSide: 2400);
-  return toUiImage(await _filtered(im, filterIndex));
+  return toUiImage(await _filtered(im, want));
 }
 
-Future<RgbaImage> _filtered(RgbaImage src, int filterIndex) => Isolate.run(() {
+Future<RgbaImage> _filtered(RgbaImage src, VideoLook want) => Isolate.run(() {
       const short = 1200;
       final s = math.min(src.width, src.height);
       final im = s > short ? shrink(src, (math.max(src.width, src.height) * short / s).round()) : src;
-      final lut = filterLut(filterIndex);
+      final lut = want.table();
       if (lut == null) return im;
       final px = im.pixels;
       for (var i = 0; i < px.length; i += 4) {

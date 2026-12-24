@@ -12,12 +12,15 @@ double _dice(int a, [int b = 0]) => math.Random(a * 7919 + b * 104729 + 17).next
 
 /// Các kiểu ghép dựng thành cảnh thiết kế: khung chéo, tường ảnh, zoom ngược, trang tạp chí...
 extension CollageScenes on VideoComposer {
-  /// Màu chữ đọc được trên nền người dùng chọn.
-  Color get _ink {
+  /// Màu chữ đọc được trên màu nền.
+  Color get _onColor {
     final a = style.ink.computeLuminance(), b = style.background.computeLuminance();
     if ((a - b).abs() > .3) return style.ink;
     return b > .4 ? const Color(0xFF1D1D1F) : const Color(0xFFFFFFFF);
   }
+
+  /// Màu chữ đặt thẳng lên nền: nền ảnh mờ luôn tối nên chữ trắng.
+  Color get _ink => style.backdrop == VideoBackdrop.blur ? const Color(0xFFFFFFFF) : _onColor;
 
   /// Chữ nằm trong bố cục. Mẫu đã có lớp chữ riêng thì thôi, để không hiện hai lần.
   String? get _headline => style.showTitle && title.trim().isNotEmpty && template.overlay == VideoOverlay.none ? title.trim() : null;
@@ -73,6 +76,89 @@ extension CollageScenes on VideoComposer {
     c.restore();
   }
 
+  // ── Nền ──
+
+  /// Nền phía sau cảnh [s], phủ cả khung.
+  void _ground(Canvas c, Size size, Rect content, Shot s, double t) {
+    final kind = style.backdropOf(s.layout), full = Offset.zero & size;
+    if (kind != VideoBackdrop.blur) return paintBackdrop(c, size, kind, null);
+    // Ảnh đã che kín khung thì khỏi làm nhòe cho tốn máy.
+    if (s.layout.covers && content == full) return;
+    final u = math.min(size.width, size.height) / 1080, local = math.max(0.0, t - s.start), live = local / math.max(.01, s.length);
+    var k = 0;
+    if (s.layout == SceneLayout.carousel) k = _stepped(s, local, .6).round().clamp(0, s.items.length - 1);
+    final im = _imageFor(s.items[k], math.max(0, local - s.appear[k]));
+    if (im == null) return;
+    final (veil, zoom) = switch (s.layout) {
+      SceneLayout.card => (const Color(0x5CFFFFFF), 1.0),
+      SceneLayout.blur => (const Color(0x40000000), 1.0),
+      SceneLayout.carousel => (const Color(0x80000000), 1.0),
+      SceneLayout.prints || SceneLayout.echo => (const Color(0x4F000000), 1.08 + .12 * live),
+      _ => (const Color(0x61000000), 1.0),
+    };
+    _blurred(c, s.items[k], im, full, 40 * u, zoom: zoom);
+    c.drawRect(full, Paint()..color = veil);
+  }
+
+  /// Vẽ một kiểu nền lên khung [size] bằng màu nền đang chọn. [photo] dùng cho kiểu ảnh mờ.
+  void paintBackdrop(Canvas c, Size size, VideoBackdrop kind, ui.Image? photo) {
+    final r = Offset.zero & size, u = r.shortestSide / 1080, base = style.background, dark = base.computeLuminance() < .18;
+    // Hoa văn cùng tông với màu nền: nền tối thì sáng lên, nền sáng thì đậm xuống.
+    final mark = dark ? const Color(0xFFFFFFFF) : Color.lerp(base, const Color(0xFF000000), .72)!;
+    if (kind != VideoBackdrop.blur) c.drawRect(r, Paint()..color = base);
+    // Thẻ mẫu nhỏ: hoa văn to lên cho nhìn ra.
+    final k = r.shortestSide < 160 ? 4.2 : 1.0;
+    switch (kind) {
+      case VideoBackdrop.plain:
+        break;
+      case VideoBackdrop.fade:
+        c.drawRect(r, Paint()..shader = ui.Gradient.linear(r.topLeft, r.bottomRight, dark ? [base, _tone(base, .07), _tone(base, .24)] : [_tone(base, .07), base, _tone(base, -.16)], const [0, .45, 1]));
+      case VideoBackdrop.glow:
+        c.drawRect(r, Paint()..color = _tone(base, dark ? 0 : -.09));
+        c.drawRect(r, Paint()..shader = ui.Gradient.radial(Offset(r.width * .5, r.height * .42), r.longestSide * .62, [_tone(base, dark ? .26 : .10), _tone(base, dark ? .08 : 0), _tone(base, dark ? 0 : -.09)], const [0, .5, 1]));
+      case VideoBackdrop.paper:
+        _paper(c, size);
+      case VideoBackdrop.lines:
+        final step = 54 * u * k, pen = Paint()
+          ..color = mark.withValues(alpha: dark ? .20 : .17)
+          ..strokeWidth = math.max(.6, 1.8 * u);
+        for (var x = step / 2; x < r.width; x += step) {
+          c.drawLine(Offset(x, 0), Offset(x, r.height), pen);
+        }
+        for (var y = step / 2; y < r.height; y += step) {
+          c.drawLine(Offset(0, y), Offset(r.width, y), pen);
+        }
+        _paper(c, size);
+      case VideoBackdrop.dots:
+        final step = 62 * u * k;
+        c.drawPoints(
+            ui.PointMode.points,
+            [
+              for (var (y, row) = (step / 2, 0); y < r.height + step; y += step * .86, row++)
+                for (var x = row.isEven ? step / 2 : 0.0; x < r.width + step; x += step) Offset(x, y),
+            ],
+            Paint()
+              ..color = mark.withValues(alpha: dark ? .20 : .18)
+              ..strokeCap = StrokeCap.round
+              ..strokeWidth = step * .26);
+      case VideoBackdrop.stripes:
+        final step = 96 * u * k, band = Paint()..color = mark.withValues(alpha: dark ? .10 : .09);
+        for (var x = -r.height; x < r.width; x += step) {
+          c.drawPath(Path()..addPolygon([Offset(x, r.height), Offset(x + step / 2, r.height), Offset(x + step / 2 + r.height, 0), Offset(x + r.height, 0)], true), band);
+        }
+      case VideoBackdrop.blur:
+        if (photo == null) return;
+        _blurred(c, 0, photo, r, 40 * u * (k > 1 ? 1.6 : 1));
+        c.drawRect(r, Paint()..color = const Color(0x40000000));
+    }
+  }
+
+  /// Màu [c] sáng lên hoặc tối đi [d], giữ sắc.
+  Color _tone(Color c, double d) {
+    final h = HSLColor.fromColor(c);
+    return h.withLightness((h.lightness + d).clamp(0.0, 1.0)).toColor();
+  }
+
   // ── Dùng chung ──
 
   void _shade(Canvas c, Path p, double u, {double depth = 1, double alpha = .34}) => c.drawPath(
@@ -80,12 +166,6 @@ extension CollageScenes on VideoComposer {
       Paint()
         ..color = Color.fromRGBO(0, 0, 0, alpha)
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, 20 * u * depth));
-
-  /// Nền là chính ảnh ấy, nhòe và tối đi.
-  void _backdrop(Canvas c, int item, ui.Image im, Rect r, double u, {double dark = .38, double zoom = 1}) {
-    _blurred(c, item, im, r, 36 * u, zoom: zoom);
-    c.drawRect(r, Paint()..color = Color.fromRGBO(0, 0, 0, dark));
-  }
 
   /// Một tấm ảnh in viền giấy, xoay quanh tâm.
   void _printed(Canvas c, int item, ui.Image im, Rect r, double u,
@@ -153,16 +233,9 @@ extension CollageScenes on VideoComposer {
 
   // ── Lưới ──
 
-  /// Ảnh đầu phủ kín khung làm nền, các ô rơi dần lên trên: khung không bao giờ trống.
-  void _under(Canvas c, Rect r, Shot s, double local) {
-    final im = local > s.appear.last + .7 ? null : _imageFor(s.items.first, local);
-    if (im != null) _item(c, s.items.first, im, r, zoom: 1.02);
-  }
-
   /// Ba dải liền nhau không khe, mỗi dải trôi một hướng.
   void _trio(Canvas c, Rect r, Shot s, double live, ui.Image? Function(int) pic, double Function(int, double) enter) {
     final n = s.items.length, tall = r.height >= r.width;
-    _under(c, r, s, live * s.length);
     for (var k = 0; k < n; k++) {
       final im = pic(k);
       if (im == null) continue;
@@ -192,7 +265,6 @@ extension CollageScenes on VideoComposer {
       return (len * k / n + skew * way, len * k / n - skew * way);
     }
 
-    _under(c, r, s, live * s.length);
     for (var k = 0; k < n; k++) {
       final im = pic(k);
       if (im == null) continue;
@@ -205,10 +277,6 @@ extension CollageScenes on VideoComposer {
       final go = way * (1 - e) * (tall ? r.width : r.height);
       c.save();
       c.translate(tall ? go : go * slope, tall ? go * slope : go);
-      c.drawPath(path, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = gap * 2
-        ..color = style.background);
       c.clipPath(path);
       final b = path.getBounds().intersect(r.inflate(gap + skew));
       final (z, p) = _kenBurns(s.index * 4 + k, live);
@@ -233,15 +301,13 @@ extension CollageScenes on VideoComposer {
     ];
     final n = s.items.length, tall = r.height >= r.width, gap = style.gap * 40 * u, head = _headline;
     final area = r.deflate(gap);
-    _under(c, r, s, live * s.length);
     for (final (i, q) in cells.indexed) {
       final f = tall ? q : Rect.fromLTRB(q.top, q.left, q.bottom, q.right);
       double edge(double v, bool start) => v <= 0 || v >= 1 ? 0 : (start ? gap / 2 : -gap / 2);
       final b = Rect.fromLTRB(area.left + area.width * f.left + edge(f.left, true), area.top + area.height * f.top + edge(f.top, true), area.left + area.width * f.right + edge(f.right, false), area.top + area.height * f.bottom + edge(f.bottom, false));
       final round = style.corner * 56 * u;
       if (i == cells.length - 1 && head != null) {
-        c.drawRect(b.inflate(gap), Paint()..color = style.background);
-        c.drawRRect(RRect.fromRectAndRadius(b, Radius.circular(round)), Paint()..color = _ink);
+        c.drawRRect(RRect.fromRectAndRadius(b, Radius.circular(round)), Paint()..color = _onColor);
         _fit(c, linesOf(head.toUpperCase(), 3), _titleStyle('WhaleCond', 100, 700, style.background), b.deflate(b.shortestSide * .13), leading: 1.16);
         continue;
       }
@@ -252,7 +318,6 @@ extension CollageScenes on VideoComposer {
       c.save();
       // Mở từ cạnh ra như cửa trập, ảnh bên trong thu lại.
       final up = i.isEven, open = Rect.fromLTRB(b.left, up ? b.bottom - b.height * e : b.top, b.right, up ? b.bottom : b.top + b.height * e);
-      if (e > 0) c.drawRect(open.inflate(gap), Paint()..color = style.background);
       c.clipRect(open);
       final (z, p) = _kenBurns(s.index * 3 + i, live);
       _item(c, s.items[i % n], im, b, zoom: z * (1 + .3 * (1 - e)) * (i >= n ? 1.35 : 1), pan: p, radius: round);
@@ -263,7 +328,6 @@ extension CollageScenes on VideoComposer {
   /// Chín ô chớp lên như chụp liên tiếp.
   void _nine(Canvas c, Rect r, Shot s, double live, double u, ui.Image? Function(int) pic, double Function(int) since) {
     final n = s.items.length, gap = style.gap * 30 * u, area = r.deflate(gap), round = style.corner * 44 * u;
-    _under(c, r, s, live * s.length);
     for (var k = 0; k < 9; k++) {
       final i = n >= 9 ? k : (k + (n % 3 == 0 ? k ~/ 3 : 0)) % n;
       final w = (area.width - gap * 2) / 3, h = (area.height - gap * 2) / 3;
@@ -271,7 +335,6 @@ extension CollageScenes on VideoComposer {
       final im = pic(i);
       if (im == null) continue;
       final a = since(i), e = _out(a / .3);
-      c.drawRect(b.inflate(gap), Paint()..color = style.background);
       final (z, p) = _kenBurns(s.index * 5 + k, live);
       _item(c, s.items[i], im, b, zoom: z * (1.22 - .22 * e), pan: p, radius: round);
       if (a < .22) c.drawRRect(RRect.fromRectAndRadius(b, Radius.circular(round)), Paint()..color = Color.fromRGBO(255, 255, 255, .85 * (1 - a / .22)));
@@ -354,8 +417,6 @@ extension CollageScenes on VideoComposer {
   /// Thẻ ảnh xoay vòng trong không gian ba chiều.
   void _carousel(Canvas c, Rect r, Shot s, double local, double u) {
     final n = s.items.length, pos = _stepped(s, local, .6), now = pos.round().clamp(0, n - 1);
-    final back = _imageFor(s.items[now], math.max(0, local - s.appear[now]));
-    if (back != null) _backdrop(c, s.items[now], back, r, u, dark: .5);
     final tall = r.height >= r.width, w = tall ? r.width * .68 : r.height * .58, h = w * (tall ? 1.42 : 1.3), round = (10 + style.corner * 60) * u;
     final order = [for (var k = 0; k < n; k++) if ((k - pos).abs() < 3.2) k]..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
     for (final k in order) {
@@ -431,7 +492,6 @@ extension CollageScenes on VideoComposer {
       Offset(.50, .09), Offset(.50, .92), Offset(.13, .36), Offset(.88, .64),
       Offset(.87, .37), Offset(.13, .63), Offset(.46, .29), Offset(.55, .72),
     ];
-    _paper(c, r.size);
     final n = s.items.length, tall = r.height >= r.width, side = math.min(r.width, r.height * 1.1) * (n <= 4 ? .50 : (n <= 8 ? .42 : .37));
     for (var k = 0; k < n; k++) {
       final im = pic(k);
@@ -445,8 +505,7 @@ extension CollageScenes on VideoComposer {
 
   /// Ảnh in viền trắng thả lên nền là ảnh nhòe, có vệt nắng.
   void _prints(Canvas c, Rect r, Shot s, double local, double live, double u, ui.Image? Function(int) pic, double Function(int, double) enter) {
-    final n = s.items.length, first = pic(0);
-    if (first != null) _backdrop(c, s.items.first, first, r, u, dark: .32, zoom: 1.1 + .12 * live);
+    final n = s.items.length;
     final spots = switch (n) {
       1 => const [(Offset(.5, .47), -.045, .70)],
       2 => const [(Offset(.38, .28), -.11, .60), (Offset(.62, .60), .07, .60)],
@@ -479,7 +538,6 @@ extension CollageScenes on VideoComposer {
 
   /// Dải ảnh chụp lấy liền nhả ra từng tấm.
   void _booth(Canvas c, Rect r, Shot s, double local, double u) {
-    _paper(c, r.size);
     final n = s.items.length, w = math.min(r.width * .46, r.height * .30), pad = w * .055, ph = (w - pad * 2) * .80, foot = w * .30, h = pad + 4 * (ph + pad) + foot;
     void strip(Offset at, double turn, int shift) {
       c.save();
@@ -513,16 +571,6 @@ extension CollageScenes on VideoComposer {
 
   /// Sổ dán: giấy ô ly, mảnh giấy xé, băng dính, nét vẽ tay.
   void _scrap(Canvas c, Rect r, Shot s, double u, ui.Image? Function(int) pic, double Function(int, double) enter) {
-    _paper(c, r.size);
-    final line = Paint()
-      ..color = _ink.withValues(alpha: .07)
-      ..strokeWidth = 1.5 * u;
-    for (var x = r.left; x < r.right; x += 54 * u) {
-      c.drawLine(Offset(x, r.top), Offset(x, r.bottom), line);
-    }
-    for (var y = r.top; y < r.bottom; y += 54 * u) {
-      c.drawLine(Offset(r.left, y), Offset(r.right, y), line);
-    }
     final n = s.items.length, tall = r.height >= r.width, head = _headline;
     final spots = switch (n) {
       1 => const [(Offset(.5, .5), -.03)],
@@ -729,7 +777,6 @@ extension CollageScenes on VideoComposer {
 
   /// Lịch tháng, ảnh bật vào từng ngày theo phách.
   void _calendar(Canvas c, Rect r, Shot s, double u, ui.Image? Function(int) pic, double Function(int, double) enter) {
-    _paper(c, r.size);
     final ink = _ink, n = s.items.length, first = DateTime(date.year, date.month), days = DateTime(date.year, date.month + 1, 0).day, lead = first.weekday - 1, rows = ((lead + days) / 7).ceil();
     final tall = r.height >= r.width, m = (tall ? r.width : r.height) * .07;
     final w = (tall ? r.width - m * 2 : r.width * .66 - m) / 7, h = math.min((tall ? r.height * .66 : r.height - m * 2.6) / rows, w * 1.62), gap = 7 * u;
@@ -775,7 +822,6 @@ extension CollageScenes on VideoComposer {
   void _echo(Canvas c, Rect r, Shot s, double local, double live, double u) {
     final i = s.items.first, im = _imageFor(i, local);
     if (im == null) return;
-    _backdrop(c, i, im, r, u, dark: .30, zoom: 1.05 + .1 * live);
     final tall = r.height >= r.width, w = tall ? r.width * .66 : r.height * .62, h = w * 1.28;
     for (final (k, (turn, size)) in const [(.16, .98), (-.10, 1.0), (.018, 1.0)].indexed) {
       final e = (local - k * .09) / .5, o = _back(e);
@@ -914,7 +960,7 @@ extension CollageScenes on VideoComposer {
         if (shown.isEmpty) break;
         final chars = shown.runes.toList(), count = ((t - .3) * 14).floor().clamp(0, chars.length), said = String.fromCharCodes(chars.take(count));
         final (at, _) = _titleAt(Offset(w / 2, h / 2), TextAlign.center, size);
-        final st = _titleStyle('WhaleMono', 58 * u, 500, _ink);
+        final st = _titleStyle('WhaleMono', 58 * u, 500, _onColor);
         final full = TextPainter(text: TextSpan(text: shown, style: st), textAlign: TextAlign.center, textDirection: TextDirection.ltr, maxLines: 2)..layout(maxWidth: w * .74);
         final tag = Rect.fromCenter(center: at, width: full.width + 140 * u, height: full.height + (showDate ? 108 : 60) * u);
         full.dispose();
@@ -922,7 +968,7 @@ extension CollageScenes on VideoComposer {
         c.drawRect(tag, Paint()..color = style.background);
         final caret = count < chars.length || (t % 1) < .5 ? '|' : ' ';
         _text(c, '$said$caret', st, at - Offset(0, showDate ? 22 * u : 0), maxWidth: w * .76);
-        if (showDate) _text(c, vnDate(date, weekday: false), _font('WhaleMono', fontSize: 25 * u, color: _ink.withValues(alpha: .6)), Offset(at.dx, tag.bottom - 38 * u));
+        if (showDate) _text(c, vnDate(date, weekday: false), _font('WhaleMono', fontSize: 25 * u, color: _onColor.withValues(alpha: .6)), Offset(at.dx, tag.bottom - 38 * u));
       case VideoOverlay.stamp:
         // Tên năm nhỏ ở trên suốt video, dấu ngày cam ở góc.
         if (style.grain > 0) _grainLayer(c, size, t, style.grain);

@@ -8,7 +8,27 @@ export 'scenes.dart' show SceneLayout, LayoutGroup;
 export 'transitions.dart' show VideoTransition;
 
 /// Lớp trang trí trên cùng của mẫu.
-enum VideoOverlay { none, vlog, film, polaroid, soft, grid, beat, recap, cover, script, stomp, typed, stamp }
+enum VideoOverlay {
+  none, vlog, film, polaroid, soft, grid, beat, recap, cover, script, stomp, typed, stamp;
+
+  /// Chừa lề hoặc có nhãn dùng màu nền, nên nền luôn thấy được.
+  bool get roomy => const {soft, grid, typed}.contains(this);
+}
+
+/// Kiểu nền phía sau các ô ảnh. Tên được lưu trong dự án: đừng đổi.
+enum VideoBackdrop {
+  plain('Trơn'),
+  fade('Chuyển màu'),
+  glow('Vầng sáng'),
+  paper('Giấy'),
+  lines('Ô ly'),
+  dots('Chấm bi'),
+  stripes('Sọc'),
+  blur('Ảnh mờ');
+
+  const VideoBackdrop(this.label);
+  final String label;
+}
 
 /// Nhóm mẫu trong bảng chọn.
 enum TemplateGroup {
@@ -55,6 +75,7 @@ class VideoTemplate {
     this.flash = false,
     this.grain = 0,
     this.background = const Color(0xFF000000),
+    this.backdrop,
     this.ink = const Color(0xFFFFFFFF),
     this.title = '',
     this.thumbColors = const [Color(0xFF6E8FB5), Color(0xFF1E2A3A)],
@@ -79,6 +100,9 @@ class VideoTemplate {
   final double kenBurns, grain;
   final bool punch, flash;
   final Color background, ink;
+
+  /// Kiểu nền riêng của mẫu. Null = theo từng kiểu ghép.
+  final VideoBackdrop? backdrop;
   final List<Color> thumbColors;
 }
 
@@ -265,6 +289,7 @@ const videoTemplates = [
     tagline: 'Thẻ ảnh xoay ba chiều',
     group: TemplateGroup.hot,
     layout: SceneLayout.carousel,
+    backdrop: VideoBackdrop.blur,
     transition: VideoTransition.blur,
     beatsPerShot: 2,
     overlay: VideoOverlay.none,
@@ -353,6 +378,7 @@ const videoTemplates = [
     tagline: 'Ảnh in viền trắng, vệt nắng, chữ viết tay',
     group: TemplateGroup.film,
     layout: SceneLayout.prints,
+    backdrop: VideoBackdrop.blur,
     transition: VideoTransition.burn,
     beatsPerShot: 4,
     overlay: VideoOverlay.script,
@@ -368,6 +394,7 @@ const videoTemplates = [
     tagline: 'Một ảnh trong ba khung phim xếp lệch',
     group: TemplateGroup.film,
     layout: SceneLayout.echo,
+    backdrop: VideoBackdrop.blur,
     transition: VideoTransition.flicker,
     beatsPerShot: 2,
     overlay: VideoOverlay.script,
@@ -511,13 +538,24 @@ const videoInkColors = [
 
 const videoBackgrounds = [
   Color(0xFF000000),
-  Color(0xFF141210),
   Color(0xFFFFFFFF),
+  Color(0xFF141210),
+  Color(0xFF2B2D33),
   Color(0xFFFAF8F5),
   Color(0xFFF3EDE2),
+  Color(0xFFE4D3BE),
   Color(0xFFFDE2E4),
-  Color(0xFFDDEBF7),
+  Color(0xFFF2A7B4),
+  Color(0xFFE2725B),
+  Color(0xFFF3C969),
   Color(0xFFE3F1E1),
+  Color(0xFF8FA98A),
+  Color(0xFF1F3D34),
+  Color(0xFFDDEBF7),
+  Color(0xFF7FA6CC),
+  Color(0xFF1D2F4E),
+  Color(0xFFCFC3E6),
+  Color(0xFF5B2A3C),
 ];
 
 /// Phần người dùng chỉnh trong mẫu. Mặc định lấy từ mẫu; đổi mẫu thì về lại mặc định của mẫu mới.
@@ -528,6 +566,7 @@ class VideoStyle {
         flash = t.flash,
         punch = t.punch,
         background = t.background,
+        backdrop = t.backdrop,
         ink = t.ink,
         gap = t.gap,
         corner = t.corner;
@@ -544,6 +583,19 @@ class VideoStyle {
   double kenBurns, grain;
   bool flash, punch;
   Color background, ink;
+
+  /// Kiểu nền người dùng (hoặc mẫu) chọn. Null = theo từng kiểu ghép.
+  VideoBackdrop? backdrop;
+
+  /// Nền dùng cho cảnh ghép kiểu [l]. Chưa chọn gì thì các kiểu ghép đều nằm trên màu trơn.
+  VideoBackdrop backdropOf(SceneLayout l) =>
+      backdrop ??
+      switch (l) {
+        SceneLayout.blur || SceneLayout.card => VideoBackdrop.blur,
+        SceneLayout.polaroid || SceneLayout.scatter || SceneLayout.booth || SceneLayout.calendar => VideoBackdrop.paper,
+        SceneLayout.scrap => VideoBackdrop.lines,
+        _ => VideoBackdrop.plain,
+      };
 
   /// Khoảng cách và góc bo giữa các ô (cảnh ghép nhiều ảnh), 0..1.
   double gap, corner;
@@ -565,6 +617,7 @@ class VideoStyle {
         'flash': flash,
         'punch': punch,
         'background': background.toARGB32(),
+        'backdrop': backdrop?.name,
         'gap': gap,
         'corner': corner,
         'stagger': stagger,
@@ -587,5 +640,6 @@ class VideoStyle {
     corner = (m['corner'] as num?)?.toDouble() ?? corner;
     stagger = m['stagger'] as bool? ?? stagger;
     if (m['background'] case final int v) background = Color(v);
+    if (m.containsKey('backdrop')) backdrop = VideoBackdrop.values.asNameMap()[m['backdrop']];
   }
 }

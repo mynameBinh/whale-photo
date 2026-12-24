@@ -87,6 +87,75 @@ final filters = <FilterDef>[
       curve: const [[0, .07], [.5, .5], [1, .96]], grading: const [[350, 16], [0, 0], [48, 14]], mixer: _mix({3: [16, -14, -4]})),
 ];
 
+/// Từ khóa để tìm LUT: màu, cảnh hợp, tên tiếng Anh hay gọi.
+const _lutWords = {
+  'Gốc': 'original none bỏ màu',
+  'Trong trẻo': 'tươi sáng sạch nhẹ ban ngày clean bright fresh',
+  'Ấm nắng': 'vàng nắng mùa hè biển ngoài trời warm sunny summer',
+  'Lạnh trong': 'xanh lạnh mùa đông tuyết trời cool cold winter',
+  'Xanh mướt': 'xanh lá cây cỏ rừng núi thiên nhiên green nature forest',
+  'Kodak': 'vàng ấm phim cũ máy film portra gold du lịch',
+  'Fuji': 'xanh lá phim cũ máy film fujifilm du lịch',
+  'Cổ điển': 'phim cũ xưa retro vintage classic',
+  'Bạc màu': 'phim cũ phai nhạt xưa faded matte retro vintage',
+  'Hàn Quốc': 'sáng da trắng nhẹ quán cà phê cafe korea korean',
+  'Nhật Bản': 'sáng nhạt mờ nhẹ japan japanese airy',
+  'Hồng đào': 'hồng ngọt da đáng yêu pink peach con gái',
+  'Sữa': 'trắng kem nhạt mịn em bé milky cream soft',
+  'Hoàng hôn': 'cam tím chiều nắng ấm biển sunset golden hour',
+  'Cam lam': 'cam xanh phim du lịch teal orange',
+  'Rêu': 'xanh lá tối trầm rừng buồn moody dark green moss',
+  'Đêm xanh': 'xanh lạnh tối đêm thành phố night blue',
+  'Đen trắng': 'trắng đen black white bw mono',
+  'Film đen trắng': 'trắng đen tương phản black white bw mono noir phim cũ',
+  'Nâu xưa': 'nâu cũ ấm sepia brown vintage cà phê',
+  'Bom tấn': 'phim rạp cam xanh hành động teal orange cinematic blockbuster hollywood',
+  'Phim lạnh': 'xanh lạnh buồn mưa cinematic cold blue',
+  'Bạc phim': 'bạc tương phản mạnh xám bleach bypass cinematic silver',
+  'Hoài niệm': 'vàng ấm xưa cũ ký ức nostalgia retro vintage cinematic',
+  'Phố đèn': 'tím hồng đêm neon thành phố cyberpunk night city cinematic',
+  'Da trong': 'da trắng sáng mịn chân dung selfie skin bright portrait',
+  'Da ấm': 'da nâu khỏe chân dung selfie nắng skin warm portrait tan',
+  'Tạp chí': 'thời trang sang studio chân dung fashion editorial magazine portrait',
+  'Âm bản ấm': 'phim cũ vàng ấm máy film portra negative đồ ăn món cà phê',
+  'Phim ngả đỏ': 'đỏ hồng phim cũ máy film red cinestill retro',
+};
+
+/// Gợi ý khi chưa gõ gì.
+const lutHints = ['Ấm', 'Lạnh', 'Chân dung', 'Phim cũ', 'Biển', 'Thành phố', 'Cà phê', 'Đen trắng'];
+
+String lutWords(int i) => '${filters[i].name} ${filters[i].group} ${_lutWords[filters[i].name] ?? ''}';
+
+const _marks = {
+  'a': 'àáảãạăằắẳẵặâầấẩẫậ', 'e': 'èéẻẽẹêềếểễệ', 'i': 'ìíỉĩị', 'o': 'òóỏõọôồốổỗộơờớởỡợ', //
+  'u': 'ùúủũụưừứửữự', 'y': 'ỳýỷỹỵ', 'd': 'đ',
+};
+final _plain = {for (final e in _marks.entries) for (final r in e.value.runes) r: e.key};
+
+/// Chữ thường, bỏ dấu tiếng Việt (cả dấu gõ rời kiểu tổ hợp).
+String plainText(String s) => [
+      for (final r in s.toLowerCase().runes)
+        if (r < 0x300 || r > 0x36F) _plain[r] ?? String.fromCharCode(r),
+    ].join();
+
+/// Độ khớp của [query] với một LUT, càng lớn càng hợp; 0 là không khớp.
+/// Gõ có dấu hay không dấu đều được, gõ nửa chữ cũng ra.
+int lutScore(String query, String name, String words) {
+  final gap = RegExp(r'[^\p{L}\p{N}\p{M}]+', unicode: true);
+  final q = [for (final w in query.toLowerCase().split(gap)) if (w.isNotEmpty) w];
+  if (q.isEmpty) return 1;
+  final raw = ' ${words.toLowerCase().split(gap).join(' ')} ', bare = plainText(raw);
+  final title = ' ${name.toLowerCase().split(gap).join(' ')} ', plainTitle = plainText(title);
+  final all = plainText(q.join(' '));
+  if (!q.every((w) => bare.contains(' ${plainText(w)}'))) return 0;
+  var n = 1;
+  if (bare.contains(' $all')) n += 2; // cả cụm đứng liền nhau
+  if (raw.contains(' ${q.join(' ')}')) n += 3; // đúng cả dấu
+  if (plainTitle.contains(' $all')) n += 2;
+  if (title.contains(' ${q.join(' ')}')) n += 4;
+  return n;
+}
+
 final _baked = <int, CubeLut>{};
 
 /// LUT của bộ lọc [i] (nướng một lần rồi giữ lại).

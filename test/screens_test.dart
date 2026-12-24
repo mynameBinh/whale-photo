@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:serene/engine/filters.dart' show filters;
 import 'package:serene/model/tools.dart';
 import 'package:serene/screens/desktop_editor.dart';
 import 'package:serene/screens/home_screen.dart';
@@ -202,6 +203,31 @@ void main() {
       await t.pump(const Duration(milliseconds: 400));
       await shoot(t, 'lut_$g');
     }
+    // Tìm LUT: gõ không dấu, có bàn phím che nửa dưới, bấm là dùng ngay.
+    await t.tap(find.byTooltip('Tìm LUT'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await shoot(t, 'lut_tim');
+    await t.enterText(find.byType(TextField), 'teal');
+    t.view.viewInsets = FakeViewPadding(bottom: 336 * t.view.devicePixelRatio);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.descendant(of: find.byType(GridView), matching: find.text('Cam lam')), findsOneWidget);
+    expect(find.descendant(of: find.byType(GridView), matching: find.text('Sữa')), findsNothing);
+    await shoot(t, 'lut_tim_go');
+    await t.enterText(find.byType(TextField), 'khong co dau');
+    await t.pump();
+    expect(find.textContaining('Không có LUT nào'), findsOneWidget);
+    await shoot(t, 'lut_tim_trong');
+    await t.enterText(find.byType(TextField), 'pho den');
+    await t.pump();
+    await t.tap(find.descendant(of: find.byType(GridView), matching: find.text('Phố đèn')));
+    t.view.resetViewInsets();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    await waitFor(t, () => !s.busy);
+    expect(filters[s.filterIndex].name, 'Phố đèn');
+    expect(find.byType(GridView), findsNothing);
+    await shoot(t, 'lut_tim_xong');
     // Tệp LUT ghi ở nền: xen kẽ giờ thật, giờ giả tới khi xong.
     for (var i = 0; i < 40; i++) {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
@@ -567,11 +593,11 @@ void main() {
       // Chữ, hiệu ứng, nhạc nằm trong timeline nên không có ở thanh dưới; Mẫu đứng cuối.
       expect(find.text('Hiệu ứng'), findsNothing);
       expect(t.getCenter(find.text('Mẫu')).dx, greaterThan(t.getCenter(find.text('Tỉ lệ')).dx));
-      for (final tab in ['Kiểu ghép', 'Màu', 'Tỉ lệ', 'Mẫu']) {
+      for (final tab in ['Kiểu ghép', 'LUT', 'Tỉ lệ', 'Mẫu']) {
         await t.tap(find.text(tab).last);
         await t.pump(const Duration(milliseconds: 1300));
-        // Ô xem trước bộ màu phải hiện hình thật.
-        if (tab == 'Màu') await waitFor(t, () => t.widgetList(find.descendant(of: find.byType(ColorPanel), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null))).length >= 4);
+        // Ô xem trước LUT phải hiện hình thật.
+        if (tab == 'LUT') await waitFor(t, () => t.widgetList(find.descendant(of: find.byType(LutPanel), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null))).length >= 3);
         await shoot(t, 'video_$tab$tag');
         // Từng nhóm kiểu ghép, nhóm mẫu đều mở được; bấm vào thì dùng ngay cho video.
         final groups = switch (tab) { 'Kiểu ghép' => [for (final g in LayoutGroup.values) g.label], 'Mẫu' => [for (final g in TemplateGroup.values) g.label], _ => const <String>[] };
@@ -581,6 +607,33 @@ void main() {
           await t.pump(const Duration(milliseconds: 900));
           expect(t.takeException(), isNull, reason: '$tab $g$tag');
           await shoot(t, 'video_${tab}_$g$tag');
+        }
+        if (tab == 'Kiểu ghép') {
+          // Phần nền nằm dưới các kiểu ghép: chọn kiểu nền, màu nền, rồi hoàn tác.
+          final v = Provider.of<VideoState>(t.element(find.byType(LiveStrip<SceneLayout>)), listen: false);
+          v.setLayout(SceneLayout.grid);
+          await t.pump(const Duration(milliseconds: 300));
+          final list = find.descendant(of: find.byType(LayoutPanel), matching: find.byType(Scrollable)).first;
+          await t.scrollUntilVisible(find.bySemanticsLabel('Màu khác'), 60, scrollable: list);
+          await shoot(t, 'video_nen$tag');
+          await t.scrollUntilVisible(find.byType(LiveStrip<VideoBackdrop>), -60, scrollable: list);
+          await shoot(t, 'video_kieunen$tag');
+          await t.dragUntilVisible(find.bySemanticsLabel('Chấm bi'), find.byType(LiveStrip<VideoBackdrop>), Offset(tag == '_pc' ? 0 : -60, 0));
+          await t.pump(const Duration(milliseconds: 100));
+          await t.tap(find.bySemanticsLabel('Chấm bi'));
+          await t.pump(const Duration(milliseconds: 100));
+          expect(v.style.backdrop, VideoBackdrop.dots);
+          await t.scrollUntilVisible(find.bySemanticsLabel('Màu fde2e4'), 60, scrollable: list);
+          await t.ensureVisible(find.bySemanticsLabel('Màu fde2e4'));
+          await t.pump(const Duration(milliseconds: 100));
+          await t.tap(find.bySemanticsLabel('Màu fde2e4'));
+          await t.pump(const Duration(milliseconds: 100));
+          expect(v.style.background, const Color(0xFFFDE2E4));
+          await shoot(t, 'video_nen_chon$tag');
+          v.undo();
+          v.undo();
+          expect((v.style.backdrop, v.style.background), (null, const Color(0xFF000000)));
+          await t.pump(const Duration(milliseconds: 100));
         }
         if (tab == 'Mẫu') {
           final v = Provider.of<VideoState>(t.element(find.byType(LiveStrip<VideoTemplate>)), listen: false);
@@ -607,6 +660,66 @@ void main() {
         await shoot(t, 'video_chonchu$tag');
       }
     }
+    await close(t, s);
+    FlutterError.onError = report;
+  });
+
+  testWidgets('tab LUT của video: tìm, độ đậm, LUT của tôi, lưu rồi mở lại', (t) async {
+    final report = FlutterError.onError!;
+    quietPlayer(t);
+    final s = await state(t);
+    await t.runAsync(() => s.importPresets([('Trưa hè.cube', Uint8List.fromList('LUT_3D_SIZE 2\n${List.generate(8, (i) => '${(i & 1) * .95} ${(i >> 1 & 1) * .85} ${(i >> 2) * .7}').join('\n')}'.codeUnits))], apply: false));
+    await show(t, s, VideoEditorScreen(key: UniqueKey(), paths: [s.photos[0].path, s.photos[1].path], templateId: 'cut'), small);
+    await waitFor(t, () => t.any(find.textContaining('tự lưu')));
+    final v = Provider.of<VideoState>(t.element(find.byType(VideoTimeline)), listen: false);
+    await t.tap(find.text('LUT'));
+    await t.pump(const Duration(milliseconds: 400));
+    await waitFor(t, () => t.widgetList(find.descendant(of: find.byType(LutPanel), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null))).length >= 3);
+    await t.tap(find.byTooltip('Tìm LUT'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.enterText(find.byType(TextField), 'hoang hon');
+    await t.pump();
+    await shoot(t, 'vlut_tim');
+    await t.tap(find.descendant(of: find.byType(GridView), matching: find.text('Hoàng hôn')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(filters[v.look.filter].name, 'Hoàng hôn');
+    await waitFor(t, () => !v.preparing && v.items.every((m) => m.source.look == v.look));
+    await shoot(t, 'vlut_chon');
+    // Kéo độ đậm: thả tay mới áp.
+    await t.drag(find.descendant(of: find.bySemanticsLabel('Độ đậm LUT'), matching: find.byType(Slider)), const Offset(-90, 0));
+    await t.pump();
+    expect(v.look.amount, inExclusiveRange(0, 1));
+    final amount = v.look.amount;
+    // LUT nhập từ ngoài dùng chung với phần chỉnh ảnh.
+    await t.ensureVisible(find.text('Của tôi'));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.tap(find.text('Của tôi'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.text('Trưa hè'));
+    await waitFor(t, () => v.look.own != null && !v.preparing);
+    expect((v.look.name, v.look.amount), ('Trưa hè', amount));
+    expect(find.byTooltip('Xóa LUT này'), findsOneWidget);
+    await shoot(t, 'vlut_cuatoi');
+    v.undo();
+    expect(v.look.own, isNull);
+    v.redo();
+    expect(v.look.own, isNotNull);
+    await waitFor(t, () => !v.preparing);
+    await t.runAsync(() async {
+      VideoProjects.reset();
+      await v.save();
+      VideoProjects.reset();
+      final again = VideoState();
+      await again.open(v.id!);
+      expect(again.look.own!.sameAs(v.look.own!), isTrue);
+      expect((again.look.name, again.look.amount, again.items.length), ('Trưa hè', amount, 2));
+      expect(again.items.first.source.look, again.look);
+      again.dispose();
+    });
+    await t.pump(const Duration(milliseconds: 400));
     await close(t, s);
     FlutterError.onError = report;
   });

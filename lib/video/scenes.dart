@@ -56,6 +56,9 @@ enum SceneLayout {
   /// Khung chia thành các ô kề nhau.
   bool get cells => const {split, rows3, hero, grid, six}.contains(this);
 
+  /// Ảnh phủ kín khung, không thấy nền phía sau.
+  bool get covers => const {full, inset, zoomout, wall, before, slices}.contains(this);
+
   /// Cảnh dựng riêng trong collage.dart.
   bool get designed => index >= echo.index;
 

@@ -406,6 +406,63 @@ class CubeLut {
     return CubeLut(n, out, title: title);
   }
 
+  /// Bảng mới đậm nhạt theo [amount] (0..1), không quá [most] nút mỗi cạnh.
+  CubeLut fade(double amount, {int most = 33}) {
+    if (amount >= 1 && size <= most) return this;
+    final n = math.min(size, most), out = Float32List(n * n * n * 3), c = Float64List(3);
+    var o = 0;
+    for (var b = 0; b < n; b++) {
+      for (var g = 0; g < n; g++) {
+        for (var r = 0; r < n; r++) {
+          c
+            ..[0] = r / (n - 1)
+            ..[1] = g / (n - 1)
+            ..[2] = b / (n - 1);
+          mixInto(c, amount);
+          out[o++] = c[0];
+          out[o++] = c[1];
+          out[o++] = c[2];
+        }
+      }
+    }
+    return CubeLut(n, out, title: title);
+  }
+
+  /// Viết thành tệp .cube.
+  String toText() {
+    final b = StringBuffer('LUT_3D_SIZE $size\n');
+    for (var i = 0; i < data.length; i += 3) {
+      b.writeln('${data[i].toStringAsFixed(5)} ${data[i + 1].toStringAsFixed(5)} ${data[i + 2].toStringAsFixed(5)}');
+    }
+    return b.toString();
+  }
+
+  /// Gói gọn 16 bit mỗi màu, để cất theo dự án.
+  Uint8List pack() {
+    final n = Uint16List(data.length + 1)..[0] = size;
+    for (var i = 0; i < data.length; i++) {
+      n[i + 1] = (data[i].clamp(0.0, 1.0) * 65535).round();
+    }
+    return n.buffer.asUint8List();
+  }
+
+  static CubeLut? unpack(Uint8List b, {String title = ''}) {
+    if (b.length < 2 || b.length.isOdd) return null;
+    final n = Uint8List.fromList(b).buffer.asUint16List(), k = n[0];
+    if (k < 2 || k > 129 || n.length != k * k * k * 3 + 1) return null;
+    return CubeLut(k, Float32List.fromList([for (var i = 1; i < n.length; i++) n[i] / 65535]), title: title);
+  }
+
+  /// Cùng một bảng màu, dù là hai bản đọc từ hai tệp.
+  bool sameAs(CubeLut o) {
+    if (identical(this, o)) return true;
+    if (size != o.size) return false;
+    for (var i = 0; i < data.length; i += 37) {
+      if ((data[i].clamp(0.0, 1.0) - o.data[i].clamp(0.0, 1.0)).abs() > 1e-4) return false;
+    }
+    return true;
+  }
+
   List<double> apply(double r, double g, double b) {
     final c = Float64List(3)
       ..[0] = r

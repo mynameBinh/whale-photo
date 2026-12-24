@@ -5,13 +5,17 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../engine/filters.dart';
+import '../engine/image_io.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
+import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import '../video/composer.dart';
 import '../video/effects.dart';
+import '../video/look.dart';
 import '../video/media.dart';
 import '../video/music.dart';
 import '../video/notes.dart';
@@ -22,6 +26,8 @@ import '../video/transitions.dart';
 import '../video/video_state.dart';
 import 'color_pick.dart';
 import 'common.dart';
+import 'lut_strip.dart';
+import 'preset_panel.dart' show importLutFile;
 import 'video_timeline.dart';
 import 'ic.dart';
 
@@ -146,7 +152,7 @@ class GroupTabs<T> extends StatelessWidget {
 
 /// Dải thẻ cuộn ngang, mỗi thẻ tự chạy cho xem trước. [paint] nhận giây trôi của vòng xem trước.
 class LiveStrip<T> extends StatefulWidget {
-  const LiveStrip({super.key, required this.values, required this.selected, required this.label, required this.paint, required this.onTap, this.size = const Size(68, 90), this.repaint});
+  const LiveStrip({super.key, required this.values, required this.selected, required this.label, required this.paint, required this.onTap, this.size = const Size(68, 90), this.repaint, this.still = false});
   final List<T> values;
   final T? selected;
   final String Function(T v) label;
@@ -154,6 +160,9 @@ class LiveStrip<T> extends StatefulWidget {
   final ValueChanged<T> onTap;
   final Size size;
   final Listenable? repaint;
+
+  /// Thẻ đứng yên, không cần đồng hồ.
+  final bool still;
 
   @override
   State<LiveStrip<T>> createState() => _LiveStripState<T>();
@@ -177,7 +186,7 @@ class _LiveStripState<T> extends State<LiveStrip<T>> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final still = MediaQuery.disableAnimationsOf(context);
+    final still = widget.still || MediaQuery.disableAnimationsOf(context);
     final on = !still && TickerMode.valuesOf(context).enabled;
     if (!on) _timer?.cancel();
     if (still) _t.value = .8;
@@ -566,6 +575,8 @@ class _LayoutPanelState extends State<LayoutPanel> {
           },
           onTap: (l) {
             s.setLayout(l, scene: _all ? null : lead);
+            // "Nền mờ" là chọn nền ảnh mờ: nền riêng chọn trước đó nhường lại.
+            if (l == SceneLayout.blur && s.style.backdrop != null) s.editStyle((x) => x.backdrop = null);
             play();
           },
         ),
@@ -580,6 +591,7 @@ class _LayoutPanelState extends State<LayoutPanel> {
               _SmallButton('Tách thành từng cảnh', () => s.unjoin(lead)),
             ]),
           ),
+        if (s.timeline.shots.any((x) => !x.layout.covers) || s.template.overlay.roomy) ..._backdrop(s, shot, tk),
         if (many) ...[
           _SliderRow(label: 'Khoảng cách', value: s.style.gap, text: '${(s.style.gap * 100).round()}', onChanged: (v) => s.editStyle((x) => x.gap = v)),
           _SliderRow(label: 'Bo góc', value: s.style.corner, text: '${(s.style.corner * 100).round()}', onChanged: (v) => s.editStyle((x) => x.corner = v)),
@@ -588,20 +600,56 @@ class _LayoutPanelState extends State<LayoutPanel> {
             play();
           }),
         ],
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-          child: Row(children: [
-            SizedBox(width: 44, child: Text('Nền', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: tk.text))),
-            Expanded(
-              child: Wrap(spacing: 7, runSpacing: 7, children: [
-                for (final c in videoBackgrounds) ColorDot(color: c, selected: s.style.background == c, onTap: () => s.editStyle((x) => x.background = c)),
-              ]),
-            ),
-          ]),
-        ),
       ]),
     );
   }
+
+  /// Chọn nền phía sau các ô: kiểu nền rồi màu nền.
+  List<Widget> _backdrop(VideoState s, Shot shot, SereneTokens tk) {
+    final kind = s.style.backdropOf(shot.layout), ink = s.style.background.toARGB32() & 0xFFFFFF;
+    final lead = s.items[shot.items.first], blur = kind == VideoBackdrop.blur;
+    // Chọn màu khi đang dùng nền ảnh mờ là muốn đổi sang nền màu.
+    void paint(int c) => s.editStyle((x) {
+          x.background = Color(0xFF000000 | c);
+          if (blur) x.backdrop = VideoBackdrop.plain;
+        }, key: 'background');
+    Widget name(String t) => Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8), child: Text(t, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: tk.text)));
+    return [
+      name('Kiểu nền'),
+      LiveStrip<VideoBackdrop>(
+        values: VideoBackdrop.values,
+        selected: kind,
+        label: (b) => b.label,
+        size: const Size(58, 58),
+        repaint: s.repaint,
+        still: true,
+        paint: (c, size, b, _) => _backdropSample(s, b, lead).paintBackdrop(c, size, b, lead.cover),
+        onTap: (b) => s.editStyle((x) => x.backdrop = b, key: 'backdrop'),
+      ),
+      name('Màu nền'),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: SwatchRow(
+          colors: [for (final c in videoBackgrounds) c.toARGB32() & 0xFFFFFF],
+          selected: blur ? null : ink,
+          onPick: paint,
+          onCustom: (c, _) => paint(c),
+        ),
+      ),
+      const SizedBox(height: 4),
+    ];
+  }
+
+  static VideoComposer _backdropSample(VideoState s, VideoBackdrop b, MediaItem lead) => VideoComposer(
+        template: videoTemplates.first,
+        transition: VideoTransition.cut,
+        timeline: Timeline(const [], BeatGrid.even(1)),
+        items: [lead],
+        title: '',
+        date: s.date,
+        style: s.style,
+      );
 
   static VideoComposer _sample(VideoState s, SceneLayout l, int from) {
     final n = math.min(l.most, l.designed ? 9 : 5);
@@ -614,7 +662,8 @@ class _LayoutPanelState extends State<LayoutPanel> {
       items: items,
       title: '',
       date: s.date,
-      style: s.style,
+      // Thẻ "Nền mờ" luôn cho thấy nền mờ, dù video đang dùng nền khác.
+      style: l == SceneLayout.blur ? (VideoStyle.of(videoTemplates.first)..readJson(s.style.toJson())..backdrop = null) : s.style,
       showDate: false,
       frames: {
         for (final (k, m) in items.indexed) if (m.cover case final im?) k: im,
@@ -667,23 +716,31 @@ class ColorDot extends StatelessWidget {
   }
 }
 
-// ───────────────────────── Màu, tỉ lệ ─────────────────────────
+// ───────────────────────── LUT, tỉ lệ ─────────────────────────
 
 // Hàm rời, không phải closure: closure trong State kéo theo cả màn hình nên không gửi sang luồng khác được.
 List<RgbaImage> _filterThumbs(RgbaImage im) => filterThumbs(im, edge: 150);
 
-class ColorPanel extends StatefulWidget {
-  const ColorPanel({super.key, required this.state, required this.scene, required this.onClose});
+/// LUT cho cả video: cùng bộ LUT và "Của tôi" với phần chỉnh ảnh.
+class LutPanel extends StatefulWidget {
+  const LutPanel({super.key, required this.state, required this.scene, required this.onClose});
   final VideoState state;
   final Shot? scene;
   final VoidCallback? onClose;
 
   @override
-  State<ColorPanel> createState() => _ColorPanelState();
+  State<LutPanel> createState() => _LutPanelState();
 }
 
-class _ColorPanelState extends State<ColorPanel> {
+class _LutPanelState extends State<LutPanel> {
+  /// Ảnh nhỏ của cảnh đang đứng, và qua từng LUT.
+  RgbaImage? _base;
   List<RgbaImage>? _thumbs;
+  final _mine = <UserPreset, RgbaImage>{};
+  bool _baking = false;
+
+  /// Độ đậm đang kéo; thả tay mới áp vào video.
+  double? _drag;
 
   @override
   void initState() {
@@ -691,7 +748,6 @@ class _ColorPanelState extends State<ColorPanel> {
     _make();
   }
 
-  /// Ảnh nhỏ của chính cảnh đang đứng qua từng bộ màu.
   Future<void> _make() async {
     final shot = widget.scene;
     if (shot == null) return;
@@ -707,51 +763,88 @@ class _ColorPanelState extends State<ColorPanel> {
         im = await loadThumb(src.path);
       }
       final out = await compute(_filterThumbs, im);
-      if (mounted) setState(() => _thumbs = out);
+      if (!mounted) return;
+      setState(() {
+        _thumbs = out;
+        _base = out.first;
+      });
     } catch (_) {}
+  }
+
+  Future<void> _bakeMine(EditorState ed) async {
+    final base = _base;
+    if (base == null || _baking) return;
+    final todo = [for (final p in ed.presets) if (p.mine && !_mine.containsKey(p)) p];
+    if (todo.isEmpty) return;
+    _baking = true;
+    for (final p in todo) {
+      try {
+        _mine[p] = await renderPreview(base, const {}, Extras(lut: await ed.lutOf(p)));
+      } catch (_) {
+        _mine[p] = base;
+      }
+      if (!mounted) return;
+    }
+    _baking = false;
+    setState(() {});
+  }
+
+  /// LUT mới giữ độ đậm đang dùng.
+  double get _amount => widget.state.look.plain ? 1 : widget.state.look.amount;
+
+  Future<void> _useMine(EditorState ed, UserPreset p) async {
+    final lut = await ed.lutOf(p);
+    if (mounted) widget.state.setLook(VideoLook(0, own: lut, name: p.name, amount: _amount));
+  }
+
+  Future<String?> _import(BuildContext context) async {
+    final ed = context.read<EditorState>(), had = ed.presets.length;
+    final said = await importLutFile(context, apply: false);
+    if (mounted && ed.presets.length > had) await _useMine(ed, ed.presets.last);
+    return said;
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.state, tk = context.tk;
+    final ed = context.watch<EditorState>(), s = widget.state, look = s.look, thumbs = _thumbs;
+    _bakeMine(ed);
+    // Mở lại dự án thì LUT là bản đọc từ tệp, có khi đã thu nhỏ: so tên trước, cùng cỡ mới so màu.
+    bool uses(UserPreset p) {
+      final a = p.extras.lut, b = look.own;
+      return b != null && look.name == p.name && (a == null || p.full || p.params.isNotEmpty || a.size != b.size || b.sameAs(a));
+    }
+
+    final used = ed.presets.where((p) => p.mine && uses(p)).firstOrNull;
+    List<LutChoice> choices() => [
+          for (final p in ed.presets)
+            if (p.mine) LutChoice(name: p.name, words: '${p.name} của tôi', on: identical(p, used), image: _mine[p], onTap: () => _useMine(ed, p)),
+          // LUT riêng của dự án đã xóa khỏi "Của tôi" vẫn hiện để biết video đang dùng gì.
+          if (look.own != null && used == null) LutChoice(name: look.name, words: '${look.name} của tôi', on: true, onTap: () {}),
+          for (final g in filterGroups)
+            for (final i in filterOrder)
+              if (filters[i].group == g)
+                LutChoice(name: filters[i].name, words: lutWords(i), group: g, on: look.own == null && look.filter == i, image: thumbs?[i], onTap: () => s.setLook(VideoLook(i, amount: _amount))),
+        ];
     return ToolPanel(
-      title: 'Màu',
+      title: 'LUT',
       onClose: widget.onClose,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(16, 6, 16, 10 + bottomGap(context)),
-        itemCount: filterOrder.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, n) {
-          final i = filterOrder[n], on = s.filter == i;
-          return Semantics(
-            button: true,
-            selected: on,
-            child: GestureDetector(
-              onTap: () {
-                HapticFeedback.selectionClick();
-                s.setFilter(i);
-              },
-              child: SizedBox(
-                width: 76,
-                child: Column(children: [
-                  Expanded(
-                    child: Container(
-                      constraints: const BoxConstraints(maxHeight: 130),
-                      width: 76,
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
-                      foregroundDecoration: BoxDecoration(borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: on ? tk.accent : tk.border, width: on ? 2.5 : 1)),
-                      child: _thumbs == null ? null : RgbaImageView(image: _thumbs![i], fit: BoxFit.cover),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  FittedBox(fit: BoxFit.scaleDown, child: Text(filters[i].name, maxLines: 1, style: TextStyle(fontSize: 11.5, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? tk.text : tk.muted))),
-                ]),
-              ),
-            ),
-          );
-        },
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(bottom: bottomGap(context)),
+        child: LutRail(
+          tile: const Size(72, 100),
+          choices: (_) => choices(),
+          plain: look.own == null && look.filter <= 0,
+          onPlain: () => s.setLook(const VideoLook(0)),
+          plainImage: thumbs?.first,
+          onImport: _import,
+          amount: look.own == null && look.filter <= 0 ? null : (_drag ?? look.amount) * 100,
+          onAmount: (v) => setState(() => _drag = v / 100),
+          onAmountEnd: (v) {
+            _drag = null;
+            s.setLook(look.withAmount((v / 100 * 20).round() / 20));
+          },
+          onRemove: used == null ? null : () => removeLut(context, ed, used, kept: 'Video đã dùng LUT này vẫn giữ nguyên màu.'),
+        ),
       ),
     );
   }

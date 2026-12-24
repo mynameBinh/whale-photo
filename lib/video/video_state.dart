@@ -7,10 +7,12 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import '../engine/filters.dart';
+import '../engine/pipeline.dart';
 import 'composer.dart';
 import 'effects.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
+import 'look.dart';
 import 'media.dart';
 import 'music.dart';
 import 'notes.dart';
@@ -52,7 +54,7 @@ class VideoState extends ChangeNotifier {
   late VideoTransition transition;
   late int beatsPerShot;
   bool _beatsChosen = false;
-  late int filter;
+  VideoLook look = const VideoLook(0);
   VideoAspect aspect = VideoAspect.story;
 
   VideoMusic? music;
@@ -80,6 +82,9 @@ class VideoState extends ChangeNotifier {
 
   /// Cảnh có tệp gốc tạm thời không thấy (vd. ổ cứng ngoài chưa cắm): giữ lại trong dự án, không vẽ.
   final _missing = <(int, Map<String, dynamic>)>[];
+
+  /// Tệp cất LUT riêng trong thư mục dự án.
+  final _lutFiles = Map<CubeLut, String>.identity();
 
   Timeline timeline = Timeline(const [], BeatGrid.even(.75));
 
@@ -121,7 +126,7 @@ class VideoState extends ChangeNotifier {
   DateTime _lastAt = DateTime(0);
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
-  _Snap _snap() => _Snap([for (final m in items) m.copy()], [for (final n in notes) n.copy()], transition, layout, template, style.toJson(), beatsPerShot, filter);
+  _Snap _snap() => _Snap([for (final m in items) m.copy()], [for (final n in notes) n.copy()], transition, layout, template, style.toJson(), beatsPerShot, look);
 
   /// Ghi lại trước khi sửa. Cùng một thao tác kéo ([key]) chỉ ghi một lần.
   void _remember([Object? key]) {
@@ -150,12 +155,12 @@ class VideoState extends ChangeNotifier {
     template = b.template;
     style = VideoStyle.of(b.template)..readJson(b.style);
     beatsPerShot = b.beats;
-    final look = filter != b.filter;
-    filter = b.filter;
+    final recolor = look != b.look;
+    look = b.look;
     pick(null, tell: false);
     _lastKey = null;
     _rebuild(follow: false);
-    if (look) _prepare();
+    if (recolor) _prepare();
   }
 
   void undo() => _swap(_undo, _redo);
@@ -169,7 +174,7 @@ class VideoState extends ChangeNotifier {
     transition = t.transition;
     beatsPerShot = t.beatsPerShot;
     _beatsChosen = false;
-    filter = t.filter;
+    look = VideoLook(t.filter);
     style = VideoStyle.of(t);
     if (!_titleEdited) title = t.titleFor(date);
     if (notify) {
@@ -605,8 +610,10 @@ class VideoState extends ChangeNotifier {
     _changed();
   }
 
-  void setFilter(int f) {
-    filter = f;
+  void setLook(VideoLook v) {
+    if (v == look) return;
+    _remember();
+    look = v;
     _changed();
     _prepare();
   }
@@ -748,7 +755,9 @@ class VideoState extends ChangeNotifier {
     _changed();
   }
 
-  void editStyle(void Function(VideoStyle s) f) {
+  /// [key]: ghi lại để hoàn tác được; kéo liên tục cùng một khóa chỉ ghi một lần.
+  void editStyle(void Function(VideoStyle s) f, {Object? key}) {
+    if (key != null) _remember(key);
     f(style);
     _changed();
   }
@@ -808,9 +817,12 @@ class VideoState extends ChangeNotifier {
     preparing = true;
     notifyListeners();
     final bad = <MediaSource>{};
-    for (final s in {for (final m in items) m.source}) {
+    // Cảnh đang xem làm trước để thấy ngay, các cảnh khác theo sau.
+    final here = timeline.shotAt(_eye);
+    final order = {if (here != null) for (final i in here.items) if (i < items.length) items[i].source, for (final m in items) m.source};
+    for (final s in order) {
       try {
-        await s.prepare(filter);
+        await s.prepare(look);
       } catch (_) {
         if (!s.ready) bad.add(s);
       }
@@ -961,6 +973,8 @@ class VideoState extends ChangeNotifier {
       list.insert(math.min(i, list.length), m);
     }
     final song = music;
+    // LUT riêng đi theo dự án: xóa khỏi "Của tôi" thì video vẫn giữ màu.
+    final own = look.own, lutFile = own == null ? null : _lutFiles[own] ??= 'lut_${VideoProjects.newId()}.bin';
     final json = <String, dynamic>{
       'version': 2,
       'name': name,
@@ -973,7 +987,9 @@ class VideoState extends ChangeNotifier {
       'transition': transition.name,
       'beats': beatsPerShot,
       'beatsChosen': _beatsChosen,
-      'filter': filter,
+      'filter': look.filter,
+      'lookAmount': look.amount,
+      if (own != null) 'lut': {'name': look.name, 'file': lutFile},
       'aspect': aspect.name,
       'title': title,
       'titleEdited': _titleEdited,
@@ -993,7 +1009,7 @@ class VideoState extends ChangeNotifier {
       for (final m in [...list, if (json['music'] case final Map<String, dynamic> x) x]) {
         m['path'] = VideoProjects.relative(dir, m['path'] as String);
       }
-      await VideoProjects.write(pid, json, cover: cover);
+      await VideoProjects.write(pid, json, cover: cover, lut: own == null ? null : (lutFile!, own));
     } catch (e) {
       if (!_closed) {
         message = 'Chưa lưu được dự án. Kiểm tra bộ nhớ trống.';
@@ -1040,7 +1056,16 @@ class VideoState extends ChangeNotifier {
       transition = VideoTransition.values.asNameMap()[m['transition']] ?? transition;
       beatsPerShot = m['beats'] as int? ?? beatsPerShot;
       _beatsChosen = m['beatsChosen'] as bool? ?? false;
-      filter = (m['filter'] as int? ?? filter).clamp(0, filters.length - 1);
+      look = VideoLook((m['filter'] as int? ?? look.filter).clamp(0, filters.length - 1), amount: (m['lookAmount'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 1);
+      String? lutFile;
+      if (m['lut'] case final Map<String, dynamic> x) {
+        final f = File('${dir.path}/${lutFile = x['file'] as String?}'), name = x['name'] as String? ?? 'LUT';
+        final own = f.existsSync() ? CubeLut.unpack(await f.readAsBytes(), title: name) : null;
+        if (own != null) {
+          _lutFiles[own] = lutFile!;
+          look = VideoLook(0, own: own, name: name, amount: look.amount);
+        }
+      }
       aspect = VideoAspect.values.asNameMap()[m['aspect']] ?? aspect;
       title = m['title'] as String? ?? title;
       _titleEdited = m['titleEdited'] as bool? ?? false;
@@ -1070,7 +1095,7 @@ class VideoState extends ChangeNotifier {
       }
       if (!fresh) arrange(items, layout);
       normalise(items);
-      VideoProjects.clean(dir, used, music: music?.path);
+      VideoProjects.clean(dir, used, music: music?.path, lut: lutFile);
       if (_missing.isNotEmpty) message = 'Không thấy ${_missing.length} tệp gốc (đã chuyển chỗ hoặc xóa). Dự án vẫn giữ chỗ của chúng.';
     } catch (_) {
       message = 'Không mở được dự án này.';
@@ -1101,12 +1126,13 @@ class VideoState extends ChangeNotifier {
 }
 
 class _Snap {
-  _Snap(this.items, this.notes, this.transition, this.layout, this.template, this.style, this.beats, this.filter);
+  _Snap(this.items, this.notes, this.transition, this.layout, this.template, this.style, this.beats, this.look);
   final List<MediaItem> items;
   final List<TextNote> notes;
   final VideoTransition transition;
   final SceneLayout layout;
   final VideoTemplate template;
   final Map<String, dynamic> style;
-  final int beats, filter;
+  final int beats;
+  final VideoLook look;
 }

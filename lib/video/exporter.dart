@@ -8,6 +8,7 @@ import 'chip.dart';
 import 'composer.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
+import 'look.dart';
 import 'media.dart';
 import 'music.dart';
 import 'sound.dart';
@@ -39,7 +40,7 @@ Future<String> exportVideo({
     var fs = stores[s];
     if (fs == null) {
       final dir = await Directory('${work.path}/c${stores.length}').create();
-      fs = stores[s] = FrameStore(s.path, dir, short: math.min(1080, math.min(width, height)), quality: 2, cube: await writeLook(dir, s.filter), maxChunks: 4);
+      fs = stores[s] = FrameStore(s.path, dir, short: math.min(1080, math.min(width, height)), quality: 2, cube: await writeLook(dir, s.look ?? const VideoLook(0)), maxChunks: 4);
     }
     await fs.ensure(t, t);
     final p = fs.file(FrameStore.indexOf(t));

@@ -10,6 +10,7 @@ import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
 import 'ic.dart';
+import 'lut_strip.dart';
 
 bool get _phone => Platform.isIOS || Platform.isAndroid;
 
@@ -17,7 +18,7 @@ bool get _phone => Platform.isIOS || Platform.isAndroid;
 ///
 /// iOS và Android không biết đuôi .cube nên lọc theo đuôi là hộp chọn không mở được.
 /// Trên điện thoại vì vậy cho chọn mọi tệp rồi tự kiểm tra nội dung.
-Future<String?> importLutFile(BuildContext context) async {
+Future<String?> importLutFile(BuildContext context, {bool apply = true}) async {
   final s = context.read<EditorState>();
   try {
     final r = _phone
@@ -27,7 +28,7 @@ Future<String?> importLutFile(BuildContext context) async {
       for (final f in r?.files ?? const <PlatformFile>[])
         if (f.path != null) (f.name, await File(f.path!).readAsBytes()),
     ];
-    return files.isEmpty ? null : await s.importPresets(files);
+    return files.isEmpty ? null : await s.importPresets(files, apply: apply);
   } catch (e) {
     return 'Không mở được tệp: $e';
   }
@@ -81,6 +82,8 @@ class PresetPanel extends StatefulWidget {
 class _PresetPanelState extends State<PresetPanel> {
   bool _editing = false, _working = false;
   String? _note;
+
+  String _query = '';
 
   Future<void> _run(Future<String?> Function(BuildContext) job) async {
     setState(() => _working = true);
@@ -143,6 +146,16 @@ class _PresetPanelState extends State<PresetPanel> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
       Row(children: [
         Expanded(child: Text('Preset', style: serifTitle(context))),
+        IconButton(
+          tooltip: 'Tìm LUT',
+          onPressed: s.photo == null
+              ? null
+              : () {
+                  s.ensureFilterPreviews();
+                  showLutSearch(context, (_) => photoLuts(s), query: _query, onQuery: (q) => _query = q);
+                },
+          icon: const Icon(Ic.magnifyingGlass, size: 20),
+        ),
         TextButton(onPressed: () => setState(() => _editing = !_editing), child: Text(_editing ? 'Xong' : 'Sửa')),
       ]),
       const SizedBox(height: 6),
@@ -173,6 +186,11 @@ class _PresetPanelState extends State<PresetPanel> {
             ),
         ],
       ),
+      if (s.photo?.extras.lut != null)
+        Row(children: [
+          const Text('Độ đậm', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          Expanded(child: Slider(value: (s.photo!.params['preset.amount'] ?? 100).clamp(0.0, 100.0).toDouble(), max: 100, onChangeStart: (_) => s.beginEdit(), onChanged: (v) => s.setValue('preset', 'amount', v))),
+        ]),
       const SizedBox(height: 8),
       if (_note != null)
         Container(
