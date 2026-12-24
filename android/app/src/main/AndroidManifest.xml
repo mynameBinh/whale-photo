@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Tẩy AI và Whale gửi vùng ảnh lên máy chủ. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="Whale Photo"
         android:name="${applicationName}"

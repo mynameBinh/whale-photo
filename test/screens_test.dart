@@ -1,13 +1,17 @@
 import 'dart:async';
 // Dựng từng màn hình ở cỡ máy thật: tràn khung hay lỗi vẽ đều làm bài này hỏng.
 // Đặt WHALE_SHOTS=thư_mục để lưu ảnh chụp các màn hình ra xem.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serene/engine/ai/cloud.dart';
+import 'package:image/image.dart' as img;
 import 'package:provider/provider.dart';
 import 'package:serene/engine/filters.dart' show filters;
 import 'package:serene/model/tools.dart';
@@ -30,6 +34,7 @@ import 'package:serene/video/templates.dart';
 import 'package:serene/video/video_state.dart';
 import 'package:serene/widgets/common.dart';
 import 'package:serene/widgets/photo_stage.dart';
+import 'package:serene/widgets/whale_sheet.dart';
 import 'package:serene/widgets/video_panels.dart';
 import 'package:serene/video/notes.dart';
 import 'package:serene/widgets/video_timeline.dart';
@@ -330,6 +335,115 @@ void main() {
     await t.tap(find.text('Xong'));
     await t.pump();
     expect(s.grayPicking, isFalse);
+    await close(t, s);
+  });
+
+  testWidgets('bảng Tẩy và Whale: chọn vùng, mô tả, hỏi trước khi gửi, tạo ảnh', (t) async {
+    final s = await state(t);
+    addTearDown(() => WhaleCloud.fake = null);
+    var sent = 0;
+    WhaleCloud.fake = (path, b) async {
+      sent++;
+      final im = img.fill(img.Image(width: b['width'] as int, height: b['height'] as int), color: img.ColorRgb8(90, 140, 190));
+      return (200, jsonEncode({'image': base64Encode(img.encodePng(im))}));
+    };
+    for (final (size, tag) in [(phone, ''), (small, '_nho')]) {
+      await show(t, s, const MobileEditor(), size);
+      s.setGroup(ToolGroup.erase);
+      await shoot(t, 'tay_nhom$tag');
+      await t.tap(find.text('Tẩy vật'));
+      await shoot(t, 'tay_thuong$tag');
+      s.setMode('erase', 1);
+      await t.pump();
+      final photo = find.byType(PhotoStage);
+      await t.dragFrom(t.getCenter(photo) - const Offset(30, 160), const Offset(50, 30));
+      await t.pump();
+      expect(s.hasSelection, isTrue);
+      await t.tap(find.text('AI'));
+      await shoot(t, 'tay_ai$tag');
+      expect(s.cloudErase, isTrue);
+      s.setCloudErase(false);
+      s.setMode('erase', 0);
+      s.closeMobileTool();
+      await t.pump(const Duration(milliseconds: 400));
+
+      await t.tap(find.text('Whale'));
+      await shoot(t, 'whale_nhom$tag');
+      await t.tap(find.text('Sửa vùng'));
+      await shoot(t, 'whale_but$tag');
+      for (final (i, name) in ['Chữ nhật', 'Tròn', 'Tự do'].indexed) {
+        await t.tap(find.text(name));
+        await t.pump();
+        s.clearSelection();
+        await t.pump();
+        final g = await t.startGesture(t.getCenter(photo) - const Offset(60, 190));
+        await g.moveBy(const Offset(40, 10));
+        await g.moveBy(const Offset(60, 30));
+        await g.moveBy(Offset(i == 2 ? -20 : 10, 60));
+        await t.pump();
+        await shoot(t, 'whale_keo${i + 1}$tag');
+        await g.up();
+        await t.pump();
+        expect(s.hasSelection, isTrue, reason: name);
+        if (i == 0) {
+          // Khung chữ nhật rộng đúng đoạn tay kéo: 110 điểm ngang, 100 điểm dọc.
+          final m = s.eraseMask!, pv = s.photo!.loaded!.preview;
+          final row = [for (var y = 0; y < pv.height; y++) m.sublist(y * pv.width, (y + 1) * pv.width).where((v) => v > .5).length].reduce(math.max);
+          final rows = [for (var y = 0; y < pv.height; y++) if (m.sublist(y * pv.width, (y + 1) * pv.width).any((v) => v > .5)) y].length;
+          expect(row / rows, closeTo(1.1, .05));
+        }
+      }
+      await t.tap(find.text('Mô tả'));
+      await t.pumpAndSettle();
+      t.view.viewInsets = FakeViewPadding(bottom: (tag.isEmpty ? 300 : 230) * 2);
+      await t.enterText(find.byType(TextField), 'Đổi áo thành màu đỏ');
+      await shoot(t, 'whale_mota$tag');
+      t.view.viewInsets = FakeViewPadding.zero;
+      await t.pump();
+      if (tag.isEmpty) {
+        await t.tap(find.text('Sửa vùng này'));
+        await waitFor(t, () => find.text('Đồng ý').evaluate().isNotEmpty);
+        await shoot(t, 'whale_hoi');
+        expect(sent, 0, reason: 'chưa đồng ý thì chưa gửi gì');
+        await t.tap(find.text('Đồng ý'));
+        await waitFor(t, () => s.photo!.extras.patches.isNotEmpty && !s.busy);
+        expect(sent, 1);
+        await shoot(t, 'whale_xong');
+        expect(find.textContaining('Vẽ lại kiểu khác'), findsOneWidget);
+      } else {
+        Navigator.of(t.element(find.byType(TextField))).pop();
+        await t.pumpAndSettle();
+      }
+      s.closeMobileTool();
+      await t.pump(const Duration(milliseconds: 400));
+      await t.tap(find.text('Tạo ảnh'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'Cá voi bơi giữa mây, tranh màu nước');
+      await t.pump();
+      await t.tap(find.text('9:16'));
+      await shoot(t, 'whale_tao$tag');
+      final n = s.photos.length;
+      if (tag.isEmpty) {
+        await t.tap(find.widgetWithText(FilledButton, 'Tạo ảnh'));
+        await waitFor(t, () => s.photos.length > n && s.photo?.loaded != null);
+        expect(s.photo!.loaded!.fullHeight, 1280);
+        await waitFor(t, () => find.byType(WhaleSheet).evaluate().isEmpty);
+        await waitFor(t, () => s.photo?.rendered != null);
+      } else {
+        Navigator.of(t.element(find.byType(TextField))).pop();
+        await t.pumpAndSettle();
+      }
+      await t.pumpWidget(const SizedBox());
+    }
+    await show(t, s, const DesktopEditor(), pc);
+    final tools = find.byType(Scrollable).last;
+    s.toggleOpen('whale');
+    await t.scrollUntilVisible(find.text('Tạo ảnh mới'), 120, scrollable: tools);
+    await shoot(t, 'whale_pc');
+    s.toggleOpen('erase');
+    await t.pump();
+    await t.scrollUntilVisible(find.text('AI'), -80, scrollable: tools);
+    await shoot(t, 'tay_pc');
     await close(t, s);
   });
 

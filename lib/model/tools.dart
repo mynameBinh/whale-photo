@@ -4,7 +4,8 @@ import '../theme/tokens.dart';
 enum ToolGroup {
   adjust('Chỉnh ảnh', 'chuẩn hóa, match, cắt, preset'),
   beauty('Trang điểm', 'da, khuyết điểm, son phấn, dáng'),
-  erase('Xóa vật', ''),
+  erase('Tẩy', ''),
+  whale('Whale', ''),
   color('Màu', 'cơ bản, đường cong, trộn màu…'),
   correct('Hiệu chỉnh', 'chi tiết, ống kính, biến đổi, hiệu ứng'),
   preset('LUT', '');
@@ -212,15 +213,15 @@ const tools = <ToolDef>[
       ]),
     ],
   ),
-  // ── Xóa vật ──
+  // ── Tẩy ──
   ToolDef(
-    id: 'erase', name: 'Xóa vật thể', short: 'Xóa vật', group: ToolGroup.erase, hue: hueErase, isAI: true, shortcut: '7',
-    primary: 'Xóa vùng đã chọn', secondary: 'Bỏ chọn',
-    desc: 'Chạm vào vật (người lạ, biển báo…) hoặc khoanh quanh vật, app tự chọn trọn vật. Dây điện, vết bẩn thì tô tay. Rồi bấm Xóa.',
+    id: 'erase', name: 'Tẩy vật', short: 'Tẩy vật', group: ToolGroup.erase, hue: hueErase, isAI: true, shortcut: '7',
+    primary: 'Tẩy', secondary: 'Bỏ chọn',
+    desc: 'Chạm vào vật (người lạ, biển báo…) hoặc khoanh quanh vật, app tự chọn trọn vật. Dây điện, vết bẩn thì tô tay. Rồi bấm Tẩy.',
     modes: [
       ToolMode('Thông minh', [SliderDef('grow', 'Mở rộng vùng chọn', min: 0, max: 40, def: 8, fmt: ValueFormat.pixels)]),
       ToolMode('Tô tay', [SliderDef('brush', 'Cỡ cọ', min: 4, max: 200, def: 40, fmt: ValueFormat.pixels)]),
-      ToolMode('Tẩy', [SliderDef('eraser', 'Cỡ tẩy', min: 4, max: 200, def: 40, fmt: ValueFormat.pixels)]),
+      ToolMode('Bớt vùng', [SliderDef('eraser', 'Cỡ cọ', min: 4, max: 200, def: 40, fmt: ValueFormat.pixels)]),
     ],
   ),
   ToolDef(
@@ -230,6 +231,19 @@ const tools = <ToolDef>[
       SliderDef('amount', 'Độ mờ nền', min: 0, max: 100, def: 0, fmt: _p),
       SliderDef('feather', 'Mép mềm', min: 0, max: 100, def: 30, fmt: _p),
       SliderDef('bgLight', 'Sáng nền', min: -100, max: 100, def: 0),
+    ],
+  ),
+  // ── Whale ──
+  ToolDef(
+    id: 'whale', name: 'Sửa vùng', short: 'Sửa vùng', group: ToolGroup.whale, hue: hueMatch, isAI: true, shortcut: 'W',
+    primary: 'Mô tả', secondary: 'Bỏ chọn',
+    desc: 'Chọn một vùng trên ảnh rồi mô tả muốn đổi gì. Ngoài vùng chọn, ảnh giữ nguyên.',
+    modes: [
+      ToolMode('Bút', [SliderDef('brush', 'Cỡ bút', min: 4, max: 200, def: 50, fmt: ValueFormat.pixels)]),
+      ToolMode('Chữ nhật', []),
+      ToolMode('Tròn', []),
+      ToolMode('Tự do', []),
+      ToolMode('Bớt', [SliderDef('eraser', 'Cỡ bút', min: 4, max: 200, def: 50, fmt: ValueFormat.pixels)]),
     ],
   ),
   // ── Màu ──
@@ -333,4 +347,7 @@ ToolDef toolById(String id) => tools.firstWhere((t) => t.id == id);
 List<ToolDef> toolsIn(ToolGroup g) => tools.where((t) => t.group == g).toList();
 
 /// Thứ tự nhóm trong panel Windows (Preset đứng cùng nhóm Chỉnh ảnh).
-const desktopGroups = [ToolGroup.adjust, ToolGroup.beauty, ToolGroup.erase, ToolGroup.color, ToolGroup.correct];
+const desktopGroups = [ToolGroup.adjust, ToolGroup.beauty, ToolGroup.erase, ToolGroup.whale, ToolGroup.color, ToolGroup.correct];
+
+/// Công cụ làm việc trên một vùng chọn (tô, khoanh trên ảnh).
+const maskTools = {'erase', 'whale'};

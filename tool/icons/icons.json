@@ -778,5 +778,17 @@
 "magnifying-glass": {
 "v": 256,
 "s": "<path fill=\"currentColor\" d=\"M229.66 229.66a8 8 0 0 1-11.32 0l-50.06-50.07a88.11 88.11 0 1 1 11.31-11.31l50.07 50.06a8 8 0 0 1 0 11.32M112 184a72 72 0 1 0-72-72a72.08 72.08 0 0 0 72 72\"/>"
+},
+"whale": {
+"v": 24,
+"s": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path stroke-width=\"1.5\" d=\"M3.25 13a2.5 2.5 0 0 1 2.5-2.5H12c2.5 0 4 1.25 5.25 3l1.5-3c-1-.5-1.5-1.5-1.5-2.75c1 0 2 .5 2.75 1.25c.25-1 1-1.75 1.25-1.75v3.5c0 .75-.5 1.25-1.25 1.75L19 16c-1.5 3-4.5 4.75-8 4.75c-4.5 0-7.75-3.25-7.75-7.75M7.5 7.5c0-1.5-.75-2.75-2-3.75m2 3.75c0-1.5.75-2.75 2-3.75m-2 3.75V3\"/><path stroke-width=\"2\" d=\"M7 14h.01\"/><path stroke-width=\"1.5\" d=\"M5.75 17c2.25.75 5.25.75 8.25-.5\"/></g>"
+},
+"lasso": {
+"v": 24,
+"s": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"><path d=\"M5.54 13.58a8.5 6.25 0 1 1 3.37 2.08m-3.37-2.08c.5 1.6.3 3.2-1 4.5\"/><circle cx=\"4.25\" cy=\"19.5\" r=\"1.5\"/></g>"
+},
+"image-plus": {
+"v": 24,
+"s": "<g fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"><path d=\"M11.75 20.25h-6.5a2.5 2.5 0 0 1-2.5-2.5V6.25a2.5 2.5 0 0 1 2.5-2.5h13.5a2.5 2.5 0 0 1 2.5 2.5v5.5\"/><circle cx=\"8.5\" cy=\"9\" r=\"1.75\"/><path d=\"m2.75 16.25l4.1-4.1a1.6 1.6 0 0 1 2.25 0l3.15 3.15m5.25-.55v5.5m-2.75-2.75h5.5\"/></g>"
 }
 }

@@ -1,0 +1,8 @@
+{
+  // Máy chủ nhỏ cho Tẩy AI và Whale. Đưa lên: npx wrangler deploy (chạy trong thư mục này).
+  "name": "whale-photo",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI" },
+  "observability": { "enabled": false }
+}

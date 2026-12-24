@@ -197,6 +197,9 @@ abstract final class Ic {
   static const partLips = IconData(0xe0c0, fontFamily: 'WhaleIcons');
   static const partSmile = IconData(0xe0c1, fontFamily: 'WhaleIcons');
   static const magnifyingGlass = IconData(0xe0c2, fontFamily: 'WhaleIcons');
+  static const whale = IconData(0xe0c3, fontFamily: 'WhaleIcons');
+  static const lasso = IconData(0xe0c4, fontFamily: 'WhaleIcons');
+  static const imagePlus = IconData(0xe0c5, fontFamily: 'WhaleIcons');
 
   /// Icon theo mã bộ phận của Nắn dáng.
   static const parts = <String, IconData>{

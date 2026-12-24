@@ -26,6 +26,11 @@ dependencies:
   camera: 0.12.2
   camera_windows: 0.3.1
 
+# Bản riêng, thêm quay chống rung cho iPhone: xem packages/camera_avfoundation/README.md.
+dependency_overrides:
+  camera_avfoundation:
+    path: packages/camera_avfoundation
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

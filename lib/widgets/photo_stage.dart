@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../engine/live_look.dart';
 import '../engine/pipeline.dart';
+import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
 import 'common.dart';
@@ -15,7 +17,7 @@ import 'touch_layer.dart';
 
 /// Khung ảnh đang chỉnh. Hỗ trợ xem gốc, so sánh trước/sau và chấm điểm xám.
 class PhotoStage extends StatefulWidget {
-  const PhotoStage({super.key, this.compare = false, this.grayPicking = false, this.holdToCompare = false, this.eraseMode = false, this.zoomable = false, this.textMode = false, this.localMode = false, this.inset = EdgeInsets.zero});
+  const PhotoStage({super.key, this.compare = false, this.grayPicking = false, this.holdToCompare = false, this.maskTool, this.zoomable = false, this.textMode = false, this.localMode = false, this.inset = EdgeInsets.zero});
 
   /// Chỗ chừa quanh ảnh cho bảng công cụ. Đổi giá trị thì ảnh lướt êm sang cỡ mới, luôn thấy trọn ảnh.
   final EdgeInsets inset;
@@ -30,8 +32,8 @@ class PhotoStage extends StatefulWidget {
   /// Điện thoại: phóng to bằng hai ngón, chạm đúp để phóng / thu.
   final bool zoomable;
 
-  /// Đang ở công cụ Xóa vật: hiện ảnh gốc + vùng chọn, chấm/tô trên ảnh.
-  final bool eraseMode;
+  /// Đang chọn vùng để tẩy ('erase') hoặc sửa ('whale'): hiện vùng chọn, chấm/tô trên ảnh.
+  final String? maskTool;
 
   @override
   State<PhotoStage> createState() => _PhotoStageState();
@@ -60,7 +62,7 @@ class _PhotoStageState extends State<PhotoStage> {
       _zoomPath = path;
       _zoom.value = Matrix4.identity();
     }
-    final own = widget.eraseMode || widget.grayPicking || widget.textMode || widget.localMode || context.read<EditorState>().touchTool != null;
+    final own = widget.maskTool != null || widget.grayPicking || widget.textMode || widget.localMode || context.read<EditorState>().touchTool != null;
     return GestureDetector(
       onDoubleTapDown: own ? null : (d) => _tapAt = d.localPosition,
       onDoubleTap: own
@@ -107,7 +109,7 @@ class _PhotoStageState extends State<PhotoStage> {
     }
     final pv = ph.loaded?.preview;
     if (pv == null) return const Center(child: CircularProgressIndicator());
-    if (widget.eraseMode) return _zoomable(_eraseStage(context, s, ph, pv), ph.path);
+    if (widget.maskTool case final tool?) return _zoomable(_maskStage(context, s, ph, pv, tool), ph.path);
     if (s.cropping && ph.wholeFrame && ph.rendered != null) {
       _zoomPath = null; // xong việc cắt thì về vừa màn hình
       return _cropStage(ph.rendered!);
@@ -230,54 +232,86 @@ class _PhotoStageState extends State<PhotoStage> {
     );
   }
 
-  Widget _eraseStage(BuildContext context, EditorState s, Photo ph, RgbaImage pv) {
+  // Hình đang kéo (chữ nhật, tròn, tự do), điểm trong 0..1.
+  List<(double, double)> _shape = const [];
+
+  Widget _maskStage(BuildContext context, EditorState s, Photo ph, RgbaImage pv, String tool) {
     final base = s.eraseBackdrop;
     if (ph.extras.patches.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) s.eraseView();
       });
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) s.warmErase();
-    });
-    final mode = s.modeFor('erase');
-    final brush = mode == 2 ? (ph.params['erase.eraser'] ?? 40) : (ph.params['erase.brush'] ?? 40);
+    // Tẩy: chạm chọn, tô, bớt. Whale: tô, chữ nhật, tròn, tự do, bớt.
+    final mode = s.modeFor(tool), whale = tool == 'whale';
+    final tap = !whale && mode == 0, less = whale ? mode == 4 : mode == 2, shape = whale && mode > 0 && !less ? mode : 0;
+    final painting = !tap && shape == 0;
+    if (tap) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) s.warmErase();
+      });
+    }
+    final sizer = toolById(tool).slidersFor(mode).firstOrNull;
+    final brush = sizer == null ? 40.0 : s.value(tool, sizer);
     return _fit(
       child: AspectRatio(
         aspectRatio: pv.width / pv.height,
         child: LayoutBuilder(builder: (context, c) {
           void paint(Offset p) {
             final u = (p.dx / c.maxWidth).clamp(0.0, 1.0), v = (p.dy / c.maxHeight).clamp(0.0, 1.0);
-            s.paintMask(u, v, brush / 2 * pv.width / c.maxWidth, erase: mode == 2);
+            s.paintMask(u, v, brush / 2 * pv.width / c.maxWidth, erase: less);
+          }
+
+          (double, double) at(Offset p) => ((p.dx / c.maxWidth).clamp(0.0, 1.0), (p.dy / c.maxHeight).clamp(0.0, 1.0));
+          void endShape() {
+            if (_shape.isEmpty) return;
+            final pts = _shape;
+            setState(() => _shape = const []);
+            s.addShape(shape, pts);
           }
 
           return MouseRegion(
-            cursor: mode == 0 ? SystemMouseCursors.precise : SystemMouseCursors.none,
+            cursor: !painting ? SystemMouseCursors.precise : SystemMouseCursors.none,
             onHover: (e) => setState(() => _cursor = e.localPosition),
             onExit: (_) => setState(() => _cursor = null),
             child: GestureDetector(
+              // Khung phải bắt đầu đúng chỗ đặt ngón tay.
+              dragStartBehavior: shape > 0 ? DragStartBehavior.down : DragStartBehavior.start,
               onTapUp: (d) {
-                if (mode == 0) {
+                if (tap) {
                   s.selectAt(d.localPosition.dx / c.maxWidth, d.localPosition.dy / c.maxHeight);
+                } else if (painting) {
+                  paint(d.localPosition);
+                }
+              },
+              onPanStart: (d) {
+                if (shape > 0) {
+                  setState(() => _shape = [at(d.localPosition)]);
+                } else if (tap) {
+                  s.strokeTo(d.localPosition.dx / c.maxWidth, d.localPosition.dy / c.maxHeight, start: true);
                 } else {
                   paint(d.localPosition);
                 }
               },
-              onPanStart: (d) => mode == 0 ? s.strokeTo(d.localPosition.dx / c.maxWidth, d.localPosition.dy / c.maxHeight, start: true) : paint(d.localPosition),
               onPanUpdate: (d) {
-                if (mode == 0) {
+                if (shape > 0) {
+                  setState(() => _shape = shape == 3 ? [..._shape, at(d.localPosition)] : [_shape.first, at(d.localPosition)]);
+                  return;
+                }
+                if (tap) {
                   s.strokeTo((d.localPosition.dx / c.maxWidth).clamp(0.0, 1.0), (d.localPosition.dy / c.maxHeight).clamp(0.0, 1.0));
                   return;
                 }
                 _cursor = d.localPosition;
                 paint(d.localPosition);
               },
-              onPanEnd: (_) => mode == 0 ? s.endStroke() : null,
-              onPanCancel: () => mode == 0 ? s.endStroke() : null,
+              onPanEnd: (_) => shape > 0 ? endShape() : (tap ? s.endStroke() : null),
+              onPanCancel: () => shape > 0 ? setState(() => _shape = const []) : (tap ? s.endStroke() : null),
               child: Stack(fit: StackFit.expand, children: [
                 if (base == null) const Center(child: CircularProgressIndicator()) else RgbaImageView(key: _photoKey, image: base, fit: BoxFit.fill),
                 if (s.eraseOverlay != null) RgbaImageView(key: ValueKey(s.maskVersion), image: s.eraseOverlay, fit: BoxFit.fill),
-                if (mode != 0 && _cursor != null)
+                if (_shape.length > 1) CustomPaint(painter: _ShapePainter(shape, _shape)),
+                if (painting && _cursor != null)
                   Positioned(
                     left: _cursor!.dx - brush / 2,
                     top: _cursor!.dy - brush / 2,
@@ -364,4 +398,30 @@ class _LocalGuide extends CustomPainter {
 
   @override
   bool shouldRepaint(_LocalGuide old) => true;
+}
+
+/// Hình đang kéo để chọn vùng: nền đỏ nhạt cùng màu vùng đã chọn, viền trắng.
+class _ShapePainter extends CustomPainter {
+  _ShapePainter(this.kind, this.pts);
+  final int kind;
+  final List<(double, double)> pts;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = [for (final (u, v) in pts) Offset(u * size.width, v * size.height)];
+    final box = Rect.fromPoints(p.first, p.last);
+    final path = switch (kind) { 1 => Path()..addRect(box), 2 => Path()..addOval(box), _ => Path()..addPolygon(p, false) };
+    canvas.drawPath(path, Paint()..color = const Color(0x66E84860));
+    canvas.drawPath(path, Paint()
+      ..color = const Color(0x66000000)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3);
+    canvas.drawPath(path, Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5);
+  }
+
+  @override
+  bool shouldRepaint(_ShapePainter old) => old.kind != kind || !identical(old.pts, pts);
 }

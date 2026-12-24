@@ -148,6 +148,13 @@ class CameraCapture implements Capture {
     try {
       await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
     } catch (_) {}
+    // Chống rung mạnh nhất máy có. iPhone: chỉ tệp video được chống rung, khung ngắm không trễ (packages/camera_avfoundation).
+    // Windows và máy không hỗ trợ thì thôi.
+    if (Platform.isIOS || Platform.isAndroid) {
+      try {
+        await c.setVideoStabilizationMode(VideoStabilizationMode.level3);
+      } catch (_) {}
+    }
     try {
       await c.prepareForVideoRecording();
       _min = await c.getMinZoomLevel();

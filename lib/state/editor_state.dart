@@ -12,6 +12,7 @@ import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../engine/ai/cloud.dart';
 import '../engine/ai/heal.dart';
 import '../engine/ai/inpaint.dart';
 import '../engine/ai/makeup.dart';
@@ -89,7 +90,7 @@ class Photo {
     final s = <String>{};
     params.forEach((k, v) {
       final id = k.split('.').first;
-      if (!tools.any((t) => t.id == id) || k.contains('.c_') || k.contains('.s_') || k == 'blemish.moles') return;
+      if (!tools.any((t) => t.id == id) || k.contains('.c_') || k.contains('.s_') || k == 'blemish.moles' || maskTools.contains(id)) return;
       if (v != _defaultOf(k)) s.add(id);
     });
     if (extras.match != null && (params['match.strength'] ?? 0) > 0) s.add('match');
@@ -398,6 +399,11 @@ class EditorState extends ChangeNotifier {
 
   void toggleOpen(String id) {
     final was = cropping;
+    if (maskTools.contains(openTool) || maskTools.contains(id)) {
+      _picks = const [];
+      eraseMask = null;
+      eraseOverlay = null;
+    }
     openTool = openTool == id ? null : id;
     _afterTool(was);
   }
@@ -428,8 +434,11 @@ class EditorState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Công cụ đang mở có phải Xóa vật không ([desktop] chọn cách đọc).
-  bool eraseActive({required bool desktop}) => desktop ? openTool == 'erase' : activeTool == 'erase';
+  /// Công cụ chọn vùng đang mở (Tẩy, Whale), null nếu không phải ([desktop] chọn cách đọc).
+  String? maskTool({required bool desktop}) {
+    final t = desktop ? openTool : activeTool;
+    return maskTools.contains(t) ? t : null;
+  }
 
   /// Đang ở công cụ Chữ (chạm chọn / kéo chữ trên ảnh).
   bool textActive({required bool desktop}) => desktop ? openTool == 'text' : activeTool == 'text';
@@ -466,7 +475,8 @@ class EditorState extends ChangeNotifier {
       ph.extras = sn.$2.copy();
       _schedule(ph);
     }
-    if (activeTool == 'erase') {
+    if (maskTools.contains(activeTool)) {
+      _picks = const [];
       eraseMask = null;
       eraseOverlay = null;
     }
@@ -602,7 +612,7 @@ class EditorState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Nền của công cụ Xóa vật: ảnh đã chỉnh nếu chưa cắt xoay, không thì ảnh gốc + miếng vá.
+  /// Nền khi chọn vùng để tẩy, sửa: ảnh đã chỉnh nếu chưa cắt xoay, không thì ảnh gốc + miếng vá.
   RgbaImage? get eraseBackdrop {
     final ph = photo, pv = ph?.loaded?.preview;
     if (ph == null || pv == null) return null;
@@ -629,7 +639,7 @@ class EditorState extends ChangeNotifier {
     if (ph == null) return;
     if (record) _snapshot(ph);
     ph.params['$tool.$slider'] = v;
-    if (tool == 'erase') {
+    if (maskTools.contains(tool)) {
       if (slider == 'grow') unawaited(_applyPick());
       notifyListeners();
       return;
@@ -849,7 +859,7 @@ class EditorState extends ChangeNotifier {
   /// Ảnh đang xem đã có chỉnh sửa chưa.
   bool get edited => photo?.touchedTools.isNotEmpty ?? false;
 
-  // ── Xóa vật: vùng chọn ──
+  // ── Tẩy, Whale: vùng chọn ──
   /// Mặt nạ vùng cần xóa, cùng cỡ ảnh xem trước (0..1).
   Float32List? eraseMask;
   RgbaImage? eraseOverlay;
@@ -879,6 +889,31 @@ class EditorState extends ChangeNotifier {
     }
     _refreshOverlay(pv);
   }
+
+  /// Thêm một hình vào vùng chọn; các điểm (u, v) trong 0..1. [kind]: 1 = chữ nhật, 2 = tròn (hai góc đối nhau), 3 = nét tự do khép kín.
+  void addShape(int kind, List<(double, double)> pts) {
+    final pv = photo?.loaded?.preview;
+    if (pv == null || pts.length < 2) return;
+    _ensureMask(pv);
+    final m = eraseMask!, w = pv.width, h = pv.height;
+    if (kind == 3) {
+      fillPolygon(m, w, h, [for (final p in pts) p.$1 * w], [for (final p in pts) p.$2 * h]);
+    } else {
+      final a = pts.first, b = pts.last;
+      final x0 = math.min(a.$1, b.$1) * w, x1 = math.max(a.$1, b.$1) * w, y0 = math.min(a.$2, b.$2) * h, y1 = math.max(a.$2, b.$2) * h;
+      if (x1 - x0 < 2 || y1 - y0 < 2) return;
+      final cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+      for (var y = y0.floor().clamp(0, h - 1); y < y1.ceil().clamp(0, h); y++) {
+        for (var x = x0.floor().clamp(0, w - 1); x < x1.ceil().clamp(0, w); x++) {
+          final dx = (x + .5 - cx) / rx, dy = (y + .5 - cy) / ry;
+          if (kind == 1 ? dx.abs() <= 1 && dy.abs() <= 1 : dx * dx + dy * dy <= 1) m[y * w + x] = 1;
+        }
+      }
+    }
+    _refreshOverlay(pv);
+  }
+
+  bool get hasSelection => eraseMask?.any((v) => v > .5) ?? false;
 
   // Chọn thông minh: các phương án của lần chọn gần nhất (hẹp → rộng) và vùng đã chọn trước đó.
   List<Float32List> _picks = const [];
@@ -1049,52 +1084,94 @@ class EditorState extends ChangeNotifier {
 
   int get maskVersion => _maskVersion;
 
-  /// Xóa vùng đã chọn, vẽ lại nền và thêm các miếng vá vào ảnh (một bước hoàn tác).
-  Future<void> eraseSelection() => _erase(eraseMask, 0);
-
-  // Lần xóa gần nhất: ảnh, vùng đã xóa, số miếng vá có trước đó, đã thử mấy cách.
-  (Photo, Float32List, List<ErasePatch>, int)? _lastErase;
-  bool get canEraseAgain => _lastErase != null && identical(_lastErase!.$1, photo) && !busy && (photo?.extras.patches.length ?? 0) > _lastErase!.$3.length;
-
-  /// Chưa ưng: lấp lại đúng vùng vừa xóa bằng cách khác.
-  Future<void> eraseAgain() async {
-    final l = _lastErase;
-    if (l == null || !canEraseAgain) return;
-    await _erase(l.$2, l.$4 + 1, before: l.$3);
+  /// Tẩy bằng AI trên mạng (true) hay ngay trong máy.
+  bool cloudErase = false;
+  void setCloudErase(bool v) {
+    cloudErase = v;
+    notifyListeners();
   }
 
-  Future<void> _erase(Float32List? m, int other, {List<ErasePatch>? before}) async {
-    final ph = photo;
+  /// Tẩy vùng đã chọn, vẽ lại nền và thêm các miếng vá vào ảnh (một bước hoàn tác).
+  Future<void> eraseSelection() => _repaint(_Repaint(photo, eraseMask?.sublist(0), photo?.extras.patches ?? const [], cloud: cloudErase));
+
+  /// Whale: vẽ lại vùng đã chọn theo mô tả.
+  Future<void> whaleEdit(String prompt) => _repaint(_Repaint(photo, eraseMask?.sublist(0), photo?.extras.patches ?? const [], cloud: true, prompt: prompt));
+
+  _Repaint? _last;
+
+  /// Lần tẩy hoặc sửa gần nhất còn trên ảnh đang mở thì làm lại được; [whale] chọn loại đang hỏi.
+  bool canRepaintAgain({required bool whale}) {
+    final l = _last;
+    return l != null && identical(l.photo, photo) && !busy && (l.prompt != null) == whale && (photo?.extras.patches.length ?? 0) > l.before.length;
+  }
+
+  /// Chưa ưng: làm lại đúng vùng vừa rồi bằng cách khác.
+  Future<void> repaintAgain() async {
+    if (_last case final l? when !busy) await _repaint(l.again());
+  }
+
+  Future<void> _repaint(_Repaint r) async {
+    final ph = r.photo, m = r.mask;
     final pv = ph?.loaded?.preview;
+    if (busy) return;
     if (ph == null || pv == null || m == null || !m.any((v) => v > .5)) {
-      _say('Chạm vào vật cần xóa trước.');
+      _say(r.prompt == null ? 'Chọn vật cần tẩy trước.' : 'Chọn vùng cần sửa trước.');
       return;
     }
     busy = true;
     notifyListeners();
     try {
-      // Xóa trên ảnh đã có các miếng vá trước đó.
-      final old = before ?? ph.extras.patches;
-      final base = await compute(_withPatches, (pv, old));
-      final patches = await AiModels.instance.inpaint(base, m, other: other);
-      if (patches.isEmpty) return;
+      // Làm trên ảnh đã có các miếng vá trước đó.
+      final base = await compute(_withPatches, (pv, r.before));
+      final List<ErasePatch> patches;
+      if (!r.cloud) {
+        patches = await AiModels.instance.inpaint(base, m, other: r.tries);
+      } else {
+        patches = [await WhaleCloud.repaint(base, m, prompt: r.prompt, seed: r.tries + 1)];
+      }
+      if (patches.isEmpty || _disposed || !photos.contains(ph)) return;
       _snapshot(ph);
-      ph.extras.patches = [...old, ...patches];
-      _lastErase = (ph, m, old, other);
-      _picks = const [];
-      eraseMask = null;
-      eraseOverlay = null;
-      eraseBase = null;
+      ph.extras.patches = [...r.before, ...patches];
+      ph.edited = DateTime.now();
+      _last = r;
+      if (identical(ph, photo)) {
+        _picks = const [];
+        eraseMask = null;
+        eraseOverlay = null;
+        eraseBase = null;
+      }
       _schedule(ph);
+    } on CloudError catch (e) {
+      _say(e.message);
     } catch (e) {
-      _say('Không xóa được: $e');
+      _say(r.prompt == null ? 'Không tẩy được: $e' : 'Không sửa được: $e');
     } finally {
       busy = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
-  /// Ảnh gốc + các miếng vá (hiện khi đang ở công cụ Xóa vật, để tọa độ chấm khớp ảnh gốc).
+  /// Whale: tạo ảnh mới theo mô tả rồi mở nó như một ảnh vừa thêm. Lỗi thì ném [CloudError].
+  Future<void> whaleCreate(String prompt, (int, int) size) async {
+    final jpg = await WhaleCloud.create(prompt, width: size.$1, height: size.$2, seed: DateTime.now().millisecondsSinceEpoch % 1000000);
+    if (_disposed) return;
+    final t = DateTime.now(), two = (int v) => v.toString().padLeft(2, '0');
+    final dir = Directory('${(await _appDir()).path}${Platform.pathSeparator}photos')..createSync(recursive: true);
+    final f = File('${dir.path}${Platform.pathSeparator}Whale ${two(t.day)}-${two(t.month)} ${two(t.hour)}${two(t.minute)}${two(t.second)}.jpg');
+    _copying++;
+    try {
+      await f.writeAsBytes(jpg);
+      await addPhotos([f.path]);
+    } finally {
+      _copying--;
+    }
+  }
+
+  /// Đã đồng ý gửi vùng ảnh lên mạng chưa (hỏi một lần).
+  Future<bool> cloudAllowed() async => (await SharedPreferences.getInstance()).getBool('whale.cloud') ?? false;
+  Future<void> allowCloud() async => (await SharedPreferences.getInstance()).setBool('whale.cloud', true);
+
+  /// Ảnh gốc + các miếng vá (hiện khi đang chọn vùng, để tọa độ chấm khớp ảnh gốc).
   RgbaImage? eraseBase;
   Object? _eraseBaseFor;
 
@@ -1195,7 +1272,7 @@ class EditorState extends ChangeNotifier {
 
   // ── Lô ảnh ──
   /// Chỉ đúng với từng ảnh, không chép sang ảnh khác: cắt xoay, xóa vật, vùng chỉnh, chữ.
-  static const perPhotoTools = {'crop', 'transform', 'erase', 'local', 'text'};
+  static const perPhotoTools = {'crop', 'transform', 'erase', 'whale', 'local', 'text'};
 
   void _putLook(Photo ph, (ParamMap, Extras) look) {
     _snapshot(ph);
@@ -2114,3 +2191,16 @@ Float32List _grow(Float32List m, int w, int h, int px) {
 }
 
 double _tiltFor((RgbaImage, int) a) => estimateTilt(a.$1, mode: a.$2);
+
+/// Một lần tẩy hoặc sửa vùng: đủ để làm lại bằng cách khác.
+class _Repaint {
+  _Repaint(this.photo, this.mask, this.before, {required this.cloud, this.prompt, this.tries = 0});
+  final Photo? photo;
+  final Float32List? mask;
+  final List<ErasePatch> before;
+  final bool cloud;
+  final String? prompt;
+  final int tries;
+
+  _Repaint again() => _Repaint(photo, mask, before, cloud: cloud, prompt: prompt, tries: tries + 1);
+}

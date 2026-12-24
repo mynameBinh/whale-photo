@@ -12,6 +12,7 @@ import 'common.dart';
 import 'crop_overlay.dart';
 import 'text_layer.dart';
 import 'ic.dart';
+import 'whale_sheet.dart';
 
 /// Nút phụ (bên phải) của từng công cụ: chấm điểm xám, chọn ảnh mẫu, bỏ chọn, tô vùng, đặt lại.
 Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t) async {
@@ -20,7 +21,7 @@ Future<void> runSecondary(BuildContext context, EditorState s, ToolDef t) async 
       s.grayPicking ? s.stopGrayPick() : await s.startGrayPick();
     case 'preset':
       break;
-    case 'erase':
+    case 'erase' || 'whale':
       s.clearSelection();
     default:
       s.resetTool(t);
@@ -59,7 +60,7 @@ class _ToolBodyState extends State<ToolBody> {
 
     if (widget.panel) {
       final kids = <Widget>[
-        if (t.isAI && t.group != ToolGroup.adjust && t.id != 'erase') _aiStatus(s, tk),
+        if (t.isAI && t.group != ToolGroup.adjust && !maskTools.contains(t.id)) _aiStatus(s, tk),
         ..._extras(context, s, hue, mode),
         if (t.id == 'mixer' || t.id == 'grading') ..._sliders(s, hue, mode),
       ];
@@ -79,8 +80,8 @@ class _ToolBodyState extends State<ToolBody> {
     }
     final children = <Widget>[
       if (!widget.compact) Text(t.desc, style: TextStyle(fontSize: 12.5, height: 1.5, color: tk.muted)),
-      if (t.hasActions) ToolActions(tool: t, height: widget.compact ? 44 : 40, onPrimary: () => s.runPrimary(t), onSecondary: () => _secondary(s)),
-      if (t.isAI && t.group != ToolGroup.adjust && t.id != 'erase') _aiStatus(s, tk),
+      if (t.hasActions) ToolActions(tool: t, height: widget.compact ? 44 : 40, onPrimary: () => switch (t.id) { 'erase' => runErase(context, s), 'whale' => openWhaleEdit(context, s), _ => s.runPrimary(t) }, onSecondary: () => _secondary(s)),
+      if (t.isAI && t.group != ToolGroup.adjust && !maskTools.contains(t.id)) _aiStatus(s, tk),
       ..._extras(context, s, hue, mode),
       ..._sliders(s, hue, mode),
     ];
@@ -309,19 +310,41 @@ class _ToolBodyState extends State<ToolBody> {
         final hint = switch (mode) {
           _ when s.selecting => 'Đang tìm vật…',
           0 => widget.panel ? 'Chạm hoặc khoanh quanh vật, chọn được nhiều vật.' : 'Chạm vào vật, hoặc khoanh quanh vật. Chạm lại để bỏ chọn; chọn được nhiều vật.',
-          1 => 'Kéo cọ tô lên vật cần xóa (hợp với dây điện, vết bẩn).',
-          _ => 'Kéo để tẩy bớt phần đã tô.',
+          1 => 'Kéo cọ tô lên vật cần tẩy (hợp với dây điện, vết bẩn).',
+          _ => 'Kéo để bỏ bớt phần đã chọn.',
         };
+        final again = s.canRepaintAgain(whale: false);
         return [
-          if (!(widget.panel && (s.hasPick || s.canEraseAgain) && mode == 0 && !s.selecting)) Text(hint, style: TextStyle(fontSize: 12.5, height: 1.4, color: tk.muted)),
+          const EraseKind(),
+          if (!(widget.panel && (s.hasPick || again) && mode == 0 && !s.selecting)) Text(hint, style: TextStyle(fontSize: 12.5, height: 1.4, color: tk.muted)),
           if (mode == 0 && s.hasPick)
             _wrap([
               PickChip(label: 'Hẹp hơn', selected: false, enabled: s.canPickNarrower, onTap: s.pickNarrower),
               PickChip(label: 'Rộng hơn', selected: false, enabled: s.canPickWider, onTap: s.pickWider),
               PickChip(label: 'Bỏ lần chọn này', selected: false, onTap: s.dropPick),
             ]),
-          if (s.canEraseAgain && !s.hasPick)
-            _wrap([PickChip(label: 'Chưa ưng? Vẽ lại kiểu khác', selected: false, onTap: s.eraseAgain)]),
+          if (again && !s.hasPick)
+            _wrap([PickChip(label: 'Chưa ưng? Vẽ lại kiểu khác', selected: false, onTap: s.repaintAgain)]),
+        ];
+      case 'whale':
+        final hint = switch (mode) {
+          0 => 'Tô lên chỗ muốn đổi.',
+          4 => 'Tô để bỏ bớt phần đã chọn.',
+          3 => 'Khoanh quanh chỗ muốn đổi.',
+          _ => 'Kéo trên ảnh để đặt khung.',
+        };
+        return [
+          if (s.canRepaintAgain(whale: true))
+            _wrap([PickChip(label: 'Chưa ưng? Vẽ lại kiểu khác', selected: false, onTap: s.repaintAgain)])
+          else
+            Text(hint, style: TextStyle(fontSize: 12.5, height: 1.4, color: tk.muted)),
+          if (!widget.panel)
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: tk.text, side: BorderSide(color: tk.border, width: 1.5), minimumSize: const Size.fromHeight(40), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius))),
+              onPressed: () => openWhaleCreate(context),
+              icon: const Icon(Ic.imagePlus, size: 17),
+              label: const Text('Tạo ảnh mới'),
+            ),
         ];
       case 'curve':
         final channels = [('RGB', tk.text), ('Đỏ', const Color(0xFFD64A3B)), ('Lục', const Color(0xFF4F9A45)), ('Lam', const Color(0xFF4A74D0))];

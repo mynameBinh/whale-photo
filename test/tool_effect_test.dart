@@ -56,7 +56,7 @@ void main() {
       'frame.round': {'frame.size': 20},
     };
     // Không phải thông số vẽ ảnh: cỡ cọ, cách nút "Tự động" đo sáng. Người mẫu vẽ ngậm miệng nên không có răng để làm trắng.
-    const notRendered = {'makeup.teeth', 'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser'};
+    const notRendered = {'makeup.teeth', 'norm.keep', 'erase.grow', 'erase.brush', 'erase.eraser', 'whale.brush', 'whale.eraser'};
 
     final dead = <String>[];
     Future<void> check(String name, ParamMap from, ParamMap to, {Extras? x, Extras? y}) async {

@@ -102,7 +102,7 @@ class _DesktopEditorState extends State<DesktopEditor> {
             width: 420,
             child: ListView(shrinkWrap: true, children: [
               for (final t in tools)
-                CheckboxListTile(
+                if (t.id != 'whale') CheckboxListTile(
                   dense: true,
                   value: picked.contains(t.id),
                   onChanged: (v) => set(() => v == true ? picked.add(t.id) : picked.remove(t.id)),
@@ -180,7 +180,7 @@ class _DesktopEditorState extends State<DesktopEditor> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
                         child: Stack(children: [
-                          Positioned.fill(child: PhotoStage(compare: _compare, grayPicking: s.grayPicking, eraseMode: context.watch<EditorState>().eraseActive(desktop: true), textMode: context.watch<EditorState>().textActive(desktop: true), localMode: context.watch<EditorState>().localActive(desktop: true))),
+                          Positioned.fill(child: PhotoStage(compare: _compare, grayPicking: s.grayPicking, maskTool: context.watch<EditorState>().maskTool(desktop: true), textMode: context.watch<EditorState>().textActive(desktop: true), localMode: context.watch<EditorState>().localActive(desktop: true))),
                           if (s.grayPicking) const Positioned(left: 0, right: 0, top: 4, child: Center(child: SizedBox(width: 460, child: GrayPickBar()))),
                         ]),
                       ),
@@ -445,7 +445,7 @@ class _Section extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (trailing != null) ...[Align(alignment: Alignment.centerLeft, child: trailing!), const SizedBox(height: 12)],
               body,
-              if (id != 'preset' && id != 'erase' && toolById(id).secondary != 'Đặt lại')
+              if (id != 'preset' && !maskTools.contains(id) && toolById(id).secondary != 'Đặt lại')
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton.icon(
