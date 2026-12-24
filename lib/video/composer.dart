@@ -14,6 +14,8 @@ import 'scenes.dart';
 import 'templates.dart';
 import 'transitions.dart';
 
+part 'collage.dart';
+
 /// Một cảnh trên dòng thời gian: các ảnh/clip hiện trong cảnh và lúc mỗi cái xuất hiện.
 class Shot {
   Shot(this.index, this.start, this.end, this.items, this.appear, {this.layout = SceneLayout.full});
@@ -58,14 +60,14 @@ Timeline buildTimeline(List<MediaItem> items, int beatsPerShot, BeatGrid grid, {
       continue;
     }
     // Cảnh nhiều ảnh: mỗi ảnh vào một phách, rồi giữ thêm chút cho kịp xem.
-    final each = lead.layout.cells || lead.layout == SceneLayout.inset ? math.max(1, bps ~/ 2) : bps;
-    final beats = lead.beats ?? (n == 2 ? math.max(2, bps * 2) : n * each + 2);
+    final each = lead.layout.quick ? math.max(1, bps ~/ 2) : bps;
+    final beats = lead.beats ?? (lead.layout == SceneLayout.before ? bps * 4 : (n == 2 ? math.max(2, bps * 2) : n * each + 2));
     var len = lead.length ?? math.max(minShotSeconds, grid.after(t, beats, bar: lead.beats == null) - t);
     if (len < step * .5 && lead.length == null) len += step;
     final each2 = math.min(each * step, len / (n + .5));
     final appear = [
       for (var k = 0; k < n; k++)
-        if (k == 0 || !stagger && lead.layout != SceneLayout.strip) 0.0 else lead.length != null ? k * each2 : (grid.after(t, k * each) - t).clamp(0.0, len * .85).toDouble(),
+        if (k == 0 || !stagger && !lead.layout.steps) 0.0 else lead.length != null ? k * each2 : (grid.after(t, k * each) - t).clamp(0.0, len * .85).toDouble(),
     ];
     shots.add(Shot(shots.length, t, t + len, idx, appear, layout: lead.layout));
     t += len;
@@ -403,6 +405,20 @@ class VideoComposer {
     c.restore();
   }
 
+  /// Ảnh của item [i] nhòe hẳn đi, phủ kín [r]. Làm nhòe trên hình thu nhỏ rồi phóng lên:
+  /// mắt không thấy khác mà nhẹ hơn hẳn so với làm nhòe cả khung lớn.
+  void _blurred(Canvas c, int i, ui.Image im, Rect r, double sigma, {double zoom = 1}) {
+    final k = math.min(1.0, 180 / r.shortestSide), w = (r.width * k).ceil(), h = (r.height * k).ceil(), soft = math.max(.5, sigma * k);
+    final rec = ui.PictureRecorder();
+    _cover(Canvas(rec), im, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()).inflate(soft * 1.5), flip: items[i].flip, paint: Paint()
+      ..filterQuality = FilterQuality.medium
+      ..imageFilter = ui.ImageFilter.blur(sigmaX: soft, sigmaY: soft, tileMode: TileMode.clamp));
+    final pic = rec.endRecording(), small = pic.toImageSync(w, h);
+    pic.dispose();
+    c.drawImageRect(small, Rect.fromCenter(center: Offset(w / 2, h / 2), width: w / math.max(1, zoom), height: h / math.max(1, zoom)), r, Paint()..filterQuality = FilterQuality.medium);
+    small.dispose();
+  }
+
   /// Ảnh của item [i] phủ kín [r], theo phần phóng, lật, điểm lấy khung người dùng đã chỉnh.
   void _item(Canvas c, int i, ui.Image im, Rect r, {double zoom = 1, Offset pan = Offset.zero, double radius = 0}) =>
       _cover(c, im, r, zoom: zoom * items[i].zoom, pan: _focus(i, pan), radius: radius, flip: items[i].flip);
@@ -419,6 +435,7 @@ class VideoComposer {
   }
 
   void _shot(Canvas c, Size size, Rect content, Shot s, double t) {
+    if (s.layout.designed) return _collage(c, size, content, s, t);
     final local = t - s.start, first = s.items.first;
     final u = math.min(size.width, size.height) / 1080;
     // Đã có chuyển cảnh thì ô đầu tiên hiện sẵn.
@@ -435,9 +452,7 @@ class VideoComposer {
         // Nền là chính ảnh ấy, nhòe hẳn đi.
         c.save();
         c.clipRect(content);
-        _cover(c, im, content.inflate(60 * u), flip: items[first].flip, paint: Paint()
-          ..filterQuality = FilterQuality.low
-          ..imageFilter = ui.ImageFilter.blur(sigmaX: 42 * u, sigmaY: 42 * u, tileMode: TileMode.clamp));
+        _blurred(c, first, im, content, 42 * u);
         c.drawRect(content, Paint()..color = card ? const Color(0x5CFFFFFF) : const Color(0x40000000));
         final pad = card ? 26 * u : 0.0, room = card ? content.deflate(content.shortestSide * .09) : content;
         final src = Size(im.width.toDouble(), im.height.toDouble());
@@ -482,12 +497,14 @@ class VideoComposer {
       case final l when l.cells && s.items.length > 1:
         final gap = style.gap * 44 * u, area = content.deflate(gap);
         final cells = cellsOf(l, area, s.items.length, gap);
+        if (s.appear.last > 0) _under(c, content, s, local);
         for (var k = 0; k < s.items.length; k++) {
           if (hidden(k)) continue;
           final r = cells[k], im = _imageFor(s.items[k], local - s.appear[k]);
           if (im == null) continue;
           final e = enter(k, .36), round = style.corner * 64 * u;
           final (zz, pp) = _kenBurns(s.index * 4 + k, local / math.max(.01, s.length));
+          c.drawRect(r.inflate(gap), Paint()..color = style.background.withValues(alpha: e));
           c.save();
           if (l == SceneLayout.split) {
             c.clipRect(r);
@@ -661,6 +678,8 @@ class VideoComposer {
         if (showDate) _text(c, vnDate(date, weekday: false), _font('WhaleMono', fontSize: 26 * u, color: const Color(0xDDFFFFFF)), Offset(40 * u, h - 62 * u), align: TextAlign.left);
       case VideoOverlay.none:
         break;
+      default:
+        _designed(c, size, content, t, u);
     }
   }
 

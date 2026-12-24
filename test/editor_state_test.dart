@@ -139,6 +139,8 @@ void main() {
         ('hong.cube', Uint8List.fromList('xin chào'.codeUnits)),
       ]);
       expect(said, contains('Đã nhập "phim"'));
+      expect(s.photo!.params['basic.contrast'], 22, reason: 'LUT không xóa phần đã chỉnh');
+      expect(s.presets.where(s.isUsing).map((p) => p.name), ['phim']);
       expect(said, contains('hong.cube: Tệp này không phải LUT .cube.'));
       s.addText('Chào');
       s.updateExtras((x) => x.patches = [ErasePatch(.1, .1, .2, .2, 4, 4, Uint8List.fromList(List.filled(64, 200)))]);
@@ -153,6 +155,7 @@ void main() {
       expect(s2.presets.where((p) => p.mine).map((p) => p.name), containsAll(['Của tôi', 'phim']));
       await s2.open(0);
       await settled(s2);
+      expect(s2.presets.where(s2.isUsing).map((p) => p.name), ['phim'], reason: 'mở lại vẫn nhận ra LUT đang dùng');
       final x = s2.photo!.extras;
       expect(x.texts.single.text, 'Chào');
       expect(x.patches.single.rgba, everyElement(200));

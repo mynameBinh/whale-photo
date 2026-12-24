@@ -20,8 +20,6 @@ import '../video/exporter.dart';
 import '../video/media.dart';
 import '../video/music.dart' show BeatGrid;
 import '../video/notes.dart';
-import '../video/project_store.dart' show Recorded;
-import '../video/scenes.dart';
 import '../video/templates.dart';
 import '../video/video_state.dart';
 import '../widgets/common.dart';
@@ -68,22 +66,21 @@ Future<void> openVideoProject(BuildContext context, String id) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoEditorScreen(projectId: id)));
 
 class VideoEditorScreen extends StatelessWidget {
-  const VideoEditorScreen({super.key, this.paths = const [], this.recorded = const [], this.projectId, this.templateId = 'cut'});
+  const VideoEditorScreen({super.key, this.paths = const [], this.projectId, this.at, this.templateId = 'cut'});
   final List<String> paths;
 
-  /// Các đoạn vừa quay: thêm vào daily [projectId] (null thì tạo daily mới), nguyên độ dài, giữ giờ quay.
-  final List<Recorded> recorded;
   final String? projectId;
+
+  /// Mở ra ngay ở cảnh này (cảnh vừa quay).
+  final int? at;
   final String templateId;
 
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider(
         create: (_) {
           final s = VideoState(templateId: templateId);
-          if (recorded.isNotEmpty) {
-            s.record(recorded, projectId: projectId);
-          } else if (projectId != null) {
-            s.open(projectId!);
+          if (projectId != null) {
+            s.open(projectId!, at: at);
           } else {
             s.addMedia(paths);
           }
@@ -120,10 +117,30 @@ class _VideoEditor extends StatefulWidget {
   State<_VideoEditor> createState() => _VideoEditorState();
 }
 
+/// Đồng hồ của bản xem trước. Video chỉ có 30 hình mỗi giây, nên lúc phát [frame] chỉ đổi 30 lần mỗi giây:
+/// màn 120 Hz không phải vẽ lại cùng một hình bốn lần.
+class PlayClock extends ValueNotifier<double> {
+  PlayClock() : super(0);
+  final frame = ValueNotifier<double>(0);
+  bool running = false;
+
+  @override
+  set value(double v) {
+    super.value = v;
+    frame.value = running ? (v * videoFps + 1e-6).floor() / videoFps : v;
+  }
+
+  @override
+  void dispose() {
+    frame.dispose();
+    super.dispose();
+  }
+}
+
 class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   final _player = AudioPlayer();
-  final _time = ValueNotifier<double>(0);
+  final _time = PlayClock();
   final _playingNow = ValueNotifier<bool>(false);
   late final AppLifecycleListener _life;
   Duration _base = Duration.zero;
@@ -143,6 +160,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     _ticker = createTicker(_tick);
     _player.setReleaseMode(ReleaseMode.stop);
     final s = _s;
+    _time.frame.addListener(() => s.lookAt(_time.value));
     ensureComposerResources().then((_) {
       if (mounted) s.repaint.value++;
     });
@@ -187,7 +205,8 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
         _startAudio(t);
       }
     }
-    _time.value = t;
+    // Dòng thời gian trượt 60 lần mỗi giây là đủ mượt.
+    if ((t - _time.value).abs() > 1 / 70) _time.value = t;
   }
 
   /// Bản trộn sẵn (tiếng clip và nhạc) nếu có, không thì chỉ nhạc nền.
@@ -215,6 +234,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
 
   void _run(double from) {
     _from = from;
+    _time.running = _s.playing = true;
     _time.value = from;
     _base = Duration.zero;
     if (_ticker.isActive) _ticker.stop();
@@ -240,7 +260,8 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
   void _pause() {
     _until = _back = null;
     if (!_playing) return;
-    _playingNow.value = false;
+    _playingNow.value = _time.running = _s.playing = false;
+    _time.value = _time.value;
     if (_ticker.isActive) _ticker.stop();
     _player.pause();
   }
@@ -349,6 +370,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     );
     String? out;
     Object? error;
+    s.exporting = true;
     try {
       out = await exportVideo(
         composerFor: (f) => s.composer(frames: f.isEmpty ? null : f),
@@ -364,6 +386,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
     } catch (e) {
       error = e;
     }
+    s.exporting = false;
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
     if (error is ExportCancelled) return;
@@ -591,7 +614,7 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
 class _Bar extends StatelessWidget {
   const _Bar({required this.state, required this.time, required this.tool, required this.onTool, required this.onSplit, required this.onType, required this.wide});
   final VideoState state;
-  final ValueNotifier<double> time;
+  final PlayClock time;
   final _Tool tool;
   final ValueChanged<_Tool> onTool;
   final VoidCallback onSplit;
@@ -693,7 +716,7 @@ String _fmt(double s) {
 class _Preview extends StatefulWidget {
   const _Preview({required this.state, required this.time, required this.playing, required this.onToggle, required this.onPause, required this.onType, required this.onFull});
   final VideoState state;
-  final ValueNotifier<double> time;
+  final PlayClock time;
   final ValueNotifier<bool> playing;
   final VoidCallback onToggle, onPause, onFull;
   final Future<bool> Function(TextNote n) onType;
@@ -960,16 +983,16 @@ class _PreviewState extends State<_Preview> {
 }
 
 class ComposerPainter extends CustomPainter {
-  ComposerPainter(this.composer, this.time, Listenable repaint, {required this.playing}) : super(repaint: Listenable.merge([time, repaint]));
+  ComposerPainter(this.composer, this.time, Listenable repaint, {required this.playing}) : super(repaint: Listenable.merge([time.frame, repaint]));
   final VideoComposer composer;
-  final ValueNotifier<double> time;
+  final PlayClock time;
   final bool playing;
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.clipRect(Offset.zero & size);
     // Đang dừng ở đầu: cho xem giữa cảnh đầu (đã hiện đủ hình và chữ) thay vì khung đen lúc mở màn.
-    final t = time.value;
+    final t = time.frame.value;
     composer.paint(canvas, size, !playing && t == 0 && composer.focus == null ? composer.posterTime : t);
   }
 
@@ -983,7 +1006,7 @@ class _GuidePainter extends CustomPainter {
   final TextNote? note;
   final bool clip;
   final Rect frame;
-  final ValueNotifier<double> time;
+  final PlayClock time;
   final SereneTokens tk;
   final bool x, y;
 
@@ -1056,7 +1079,7 @@ class _GuidePainter extends CustomPainter {
 class _FullScreen extends StatelessWidget {
   const _FullScreen({required this.state, required this.time, required this.playing, required this.onToggle, required this.onSeek});
   final VideoState state;
-  final ValueNotifier<double> time;
+  final PlayClock time;
   final ValueNotifier<bool> playing;
   final VoidCallback onToggle;
   final ValueChanged<double> onSeek;
@@ -1131,18 +1154,26 @@ class _Act extends StatelessWidget {
 
 // ───────────────────────── Mẫu ─────────────────────────
 
-class _TemplateTab extends StatelessWidget {
+class _TemplateTab extends StatefulWidget {
   const _TemplateTab({required this.onRestart, required this.onClose});
   final VoidCallback onRestart, onClose;
+
+  @override
+  State<_TemplateTab> createState() => _TemplateTabState();
+}
+
+class _TemplateTabState extends State<_TemplateTab> {
+  late TemplateGroup _group = context.read<VideoState>().template.group;
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<VideoState>();
     // Thẻ mẫu chạy bằng chính ảnh, clip đang có.
-    final shows = {for (final t in videoTemplates) t: _sample(s, t)};
+    final values = [for (final t in videoTemplates) if (t.group == _group) t];
+    final shows = {for (final t in values) t: _sample(s, t)};
     return ToolPanel(
       title: 'Mẫu',
-      onClose: onClose,
+      onClose: widget.onClose,
       actions: [
         OutlinedButton(
           style: OutlinedButton.styleFrom(foregroundColor: context.tk.text, minimumSize: const Size(0, 34), padding: const EdgeInsets.symmetric(horizontal: 12), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
@@ -1155,9 +1186,12 @@ class _TemplateTab extends StatelessWidget {
           child: const Text('Chỉnh mẫu', style: TextStyle(fontSize: 12.5)),
         ),
       ],
-      child: SingleChildScrollView(
-        child: LiveStrip<VideoTemplate>(
-          values: videoTemplates,
+      child: ListView(padding: EdgeInsets.only(top: 2, bottom: 8 + bottomGap(context)), children: [
+        GroupTabs<TemplateGroup>(values: TemplateGroup.values, selected: _group, label: (g) => g.label, onPick: (g) => setState(() => _group = g)),
+        const SizedBox(height: 4),
+        LiveStrip<VideoTemplate>(
+          key: ValueKey(_group),
+          values: values,
           selected: s.template,
           label: (t) => t.name,
           size: const Size(82, 138),
@@ -1168,24 +1202,24 @@ class _TemplateTab extends StatelessWidget {
           },
           onTap: (t) {
             s.applyTemplate(t);
-            onRestart();
+            widget.onRestart();
           },
         ),
-      ),
+      ]),
     );
   }
 
   static VideoComposer? _sample(VideoState s, VideoTemplate t) {
     if (s.items.isEmpty) return null;
-    final n = math.min(math.max(4, t.layout.most), 8);
+    final n = t.mix.isEmpty ? math.min(math.max(4, t.layout.most), 9) : math.min(12, t.mix.take(4).fold(0, (n, l) => n + l.most));
     final items = [for (var k = 0; k < n; k++) MediaItem('', source: s.items[k % s.items.length].source)];
-    arrange(items, t.layout);
+    t.place(items);
     return VideoComposer(
       template: t,
       transition: t.transition,
       timeline: buildTimeline(items, t.beatsPerShot, BeatGrid.even(.5)),
       items: items,
-      title: t.title,
+      title: t.titleFor(s.date),
       date: s.date,
       style: VideoStyle.of(t),
       showDate: true,
@@ -1278,12 +1312,12 @@ class _StyleSheetState extends State<_StyleSheet> {
             slider('Cỡ chữ', st.titleScale, (v) => st.titleScale = v, min: .5, max: 1.8),
             if (o == VideoOverlay.vlog) sw('REC và giờ', st.showRec, (v) => s.editStyle((x) => x.showRec = v)),
             if (o == VideoOverlay.film) sw('Viền phim', st.showFrame, (v) => s.editStyle((x) => x.showFrame = v)),
-            if (o == VideoOverlay.film) sw('Dấu ngày màu cam', st.showStamp, (v) => s.editStyle((x) => x.showStamp = v)),
+            if (o == VideoOverlay.film || o == VideoOverlay.stamp) sw('Dấu ngày màu cam', st.showStamp, (v) => s.editStyle((x) => x.showStamp = v)),
             if (o == VideoOverlay.soft) sw('Viền trắng', st.showFrame, (v) => s.editStyle((x) => x.showFrame = v)),
             sw('Chớp sáng theo phách mạnh', st.flash, (v) => s.editStyle((x) => x.flash = v)),
             sw('Nhún theo phách', st.punch, (v) => s.editStyle((x) => x.punch = v)),
             slider('Trôi nhẹ', st.kenBurns, (v) => st.kenBurns = v),
-            if (o == VideoOverlay.film) slider('Hạt film', st.grain, (v) => st.grain = v),
+            if (const {VideoOverlay.film, VideoOverlay.stamp, VideoOverlay.script}.contains(o)) slider('Hạt film', st.grain, (v) => st.grain = v),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(

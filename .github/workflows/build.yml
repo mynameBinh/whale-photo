@@ -86,7 +86,7 @@ jobs:
           channel: stable
       - name: Tạo thư mục nền tảng nếu chưa có
         run: '[ -d android ] || flutter create --platforms=android --project-name serene --org app.serene .'
-      - run: flutter build apk --release
+      - run: flutter build apk --release --target-platform android-arm,android-arm64
       - name: Đưa lên GitHub Release "build-latest"
         if: github.event_name != 'pull_request'
         shell: bash

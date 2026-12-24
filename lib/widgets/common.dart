@@ -56,7 +56,10 @@ class SereneLogo extends StatelessWidget {
 
 /// Hiện một RgbaImage (ảnh đã xử lý) bằng ui.Image.
 class RgbaImageView extends StatefulWidget {
-  const RgbaImageView({super.key, required this.image, this.fit = BoxFit.contain});
+  const RgbaImageView({super.key, required this.image, this.fit = BoxFit.contain, this.onShown});
+
+  /// Gọi khi ảnh vừa đổi đã giải mã xong và lên hình.
+  final void Function(RgbaImage im)? onShown;
   final RgbaImage? image;
   final BoxFit fit;
 
@@ -93,6 +96,7 @@ class _RgbaImageViewState extends State<RgbaImageView> {
         return;
       }
       _show(out);
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.onShown?.call(im));
     });
   }
 

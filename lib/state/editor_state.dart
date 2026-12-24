@@ -4,8 +4,10 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +27,7 @@ import '../engine/auto.dart';
 import '../engine/white_balance.dart';
 import '../engine/filters.dart';
 import '../engine/image_io.dart';
+import '../engine/live_look.dart';
 import '../engine/measure.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
@@ -182,7 +185,12 @@ class EditorState extends ChangeNotifier {
   /// việc đọc ảnh chạy tiếp phía sau.
   Future<void> addPhotos(List<String> paths) async {
     if (paths.isEmpty) return;
-    paths = await _keepCopies(paths);
+    _copying++;
+    try {
+      paths = await _keepCopies(paths);
+    } finally {
+      _copying--;
+    }
     final start = photos.length;
     final added = [for (final p in paths) Photo(p)];
     photos.addAll(added);
@@ -192,12 +200,17 @@ class EditorState extends ChangeNotifier {
   /// Đọc ảnh nhỏ cho các ảnh chưa có, mỗi lúc hai ảnh.
   Future<void> _loadThumbs(List<Photo> list) async {
     final queue = [for (final ph in list) if (ph.baseThumb == null && ph.error == null) ph];
+    if (queue.isEmpty) return;
+    Directory? thumbs;
+    try {
+      thumbs = Directory('${(await _appDir()).path}/thumbs');
+    } catch (_) {}
     Future<void> worker() async {
       while (queue.isNotEmpty) {
         final ph = queue.removeAt(0);
         if (ph.baseThumb != null || !photos.contains(ph)) continue;
         try {
-          ph.baseThumb = await loadThumb(ph.path);
+          ph.baseThumb = await loadThumb(ph.path, keep: thumbs);
           await _thumbFromBase(ph);
         } catch (e) {
           ph.error = _loadError(ph, e);
@@ -323,6 +336,8 @@ class EditorState extends ChangeNotifier {
     selectedText = null;
     live.clear();
     _healTryOf = -1;
+    _dropLook();
+    unawaited(LiveLook.load());
     // Đang mở một công cụ mà chuyển ảnh: Hủy chỉ trả lại ảnh mới.
     if (activeTool != null) _session = (Map.of(ph.params), ph.extras.copy());
     _keepRecent(ph);
@@ -353,7 +368,7 @@ class EditorState extends ChangeNotifier {
     selected.clear();
     current = photos.isEmpty ? -1 : math.max(0, was == null ? -1 : photos.indexOf(was));
     _recent.removeWhere((ph) => !photos.contains(ph));
-    if (Platform.isIOS || Platform.isAndroid) unawaited(_cleanCopies());
+    unawaited(_cleanCopies());
     notifyListeners();
     if (photos.isNotEmpty && !identical(photo, was)) unawaited(open(current));
   }
@@ -1284,7 +1299,8 @@ class EditorState extends ChangeNotifier {
     }
     _snapshot(ph);
     final pr = presets[i];
-    final own = pr.full ? _lookTools : const {'basic', 'preset'};
+    // LUT chỉ là một lớp màu nằm trên: không đụng tới phần người dùng đã chỉnh.
+    final own = pr.full ? _lookTools : {'preset', if (pr.extras.lut == null) 'basic'};
     ph.params
       ..removeWhere((k, _) => own.contains(k.split('.').first))
       ..addAll(pr.params);
@@ -1300,6 +1316,31 @@ class EditorState extends ChangeNotifier {
         ..grading = x.grading;
     }
     _schedule(ph);
+  }
+
+  /// Ảnh đang mở có dùng [p] không (đọc lại từ tệp thì LUT là bản khác nhưng cùng nội dung).
+  bool isUsing(UserPreset p) {
+    final ph = photo, a = p.extras.lut, b = ph?.extras.lut;
+    if (ph == null || filterIndex > 0) return false;
+    if (a == null) return b == null && p.params.isNotEmpty && p.params.entries.every((e) => ph.params[e.key] == e.value);
+    if (b == null) return false;
+    if (identical(a, b)) return true;
+    if (a.size != b.size || a.title != b.title) return false;
+    for (var i = 0; i < a.data.length; i += 37) {
+      if ((a.data[i] - b.data[i]).abs() > 1e-6) return false;
+    }
+    return true;
+  }
+
+  /// Gộp màu đang chỉnh thành một LUT của người dùng.
+  Future<void> saveLut(String name) async {
+    final ph = photo;
+    if (ph == null) return;
+    final params = Map.of(ph.params), extras = Extras(curveRgb: ph.extras.curveRgb, curveR: ph.extras.curveR, curveG: ph.extras.curveG, curveB: ph.extras.curveB, mixer: ph.extras.mixer, grading: ph.extras.grading, lut: ph.extras.lut, match: ph.extras.match).copy();
+    final lut = await _bakeLut(params, extras, name);
+    presets.add(UserPreset(name, {}, Extras(lut: lut), mine: true, swatch: 0xFFA88A7A));
+    unawaited(_savePresets());
+    _say('Đã lưu "$name" vào LUT › Của tôi.');
   }
 
   /// Các công cụ tạo nên một "look" (lưu được thành preset).
@@ -1373,7 +1414,7 @@ class EditorState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── Bộ lọc dựng sẵn ──
+  // ── LUT dựng sẵn ──
   int get filterIndex => (photo?.params['preset.filter'] ?? 0).round();
 
   void applyFilter(int i) {
@@ -1382,7 +1423,7 @@ class EditorState extends ChangeNotifier {
     _snapshot(ph);
     ph.extras.lut = filterLut(i);
     if (i <= 0) {
-      ph.params.remove('preset.filter');
+      ph.params.removeWhere((k, _) => k.startsWith('preset.'));
     } else {
       ph.params['preset.filter'] = i.toDouble();
       ph.params.putIfAbsent('preset.amount', () => 80);
@@ -1422,7 +1463,7 @@ class EditorState extends ChangeNotifier {
     presets.add(UserPreset(name, Map.of(ph.params)..removeWhere((k, _) => !_lookTools.contains(k.split('.').first)), x, mine: true, swatch: 0xFFA88A7A, full: true));
     presetIndex = presets.length - 1;
     unawaited(_savePresets());
-    _say('Đã lưu "$name" vào Bộ lọc › Của tôi.');
+    _say('Đã lưu "$name" vào LUT › Của tôi.');
   }
 
   void removePreset(int i) {
@@ -1621,7 +1662,7 @@ class EditorState extends ChangeNotifier {
           dst = '${dir.path}${Platform.pathSeparator}${k}_$name';
         }
         // Tệp tạm của bộ chọn ảnh thì chuyển hẳn sang (không tốn chỗ gấp đôi).
-        final temp = p.contains('/tmp/') || p.contains('/cache/');
+        final temp = p.contains('/tmp/') || p.toLowerCase().contains('/cache');
         try {
           if (!temp) throw const FileSystemException();
           await File(p).rename(dst);
@@ -1639,6 +1680,7 @@ class EditorState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _dropLook();
     _saveTimer?.cancel();
     _settle?.cancel();
     super.dispose();
@@ -1660,23 +1702,39 @@ class EditorState extends ChangeNotifier {
       final f = File('${(await _appDir()).path}${Platform.pathSeparator}autosave.serene');
       if (photos.isEmpty) {
         if (f.existsSync()) f.deleteSync();
-        if (Platform.isIOS || Platform.isAndroid) _cleanCopies();
+        unawaited(_cleanCopies());
         return;
       }
       final st = await _store();
       final json = projectJson(store: st);
       await st.settle();
+      // Chỉ đổi công cụ, đổi tab thì dự án vẫn y nguyên: không ghi lại.
+      if (json == _saved && f.existsSync()) return;
       await _writeSafely(f, json);
+      _saved = json;
     } catch (_) {}
   }
 
+  String? _saved;
+
   /// Xóa bản chép của ảnh không còn trong danh sách.
+  /// Đang chép ảnh vào mà chưa kịp đưa vào danh sách: đừng dọn nhầm.
+  int _copying = 0;
   Future<void> _cleanCopies() async {
-    final dir = Directory('${(await _appDir()).path}${Platform.pathSeparator}photos');
-    if (!dir.existsSync()) return;
-    final keep = {for (final ph in photos) ph.path};
-    for (final f in dir.listSync().whereType<File>()) {
-      if (!keep.contains(f.path)) f.deleteSync();
+    if (_copying > 0) return;
+    final home = (await _appDir()).path;
+    final dir = Directory('$home${Platform.pathSeparator}photos'), small = Directory('$home/thumbs');
+    final names = {for (final ph in photos) ph.name};
+    if (dir.existsSync() && (Platform.isIOS || Platform.isAndroid)) {
+      for (final f in dir.listSync().whereType<File>()) {
+        if (!names.contains(f.path.split(RegExp(r'[/\\]')).last)) f.deleteSync();
+      }
+    }
+    if (small.existsSync()) {
+      for (final f in small.listSync().whereType<File>()) {
+        final n = f.path.split(RegExp(r'[/\\]')).last;
+        if (!names.any((e) => n.startsWith('${e}_'))) f.deleteSync();
+      }
     }
   }
 
@@ -1703,6 +1761,7 @@ class EditorState extends ChangeNotifier {
       await _loadProject(m, await _store());
       final pf = await _presetFile();
       (await _store()).clean([text, if (pf.existsSync()) await pf.readAsString()]);
+      await _cleanCopies();
     } catch (_) {
     } finally {
       _restoring = false;
@@ -1772,9 +1831,75 @@ class EditorState extends ChangeNotifier {
         if (identical(ph, photo)) unawaited(_render(ph));
       });
     }
+    if (_looking = live && _lookLive(ph)) return notifyListeners();
     unawaited(_render(ph, draft: live && _fullMs > 40));
     notifyListeners();
   }
+
+  // ── Kéo thanh màu bằng GPU ──
+  /// Ảnh đang kéo, hiện đè lên ảnh đã vẽ. Null = không kéo.
+  final look = ValueNotifier<LiveLook?>(null);
+  RgbaImage? _lookBase, _lookEnd;
+  ui.Image? _lookPhoto;
+  bool _looking = false, _lookBusy = false, _lookAgain = false;
+
+  /// Vẽ lần kéo này bằng GPU. False khi không làm được (đổi cả hình, có tối góc, hạt, viền): để CPU vẽ.
+  bool _lookLive(Photo ph) {
+    if (!LiveLook.ready || !identical(ph, photo) || cropping || touchTool != null) return false;
+    final p = _viewParams(ph), st = ph._full, base = st.geo;
+    if (base == null || !LiveLook.fits(p) || st.geoKey != _keyOf(p, isGeometryKey, const []) || st.detailKey != _detailKey(ph, p, ph.extras)) return false;
+    _lookEnd = null;
+    _want = null; // lượt vẽ CPU đang chờ thì khỏi cần
+    if (_lookBusy) {
+      _lookAgain = true;
+      return true;
+    }
+    _lookBusy = true;
+    () async {
+      try {
+        do {
+          _lookAgain = false;
+          if (!identical(base, _lookBase)) {
+            final im = await LiveLook.upload(base.pixels, base.width, base.height);
+            _dropLook();
+            _lookBase = base;
+            _lookPhoto = im;
+          }
+          final cube = await LiveLook.upload(LiveLook.bake(ColorPipeline(_viewParams(ph), ph.extras.forColor())), LiveLook.size * LiveLook.size, LiveLook.size);
+          final photoIm = _lookPhoto;
+          if (_disposed || photoIm == null || !identical(ph, photo)) {
+            cube.dispose();
+            break;
+          }
+          final old = look.value;
+          look.value = LiveLook(photoIm, cube);
+          if (old != null) SchedulerBinding.instance.addPostFrameCallback((_) => old.cube.dispose());
+        } while (_lookAgain);
+      } finally {
+        _lookBusy = false;
+      }
+    }();
+    return true;
+  }
+
+  /// Ảnh vẽ đủ nét đã lên màn hình: bỏ lớp GPU.
+  void lookShown(RgbaImage im) {
+    if (identical(im, _lookEnd)) _dropLook();
+  }
+
+  void _dropLook() {
+    final old = look.value, im = _lookPhoto;
+    _lookBase = _lookEnd = _lookPhoto = null;
+    if (!_disposed) look.value = null;
+    if (im == null && old == null) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      old?.cube.dispose();
+      im?.dispose();
+    });
+  }
+
+  String _detailKey(Photo ph, ParamMap params, Extras extras) =>
+      _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), Object.hashAll(extras.heals), Object.hashAll(extras.paints), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
 
   /// Thời gian vẽ đủ nét gần nhất (ms), để biết máy có cần bản nháp khi kéo không.
   int _fullMs = 0;
@@ -1819,7 +1944,7 @@ class EditorState extends ChangeNotifier {
     final partial = crop || params.length != ph.params.length;
     final src = draft ? ph._half ??= await _shrinkBg(pv, previewMaxSide ~/ 2) : pv;
     final st = draft ? ph._draft : ph._full;
-    final dk = _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), Object.hashAll(extras.heals), Object.hashAll(extras.paints), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
+    final dk = _detailKey(ph, params, extras);
     if (st.detailKey != dk || st.detail == null) {
       st.detail = await renderDetail(src, params, extras.patches, ph.ai, heals: extras.heals, paints: extras.paints);
       st.detailKey = dk;
@@ -1835,6 +1960,7 @@ class EditorState extends ChangeNotifier {
     // Vừa chấm thêm đốm trong lúc vẽ: ảnh đang hiện đã có đốm đó, bản này thì chưa. Đợi bản kế tiếp.
     if (_want != null && identical(ph, _want) && extras.heals.length < ph.extras.heals.length) return;
     ph.rendered = out;
+    if (identical(ph, photo) && !_lookBusy && (!_looking || _print(ph.params, ph.extras) == now)) _lookEnd = out;
     ph.wholeFrame = crop;
     live.removeWhere((s) => s.until != null && (s.until! <= extras.paints.length || ph.extras.paints.length < s.until!));
     if (!draft) {
@@ -1868,6 +1994,7 @@ class EditorState extends ChangeNotifier {
 
 // ── Hàm chạy nền (compute) ──
 
+Future<CubeLut> _bakeLut(ParamMap p, Extras x, String name) => Isolate.run(() => ColorPipeline(p, x).toLut(title: name));
 Future<List<RgbaImage>> _filterThumbs(RgbaImage im) => Isolate.run(() => filterThumbs(im));
 
 Future<RgbaImage> _shrinkBg(RgbaImage im, int side) => Isolate.run(() => shrink(im, side));

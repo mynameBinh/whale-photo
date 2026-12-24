@@ -77,7 +77,28 @@ Future<LoadedPhoto> loadPhoto(String path) async {
 }
 
 /// Ảnh nhỏ cho danh sách.
-Future<RgbaImage> loadThumb(String path) async => (await decodePhoto(await readPhotoBytes(path), maxSide: thumbMaxSide)).$1;
+/// [keep]: thư mục cất ảnh nhỏ đã làm, để lần mở app sau không phải giải mã lại từng ảnh gốc.
+Future<RgbaImage> loadThumb(String path, {Directory? keep}) async {
+  File? f;
+  if (keep != null) {
+    try {
+      f = File('${keep.path}/${thumbName(path, await File(path).stat())}');
+      if (f.existsSync()) return (await decodePhoto(await f.readAsBytes())).$1;
+    } catch (_) {}
+  }
+  final im = (await decodePhoto(await readPhotoBytes(path), maxSide: thumbMaxSide)).$1;
+  if (f != null) {
+    final to = f;
+    Isolate.run(() {
+      to.parent.createSync(recursive: true);
+      to.writeAsBytesSync(encodePhoto(im, quality: 90));
+    }).ignore();
+  }
+  return im;
+}
+
+/// Tên theo tên tệp, dung lượng và giờ sửa: iOS đổi đường dẫn app sau mỗi lần cài nên không dùng đường dẫn.
+String thumbName(String path, FileStat s) => '${path.split(RegExp(r'[/\\]')).last}_${s.size}_${s.modified.millisecondsSinceEpoch ~/ 1000}.jpg';
 
 /// Xuất ảnh đầy đủ độ phân giải ra JPEG.
 /// [maxEdge] > 0 = thu nhỏ để cạnh dài nhất không vượt quá giá trị này.

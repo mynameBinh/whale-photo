@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../engine/ai/models.dart';
 import '../video/ffmpeg.dart';
 import '../video/project_store.dart';
 
@@ -17,12 +18,14 @@ abstract final class AppStorage {
   static final _started = DateTime.now();
 
   /// Thư mục tạm trên điện thoại là của riêng app nên dọn được hết; trên máy tính dùng chung, chỉ đụng tệp của mình.
+  /// iPhone có hai chỗ tạm: Caches, và tmp là nơi camera cùng bộ chọn ảnh để lại bản chép.
   static Future<List<FileSystemEntity>> _temp() async {
     final d = await videoTempDir();
-    if (!d.existsSync()) return const [];
     return [
-      for (final e in d.listSync(followLinks: false))
-        if (Platform.isIOS || Platform.isAndroid || e.path.split(RegExp(r'[/\\]')).last.startsWith('whale_')) e,
+      for (final at in {d.path, if (Platform.isIOS) Directory.systemTemp.path})
+        if (Directory(at).existsSync())
+          for (final e in Directory(at).listSync(followLinks: false))
+            if (Platform.isIOS || Platform.isAndroid || e.path.split(RegExp(r'[/\\]')).last.startsWith('whale_')) e,
     ];
   }
 
@@ -31,9 +34,14 @@ abstract final class AppStorage {
     // Trên máy tính có thể đang mở hai cửa sổ: chừa tệp mới trong ngày.
     final before = Platform.isWindows ? _started.subtract(const Duration(days: 1)) : _started;
     try {
+      final models = Platform.isAndroid ? File('${(await videoTempDir()).path}/models_${AiModels.edition}') : null;
+      final fresh = models?.existsSync() ?? false;
       for (final e in await _temp()) {
+        // Android phải chép mô hình ra ngoài mới đọc được: giữ lại, đừng để lần mở app nào cũng chép lại 100 MB.
+        if (fresh && (e.path.endsWith('.onnx') || e.path == models!.path)) continue;
         await _drop(e, before);
       }
+      if (models != null && !fresh) await models.create();
       await VideoProjects.tidy();
     } catch (_) {}
   }

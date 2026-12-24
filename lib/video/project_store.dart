@@ -132,7 +132,7 @@ abstract final class VideoProjects {
     final name = path.split(RegExp(r'[/\\]')).last;
     final to = '${dir.path}/${newId()}_$name';
     final tmp = (await getTemporaryDirectory()).path;
-    if (own || path.startsWith(tmp) || path.contains('/tmp/') || path.contains('/cache/')) {
+    if (own || path.startsWith(tmp) || path.contains('/tmp/') || path.toLowerCase().contains('/cache')) {
       try {
         return (await File(path).rename(to)).path;
       } catch (_) {}

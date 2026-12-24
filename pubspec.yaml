@@ -42,6 +42,7 @@ flutter:
   shaders:
     - shaders/transition.frag
     - shaders/effect.frag
+    - shaders/look.frag
   fonts:
     - family: WhaleIcons
       fonts:

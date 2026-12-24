@@ -11,6 +11,7 @@ import 'package:serene/video/media.dart';
 import 'package:serene/video/music.dart';
 import 'package:serene/video/scenes.dart';
 import 'package:serene/video/speed.dart';
+import 'package:serene/video/templates.dart' show videoTemplates;
 
 void main() {
   test('chữ: tùy biến lưu và mở lại đủ, dự án cũ thiếu mục mới vẫn mở được', () {
@@ -84,6 +85,38 @@ void main() {
           }
         }
       }
+    }
+  });
+
+  test('mẫu: mọi mẫu xếp hết ảnh, số ảnh nào cũng ra cảnh hợp lệ, tiêu đề điền đủ', () {
+    expect({for (final t in videoTemplates) t.id}.length, videoTemplates.length);
+    expect(videoTemplates.first.id, 'cut');
+    for (final t in videoTemplates) {
+      for (final n in [1, 2, 3, 5, 8, 12, 23]) {
+        final items = [for (var i = 0; i < n; i++) MediaItem('a$i.jpg')];
+        t.place(items);
+        final before = [for (final m in items) (m.layout, m.joined)];
+        normalise(items);
+        expect([for (final m in items) (m.layout, m.joined)], before, reason: '${t.id} $n');
+        for (final s in scenesOf(items)) {
+          expect(s.length, inInclusiveRange(items[s.first].layout.least, items[s.first].layout.most), reason: '${t.id} $n');
+        }
+        final tl = buildTimeline(items, t.beatsPerShot, BeatGrid.fromBpm(120, 60));
+        expect([for (final s in tl.shots) ...s.items], [for (var i = 0; i < n; i++) i]);
+        for (final s in tl.shots) {
+          expect(s.appear.every((a) => a >= 0 && a < s.length), isTrue, reason: '${t.id} $n');
+        }
+      }
+      expect(t.titleFor(DateTime(2027)), isNot(contains('{')));
+    }
+  });
+
+  test('ghép: tắt hiện lần lượt thì các ô cùng vào, riêng kiểu đi từng ảnh vẫn lần lượt', () {
+    for (final l in SceneLayout.values.where((l) => l.most > 1)) {
+      final items = [for (var i = 0; i < l.most.clamp(2, 6); i++) MediaItem('a$i.jpg')];
+      arrange(items, l);
+      final s = buildTimeline(items, 2, BeatGrid.fromBpm(120, 60), stagger: false).shots.first;
+      expect(s.appear.skip(1).every((a) => l.steps ? a > 0 : a == 0), isTrue, reason: '$l');
     }
   });
 

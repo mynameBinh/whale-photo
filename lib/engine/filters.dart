@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'pipeline.dart';
 
-/// Bộ lọc dựng sẵn (kiểu Xingtu / VSCO). Mỗi bộ lọc là một "look" được nướng thành LUT 3D,
+/// LUT dựng sẵn. Mỗi LUT là một "look" được nướng thành LUT 3D,
 /// áp sau mọi chỉnh sửa của người dùng và trộn theo độ đậm (preset.amount).
 class FilterDef {
   const FilterDef(this.name, this.group, this.params, {this.curve, this.grading, this.mixer});
@@ -22,8 +22,12 @@ class FilterDef {
 List<List<double>> _mix(Map<int, List<double>> m) => List.generate(8, (i) => m[i] ?? [0.0, 0.0, 0.0]);
 
 // Dải màu trong bộ trộn: 0 đỏ, 1 cam, 2 vàng, 3 lục, 4 lục lam, 5 lam, 6 tím, 7 hồng.
-const filterGroups = ['Tự nhiên', 'Film', 'Hàn · Nhật', 'Tâm trạng', 'Đen trắng'];
+const filterGroups = ['Điện ảnh', 'Chân dung', 'Film', 'Tự nhiên', 'Hàn · Nhật', 'Tâm trạng', 'Đen trắng'];
 
+/// Thứ tự hiện ra: Gốc rồi lần lượt từng nhóm.
+final filterOrder = [0, for (final g in filterGroups) for (var i = 1; i < filters.length; i++) if (filters[i].group == g) i];
+
+// Dự án đã lưu nhớ LUT theo số thứ tự: chỉ thêm vào cuối, không chèn giữa, không xóa.
 final filters = <FilterDef>[
   const FilterDef('Gốc', '', {}),
   // Tự nhiên
@@ -58,6 +62,29 @@ final filters = <FilterDef>[
   const FilterDef('Đen trắng', 'Đen trắng', {'basic.saturation': -100, 'basic.contrast': 15}),
   const FilterDef('Film đen trắng', 'Đen trắng', {'basic.saturation': -100, 'basic.contrast': 25}, curve: [[0, .05], [.25, .2], [.75, .82], [1, .97]]),
   const FilterDef('Nâu xưa', 'Đen trắng', {'basic.saturation': -100, 'basic.contrast': 8}, curve: [[0, .06], [1, .95]], grading: [[30, 30], [35, 20], [45, 22]]),
+  // Điện ảnh
+  FilterDef('Bom tấn', 'Điện ảnh', const {'basic.contrast': 14, 'basic.saturation': -6},
+      curve: const [[0, .03], [.25, .2], [.75, .8], [1, .98]], grading: const [[192, 38], [0, 0], [36, 34]], mixer: _mix({1: [0, 6, 4], 3: [18, -30, -8], 5: [-14, 0, -6]})),
+  FilterDef('Phim lạnh', 'Điện ảnh', const {'norm.temp': -380, 'basic.contrast': 10, 'basic.saturation': -22},
+      curve: const [[0, .05], [.3, .26], [1, .95]], grading: const [[210, 22], [200, 6], [190, 8]], mixer: _mix({0: [0, 10, 0], 1: [0, 14, 0]})),
+  const FilterDef('Bạc phim', 'Điện ảnh', {'basic.saturation': -48, 'basic.contrast': 26, 'basic.highlights': -8},
+      curve: [[0, .02], [.3, .24], [.7, .76], [1, .99]], grading: [[215, 10], [0, 0], [45, 6]]),
+  FilterDef('Hoài niệm', 'Điện ảnh', const {'norm.temp': 420, 'basic.contrast': 4, 'basic.saturation': -14},
+      curve: const [[0, .08], [.25, .26], [.75, .77], [1, .94]], grading: const [[165, 14], [40, 8], [44, 24]], mixer: _mix({3: [-22, -18, 0], 5: [-20, -25, 0]})),
+  FilterDef('Phố đèn', 'Điện ảnh', const {'basic.contrast': 16, 'norm.temp': -180, 'norm.tint': 6},
+      curve: const [[0, .03], [.25, .2], [1, .98]], grading: const [[225, 32], [285, 8], [18, 26]], mixer: _mix({0: [0, 14, 0], 5: [6, 16, 0], 7: [0, 12, 0]})),
+  // Chân dung
+  FilterDef('Da trong', 'Chân dung', const {'basic.exposure': .1, 'basic.contrast': -4, 'basic.highlights': -14, 'basic.shadows': 10},
+      mixer: _mix({0: [2, -10, 6], 1: [2, -12, 10], 2: [-4, -18, 4]})),
+  FilterDef('Da ấm', 'Chân dung', const {'norm.temp': 220, 'basic.contrast': 6, 'basic.vibrance': 6},
+      curve: const [[0, .03], [.5, .52], [1, .98]], grading: const [[20, 8], [0, 0], [38, 16]], mixer: _mix({1: [-2, 4, 4], 3: [10, -20, 0]})),
+  FilterDef('Tạp chí', 'Chân dung', const {'basic.contrast': 14, 'basic.saturation': -14, 'basic.shadows': 6},
+      curve: const [[0, .04], [.25, .23], [.75, .79], [1, .98]], grading: const [[220, 8], [0, 0], [40, 8]], mixer: _mix({0: [0, -6, 0], 1: [0, -4, 6]})),
+  // Film
+  FilterDef('Âm bản ấm', 'Film', const {'basic.exposure': .08, 'norm.temp': 180, 'basic.contrast': -4, 'basic.saturation': -8},
+      curve: const [[0, .07], [.25, .27], [.75, .78], [1, .97]], grading: const [[185, 10], [0, 0], [40, 14]], mixer: _mix({3: [14, -22, 4], 5: [-8, -14, 6]})),
+  FilterDef('Phim ngả đỏ', 'Film', const {'basic.contrast': 10, 'norm.tint': 8, 'basic.vibrance': 8},
+      curve: const [[0, .07], [.5, .5], [1, .96]], grading: const [[350, 16], [0, 0], [48, 14]], mixer: _mix({3: [16, -14, -4]})),
 ];
 
 final _baked = <int, CubeLut>{};
@@ -103,14 +130,15 @@ List<RgbaImage> filterThumbs(RgbaImage src, {int edge = 112}) {
   }
   final out = <RgbaImage>[];
   for (var i = 0; i < filters.length; i++) {
-    final lut = filterLut(i);
-    if (lut == null) {
+    if (i == 0) {
       out.add(RgbaImage(w, h, Uint8List.fromList(base)));
       continue;
     }
+    // Tính thẳng từng điểm: ảnh nhỏ này ít điểm hơn cả một bảng LUT.
+    final pipe = ColorPipeline(filters[i].params, filters[i].extras);
     final px = Uint8List(w * h * 4);
     for (var j = 0; j < px.length; j += 4) {
-      final c = lut.apply(base[j] / 255, base[j + 1] / 255, base[j + 2] / 255);
+      final c = pipe.apply(base[j] / 255, base[j + 1] / 255, base[j + 2] / 255, spatial: false);
       px[j] = (c[0] * 255).round().clamp(0, 255);
       px[j + 1] = (c[1] * 255).round().clamp(0, 255);
       px[j + 2] = (c[2] * 255).round().clamp(0, 255);

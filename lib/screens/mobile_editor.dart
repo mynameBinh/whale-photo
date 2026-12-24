@@ -7,7 +7,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../engine/filters.dart';
 import '../model/tools.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
@@ -16,7 +15,7 @@ import '../widgets/beauty_panel.dart';
 import '../widgets/common.dart';
 import '../widgets/gray_pick.dart';
 import '../widgets/photo_stage.dart';
-import '../widgets/preset_panel.dart';
+import '../widgets/lut_strip.dart';
 import '../widgets/tool_body.dart';
 import '../widgets/ic.dart';
 
@@ -301,7 +300,7 @@ class _ToolPicker extends StatelessWidget {
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (s.photos.length > 1) const _PhotoStrip(),
         if (s.group == ToolGroup.preset)
-          const _FilterStrip()
+          const LutStrip()
         else
           SizedBox(
             height: 98,
@@ -610,99 +609,13 @@ class _PhotoStrip extends StatelessWidget {
   }
 }
 
-/// Bộ lọc kiểu Xingtu: dải ảnh xem trước, chạm để áp, thanh độ đậm; nút mở Preset & LUT của bạn.
-class _FilterStrip extends StatelessWidget {
-  const _FilterStrip();
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<EditorState>();
-    final tk = context.tk;
-    s.ensureFilterPreviews();
-    final thumbs = s.filterPreviews;
-    final sel = s.filterIndex;
-    final amount = s.photo?.params['preset.amount'] ?? 100;
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      SizedBox(
-        height: 40,
-        child: Row(children: [
-          const SizedBox(width: 16),
-          Expanded(
-            child: sel > 0 || s.photo?.extras.lut != null
-                ? SliderTheme(
-                    data: SliderTheme.of(context).copyWith(trackHeight: 3),
-                    child: Slider(
-                      value: amount.clamp(0, 100),
-                      max: 100,
-                      onChangeStart: (_) => s.beginEdit(),
-                      onChanged: (v) => s.setValue('preset', 'amount', v),
-                    ),
-                  )
-                : Text('Chọn một bộ lọc', style: TextStyle(fontSize: 12.5, color: tk.muted)),
-          ),
-          if (sel > 0 || s.photo?.extras.lut != null) SizedBox(width: 34, child: Text('${amount.round()}', style: TextStyle(fontSize: 12.5, color: tk.muted))),
-          TextButton.icon(
-            onPressed: () => showModalBottomSheet<void>(
-              context: context,
-              isScrollControlled: true,
-              showDragHandle: true,
-              builder: (_) => const SafeArea(child: Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 16), child: SingleChildScrollView(child: PresetPanel(compact: true)))),
-            ),
-            icon: const Icon(Ic.stackSimple, size: 18),
-            label: const Text('Preset & .cube'),
-          ),
-          const SizedBox(width: 6),
-        ]),
-      ),
-      SizedBox(
-        height: 104,
-        child: ListView.builder(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          itemCount: filters.length,
-          itemBuilder: (_, i) {
-            final f = filters[i];
-            final on = i == sel;
-            final newGroup = i > 0 && (i == 1 || filters[i - 1].group != f.group);
-            return Padding(
-              padding: EdgeInsets.only(left: newGroup ? 10 : 3, right: 3),
-              child: Semantics(
-                button: true,
-                selected: on,
-                label: 'Bộ lọc ${f.name}',
-                child: GestureDetector(
-                  onTap: () => on && i > 0 ? null : s.applyFilter(i),
-                  child: SizedBox(
-                    width: 66,
-                    child: Column(children: [
-                      Container(
-                        width: 66,
-                        height: 74,
-                        decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(8), border: Border.all(color: on ? tk.accent : Colors.transparent, width: 2)),
-                        clipBehavior: Clip.antiAlias,
-                        child: thumbs == null || i >= thumbs.length ? null : RgbaImageView(image: thumbs[i], fit: BoxFit.cover),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? tk.accent : tk.muted)),
-                    ]),
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    ]);
-  }
-}
-
 const _groupIcons = {
   ToolGroup.adjust: Ic.crop,
   ToolGroup.beauty: Ic.skinGlow,
   ToolGroup.color: Ic.palette,
   ToolGroup.correct: Ic.slidersHorizontal,
   ToolGroup.erase: Ic.eraser,
-  ToolGroup.preset: Ic.stack,
+  ToolGroup.preset: Ic.cube,
 };
 
 /// Thanh nhóm nổi bo tròn, viên chọn trượt theo nhóm đang mở (giống dock của Whale check-in).

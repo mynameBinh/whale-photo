@@ -29,13 +29,12 @@ abstract class Capture {
   /// Các mốc tiêu cự để bấm nhanh, 1 là ống kính chính (.5 góc rộng, 2, 3, 5 tele).
   List<double> get stops;
 
-  /// Khoảng phóng của ống kính đang dùng, tính theo ống kính chính.
+  /// Khoảng phóng, tính theo ống kính chính. Đi hết khoảng này không phải mở lại camera: máy tự đổi ống kính.
   (double, double) get zoomRange;
   Future<void> setZoom(double z);
 
-  /// Mốc [z] nằm ở ống kính khác: phải [useLens] thay vì chỉ phóng.
-  bool otherLens(double z);
-  Future<void> useLens(double z);
+  /// Nhờ máy tự lướt tới mức [z] trong [time]. False nếu máy không làm được.
+  Future<bool> rampZoom(double z, Duration time);
   Future<void> setTorch(bool on);
   Future<void> focus(Offset point);
   Future<void> start();
@@ -53,12 +52,16 @@ class CameraCapture implements Capture {
   double _min = 1, _max = 1;
   bool _front = false, _sound = true;
 
-  /// Các ống kính sau và hệ số phóng của chúng so với ống kính chính, từ rộng tới xa.
-  /// iPhone tách từng ống kính; Android gộp thành một camera và tự đổi ống kính theo mức phóng.
-  List<(CameraDescription, double)> _lenses = const [];
-  int _lens = 0;
+  /// Camera sau gộp mọi ống kính của iPhone (như app Camera của máy): phóng tới đâu máy tự đổi ống kính tới đó,
+  /// hình không ngắt. [_base] là mức phóng của máy ứng với 1x, [_marks] là các mốc ống kính tính theo 1x.
+  /// Android gộp sẵn các ống kính nên không cần phần này.
+  CameraDescription? _merged;
+  double _base = 1;
+  List<double> _marks = const [];
+  String? _id;
+  static const _lens = MethodChannel('whale/lens');
 
-  double get _factor => _front || _lenses.isEmpty ? 1 : _lenses[_lens].$2;
+  double get _unit => _id == _merged?.name ? _base : 1;
 
   @override
   bool get canFlip => {for (final c in _all) c.lensDirection}.length > 1 || (Platform.isWindows && _all.length > 1);
@@ -67,38 +70,10 @@ class CameraCapture implements Capture {
   @override
   bool get hasSound => _sound;
   @override
-  (double, double) get zoomRange => (_min * _factor, math.max(_min, math.min(_max, 10)) * _factor);
+  (double, double) get zoomRange => zoomLimits(_min / _unit, _max / _unit, _front ? const [] : _marks);
 
   @override
-  List<double> get stops => zoomStops([for (final l in _front ? const <(CameraDescription, double)>[] : _lenses) l.$2], _min, _max);
-
-  int _lensFor(double z) {
-    var k = 0;
-    for (var i = 0; i < _lenses.length; i++) {
-      if (_lenses[i].$2 <= z + .01) k = i;
-    }
-    return k;
-  }
-
-  @override
-  bool otherLens(double z) => !_front && _lenses.length > 1 && _lensFor(z) != _lens;
-
-  @override
-  Future<void> useLens(double z) async {
-    final c = _c;
-    if (c == null) return;
-    final to = _lensFor(z), was = _lens;
-    try {
-      _lens = to;
-      await c.setDescription(_lenses[to].$1);
-    } catch (_) {
-      // Ống kính này không mở được: quay về ống kính cũ.
-      _lens = was;
-      await c.setDescription(_lenses[was].$1);
-    }
-    await _ready(c);
-    await setZoom(z);
-  }
+  List<double> get stops => _front ? const [1] : zoomStops(_marks, _min / _unit, _max / _unit);
 
   @override
   Future<void> open({required bool front}) async {
@@ -107,15 +82,28 @@ class CameraCapture implements Capture {
     try {
       if (_all.isEmpty) {
         _all = await availableCameras();
-        _lenses = await _measure([for (final c in _all) if (c.lensDirection == CameraLensDirection.back) c]);
+        if (Platform.isIOS) await _merge();
       }
     } on CameraException catch (e) {
       throw _why(e);
     }
     if (_all.isEmpty) throw const CaptureProblem('Máy này không có camera.');
-    _lens = math.max(0, _lenses.indexWhere((l) => l.$2 == 1));
     final want = front ? CameraLensDirection.front : CameraLensDirection.back;
-    final cam = !front && _lenses.isNotEmpty ? _lenses[_lens].$1 : _all.where((c) => c.lensDirection == want).firstOrNull ?? _all[front && _all.length > 1 ? 1 : 0];
+    final facing = _all.where((c) => c.lensDirection == want).toList();
+    final plain = facing.where((c) => c.lensType == CameraLensType.wide).firstOrNull ?? facing.firstOrNull ?? _all[front && _all.length > 1 ? 1 : 0];
+    final merged = front ? null : _merged;
+    try {
+      await _enter(merged ?? plain);
+    } on CaptureProblem {
+      if (merged == null) rethrow;
+      // Camera gộp không mở được trên máy này: dùng riêng ống kính chính.
+      _merged = null;
+      _marks = const [];
+      await _enter(plain);
+    }
+  }
+
+  Future<void> _enter(CameraDescription cam) async {
     try {
       await _start(cam, true);
       _sound = true;
@@ -130,29 +118,20 @@ class CameraCapture implements Capture {
     }
   }
 
-  /// Hệ số phóng thật của từng ống kính iPhone, đo từ góc nhìn của nó (xem AppDelegate.swift).
-  static Future<List<(CameraDescription, double)>> _measure(List<CameraDescription> back) async {
-    if (!Platform.isIOS || back.isEmpty) return [if (back.isNotEmpty) (back.first, 1)];
-    Map<String, double> real = const {};
+  /// Tìm camera gộp của iPhone (xem AppDelegate.swift).
+  Future<void> _merge() async {
     try {
-      real = await const MethodChannel('whale/lens').invokeMapMethod<String, double>('factors') ?? const {};
+      final m = await _lens.invokeMapMethod<String, dynamic>('merged');
+      if (m == null) return;
+      _base = (m['base'] as num).toDouble();
+      _marks = [for (final x in m['marks'] as List) ((x as num) * 10).round() / 10];
+      _merged = CameraDescription(name: m['id'] as String, lensDirection: CameraLensDirection.back, sensorOrientation: 90);
     } catch (_) {}
-    final out = <(CameraDescription, double)>[
-      for (final c in back)
-        switch (c.lensType) {
-          CameraLensType.wide => (c, 1.0),
-          CameraLensType.ultraWide => (c, .5),
-          CameraLensType.telephoto => (c, teleFactor(real[c.name])),
-          _ => (c, 1.0),
-        },
-    ];
-    final seen = <double>{};
-    return out.where((l) => seen.add(l.$2)).toList()..sort((a, b) => a.$2.compareTo(b.$2));
   }
 
   Future<void> _start(CameraDescription cam, bool sound) async {
-    // 1080p, 10 Mbps: đủ nét cho Reels, TikTok mà một phút chỉ khoảng 75 MB.
-    final c = CameraController(cam, ResolutionPreset.veryHigh, enableAudio: sound, fps: 30, videoBitrate: 10000000, audioBitrate: 128000);
+    // 1080p, 8 Mbps: đủ nét cho Reels, TikTok mà một phút chỉ khoảng 60 MB.
+    final c = CameraController(cam, ResolutionPreset.veryHigh, enableAudio: sound, fps: 30, videoBitrate: 8000000, audioBitrate: 128000);
     try {
       await c.initialize();
     } catch (_) {
@@ -160,10 +139,15 @@ class CameraCapture implements Capture {
       rethrow;
     }
     _c = c;
+    _id = cam.name;
     await _ready(c);
   }
 
   Future<void> _ready(CameraController c) async {
+    // Khung ngắm đứng yên khi xoay máy; chiều cầm được ghi vào tệp sau khi quay (turnClip).
+    try {
+      await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
+    } catch (_) {}
     try {
       await c.prepareForVideoRecording();
       _min = await c.getMinZoomLevel();
@@ -171,6 +155,8 @@ class CameraCapture implements Capture {
     } catch (_) {
       _min = _max = 1;
     }
+    // Camera gộp mở ra ở ống kính góc rộng nhất: về 1x trước khi hiện hình.
+    await setZoom(1).catchError((_) {});
   }
 
   static CaptureProblem _why(CameraException e) => CaptureProblem(
@@ -180,10 +166,22 @@ class CameraCapture implements Capture {
       );
 
   @override
-  Widget preview() => CameraPreview(_c!);
+  Widget preview() => CameraPreview(_c!); // luôn theo chiều cầm đứng, xem _ready
 
   @override
-  Future<void> setZoom(double z) async => _c?.setZoomLevel((z / _factor).clamp(_min, math.max(_min, _max)));
+  Future<void> setZoom(double z) async {
+    final double to = (z * _unit).clamp(_min, math.max(_min, _max)).toDouble();
+    // iPhone: đặt thẳng vào camera, không xếp hàng sau việc khác của gói camera nên bám kịp từng khung hình.
+    if (Platform.isIOS && _id != null) return _lens.invokeMethod('zoom', {'id': _id, 'to': to});
+    return _c?.setZoomLevel(to);
+  }
+
+  @override
+  Future<bool> rampZoom(double z, Duration time) async {
+    if (!Platform.isIOS || _id == null) return false;
+    return await _lens.invokeMethod<bool>('zoom', {'id': _id, 'to': (z * _unit).clamp(_min, math.max(_min, _max)), 'seconds': time.inMilliseconds / 1000}) ?? false;
+  }
+
   @override
   Future<void> setTorch(bool on) async => _c?.setFlashMode(on ? FlashMode.torch : FlashMode.off);
 
@@ -191,6 +189,15 @@ class CameraCapture implements Capture {
   Future<void> focus(Offset point) async {
     final c = _c;
     if (c == null) return;
+    // Gói camera của iPhone hiểu điểm chạm theo chiều cầm máy, còn khung ngắm thì luôn đứng.
+    if (Platform.isIOS) {
+      point = switch (c.value.deviceOrientation) {
+        DeviceOrientation.portraitUp => point,
+        DeviceOrientation.landscapeLeft => Offset(point.dy, 1 - point.dx),
+        DeviceOrientation.landscapeRight => Offset(1 - point.dy, point.dx),
+        DeviceOrientation.portraitDown => Offset(1 - point.dx, 1 - point.dy),
+      };
+    }
     if (c.value.focusPointSupported) await c.setFocusPoint(point);
     if (c.value.exposurePointSupported) await c.setExposurePoint(point);
   }
@@ -208,13 +215,16 @@ class CameraCapture implements Capture {
   }
 }
 
-/// Hệ số tele hiện cho người dùng: làm tròn nửa đơn vị như tên gọi quen thuộc (2x, 2.5x, 3x, 5x).
-double teleFactor(double? measured) => measured == null || !measured.isFinite || measured < 1.5 ? 2 : (measured * 2).round() / 2;
+/// Khoảng phóng cho người dùng: tới ba lần ống kính xa nhất, quá nữa thì hình vỡ.
+(double, double) zoomLimits(double min, double max, List<double> marks) => (min, math.max(min, math.min(max, math.max(8, 3 * marks.fold<double>(1, math.max)))));
 
 /// Mốc tiêu cự: mỗi ống kính một mốc, thêm 2x khi còn trống giữa ống kính chính và tele.
-/// [min], [max] là khoảng phóng của camera đang mở (Android đổi ống kính bằng chính mức phóng này).
-List<double> zoomStops(List<double> lenses, double min, double max) {
-  if (lenses.length > 1) return ({...lenses, 2.0}.toList()..sort());
+/// [marks] rỗng (Android, máy một ống kính) thì đoán theo khoảng phóng của camera.
+List<double> zoomStops(List<double> marks, double min, double max) {
+  if (marks.length > 1) {
+    final far = marks.reduce(math.max);
+    return {...marks, if (far < 1.5 || far >= 3) 2.0}.toList()..sort();
+  }
   return [if (min < .8) min, 1.0, if (max >= 2) 2.0, if (max >= 5) 5.0];
 }
 

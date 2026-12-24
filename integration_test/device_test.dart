@@ -18,6 +18,7 @@ import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/photo_file.dart';
 import 'package:serene/engine/pipeline.dart';
 import 'package:serene/engine/white_balance.dart';
+import 'package:serene/video/chip.dart';
 import 'package:serene/video/effects.dart';
 import 'package:serene/video/exporter.dart';
 import 'package:serene/video/ffmpeg.dart';
@@ -169,6 +170,17 @@ void main() {
     final info = (await probeMedia(out))!;
     expect(info.seconds, closeTo(want, .2));
     expect(info.hasAudio && info.hasVideo, isTrue);
+    // Đường xuất không ghi khung thô ra máy phải chạy được, chip video thì tùy máy.
+    debugPrint('chip mã hóa: ${await Chip.encoder(360, 640)}');
+    final feed = (await Feed.open())!;
+    final job = runFFmpeg(['-y', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '64x64', '-framerate', '30', '-i', feed.url, '-c:v', 'libx264', '${tmp.path}/ong.mp4']);
+    expect(await feed.ready(job), isTrue, reason: 'FFmpeg phải nối được vào app');
+    for (var i = 0; i < 30; i++) {
+      await feed.add(Uint8List(64 * 64 * 4));
+    }
+    await feed.close();
+    expect((await job).$1, isTrue);
+    expect((await probeMedia('${tmp.path}/ong.mp4'))!.seconds, closeTo(1, .1));
     z.dispose();
     await Future<void>.delayed(const Duration(seconds: 1));
     await VideoProjects.delete(id);

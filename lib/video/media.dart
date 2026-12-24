@@ -8,6 +8,7 @@ import '../engine/image_io.dart';
 import '../engine/photo_file.dart';
 import '../engine/pipeline.dart';
 import '../widgets/text_layer.dart';
+import 'chip.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
 import 'effects.dart';
@@ -23,10 +24,14 @@ bool isVideoPath(String p) => videoExtensions.contains(p.split('.').last.toLower
 /// Cảnh ngắn nhất trên dòng thời gian (giây).
 const minShotSeconds = .2;
 
+/// Khung xem trước của mọi clip đang mở: nhiều nhất 24 khúc 2 giây nằm trên bộ nhớ máy, khoảng một phút hình.
+final previewFrames = FrameBudget(24);
+
 /// Tệp ảnh / clip gốc cùng những gì đã giải mã. Nhiều cảnh cắt từ một clip dùng chung một nguồn.
 class MediaSource {
-  MediaSource(this.path) : isVideo = isVideoPath(path);
-  final String path;
+  MediaSource(this._path) : isVideo = isVideoPath(_path);
+  String _path;
+  String get path => _path;
   final bool isVideo;
 
   int filter = -1;
@@ -35,6 +40,9 @@ class MediaSource {
 
   /// Thời lượng của clip (giây), 0 khi chưa đọc hoặc là ảnh.
   double total = 0;
+
+  /// Những gì đọc được từ tệp clip (null khi chưa đọc).
+  MediaInfo? info;
 
   /// Clip có tiếng.
   bool hasAudio = false;
@@ -47,6 +55,16 @@ class MediaSource {
   final _loading = <int>{};
   bool _closed = false;
   Future<void> _tail = Future.value();
+
+  /// Thay tệp gốc bằng bản gọn của chính nó: hình và thời lượng như cũ nên khung đã tách vẫn dùng được.
+  void moveTo(String to) {
+    _path = to;
+    if (info case final i?) Chip.know(to, MediaInfo(i.seconds, hasVideo: true, hasAudio: i.hasAudio, codec: Platform.isAndroid ? 'h264' : i.codec, deep: i.deep));
+    frames?.path = to;
+  }
+
+  /// Lần vẽ gần nhất chưa có đúng khung cần: khung mới tới thì phải vẽ lại.
+  bool _short = false;
 
   /// Gọi khi có thêm khung để vẽ lại.
   void Function()? onFrame;
@@ -62,13 +80,17 @@ class MediaSource {
     final fs = frames;
     if (!isVideo || fs == null) return _image;
     final i = FrameStore.indexOf(math.min(t, math.max(0, total - 1 / videoFps)));
+    _short = true;
     if (!fs.has(i / videoFps)) return thumbAt(t);
     for (var k = 0; k < 4; k++) {
       final j = i + (k * step).round();
       if (fs.has(j / videoFps)) _request(fs, j);
     }
     final hit = _cache[i];
-    if (hit != null) return hit;
+    if (hit != null) {
+      _short = false;
+      return hit;
+    }
     // Lấy khung gần nhất đã có, tránh nháy.
     ui.Image? best;
     var bestD = videoFps; // xa hơn 1 giây thì thà dùng ảnh nhỏ đúng chỗ
@@ -94,7 +116,7 @@ class MediaSource {
       while (_cache.length > 16) {
         _cache.remove(_cache.keys.first)?.dispose();
       }
-      onFrame?.call();
+      if (_short) onFrame?.call();
     }).catchError((_) {
       _loading.remove(i);
     });
@@ -128,10 +150,11 @@ class MediaSource {
 
   Future<ui.Image?> _still(Directory tmp, double t, int short, String? cube, {bool exact = true}) async {
     final f = File('${tmp.path}/whale_still_${DateTime.now().microsecondsSinceEpoch}.jpg');
-    final (ok, _) = await runFFmpeg([
-      '-y', if (!exact) '-noaccurate_seek', '-ss', t.toStringAsFixed(3), '-i', path, '-an', //
+    List<String> pick(List<String> how) => [
+      '-y', ...how, if (!exact) '-noaccurate_seek', '-ss', t.toStringAsFixed(3), '-i', path, '-an', //
       '-frames:v', '1', '-vf', lookFilter(short, cube).replaceFirst('fps=$videoFps,', ''), '-q:v', '4', f.path,
-    ]);
+    ];
+    final (ok, _) = await Chip.read(path, pick);
     if (!ok || !f.existsSync()) return null;
     try {
       return await decodeFrame(f.path);
@@ -165,8 +188,9 @@ class MediaSource {
 
   Future<ui.Image> _openVideo(int filterIndex) async {
     if (total <= 0) {
-      final info = await probeMedia(path);
+      final info = this.info = await probeMedia(path);
       if (info == null || !info.hasVideo || info.seconds <= 0) throw const FormatException('Không đọc được clip này.');
+      Chip.know(path, info);
       total = info.seconds;
       hasAudio = info.hasAudio;
     }
@@ -180,7 +204,7 @@ class MediaSource {
       throw const FormatException('Không đọc được clip này.');
     }
     _clearFrames();
-    frames = FrameStore(path, dir, short: 540, quality: 5, cube: cube);
+    frames = FrameStore(path, dir, short: 540, quality: 5, cube: cube, budget: previewFrames);
     // Màn đã đóng trong lúc mở clip: không giữ lại gì.
     if (_closed) _clearFrames();
     return first;

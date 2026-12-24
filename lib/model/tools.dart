@@ -7,7 +7,7 @@ enum ToolGroup {
   erase('Xóa vật', ''),
   color('Màu', 'cơ bản, đường cong, trộn màu…'),
   correct('Hiệu chỉnh', 'chi tiết, ống kính, biến đổi, hiệu ứng'),
-  preset('Bộ lọc', '');
+  preset('LUT', '');
 
   const ToolGroup(this.label, this.note);
   final String label, note;

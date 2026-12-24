@@ -16,6 +16,9 @@ void main() {
     }
     final thumbs = filterThumbs(RgbaImage(16, 16, px), edge: 16);
     expect(thumbs.length, filters.length);
+    expect(filterOrder.toSet().length, filters.length, reason: 'LUT nào cũng thuộc một nhóm đang hiện');
+    // Dự án cũ nhớ theo số thứ tự.
+    expect([filters[1].name, filters[14].name, filters[19].name], ['Trong trẻo', 'Cam lam', 'Nâu xưa']);
     for (var i = 1; i < filters.length; i++) {
       var diff = 0;
       for (var j = 0; j < px.length; j++) {

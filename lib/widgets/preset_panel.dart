@@ -53,10 +53,26 @@ Future<String?> saveLookAsCube(BuildContext context) async {
   }
 }
 
+/// Hỏi tên cho LUT, look sắp lưu. Null khi hủy hoặc để trống.
+Future<String?> askLookName(BuildContext context, String title, String hint) async {
+  final ctrl = TextEditingController(text: hint);
+  final name = await showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: ctrl, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(c, ctrl.text), child: const Text('Lưu')),
+      ],
+    ),
+  );
+  return name == null || name.trim().isEmpty ? null : name.trim();
+}
+
 /// Lưới preset: thêm (Lưu look này), sửa (hiện × trên preset của bạn), độ mạnh.
 class PresetPanel extends StatefulWidget {
-  const PresetPanel({super.key, this.compact = false});
-  final bool compact;
+  const PresetPanel({super.key});
 
   @override
   State<PresetPanel> createState() => _PresetPanelState();
@@ -78,19 +94,8 @@ class _PresetPanelState extends State<PresetPanel> {
   }
 
   Future<void> _saveLook(EditorState s) async {
-    final ctrl = TextEditingController(text: 'Look của tôi ${s.presets.where((p) => p.mine).length + 1}');
-    final name = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Lưu look này'),
-        content: TextField(controller: ctrl, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Hủy')),
-          FilledButton(onPressed: () => Navigator.pop(c, ctrl.text), child: const Text('Lưu')),
-        ],
-      ),
-    );
-    if (name != null && name.trim().isNotEmpty) s.saveLook(name.trim());
+    final name = await askLookName(context, 'Lưu look này', 'Look của tôi ${s.presets.where((p) => p.mine).length + 1}');
+    if (name != null) s.saveLook(name);
   }
 
   @override
@@ -161,7 +166,7 @@ class _PresetPanelState extends State<PresetPanel> {
           for (var i = 0; i < s.presets.length; i++)
             tile(
               label: s.presets[i].name,
-              selected: i == s.presetIndex,
+              selected: s.presets[i].mine ? s.isUsing(s.presets[i]) : i == s.presetIndex,
               onTap: () => s.applyPreset(i),
               onRemove: _editing && s.presets[i].mine ? () => s.removePreset(i) : null,
               child: ColoredBox(color: Color(s.presets[i].swatch), child: RgbaImageView(image: s.presetPreviews[s.presets[i]], fit: BoxFit.cover)),

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -26,9 +27,32 @@ class AiModels {
   final _faceAnchors = ssdAnchors(128, [8, 16, 16, 16]);
   final _poseAnchors = ssdAnchors(224, [8, 16, 32, 32, 32]);
 
+  /// Đổi số này mỗi khi thay tệp mô hình, để máy Android bỏ bản đã chép ra từ lần trước.
+  static const edition = 1;
+
+  /// Tệp mô hình nằm sẵn trong gói cài trên iPhone và Windows: đọc thẳng, khỏi chép thêm gần 100 MB ra ngoài.
+  /// Null trên Android (gói cài là tệp nén).
+  static String? packed(String name) {
+    if (!Platform.isIOS && !Platform.isWindows) return null;
+    final home = File(Platform.resolvedExecutable).parent.path;
+    final p = Platform.isIOS ? '$home/Frameworks/App.framework/flutter_assets/assets/models/$name.onnx' : '$home/data/flutter_assets/assets/models/$name.onnx';
+    return File(p).existsSync() ? p : null;
+  }
+
+  Future<OrtSession> _open(String name) async {
+    // Hai luồng: nhiều luồng hơn không nhanh hơn bao nhiêu mà lúc chờ vẫn quay vòng tốn pin.
+    final how = OrtSessionOptions(intraOpNumThreads: Platform.isWindows ? null : 2);
+    if (packed(name) case final p?) {
+      try {
+        return await _ort.createSession(p, options: how);
+      } catch (_) {}
+    }
+    return _ort.createSessionFromAsset('assets/models/$name.onnx', options: how);
+  }
+
   Future<OrtSession> _session(String name) async {
     try {
-      return await _sessions.putIfAbsent(name, () => _ort.createSessionFromAsset('assets/models/$name.onnx'));
+      return await _sessions.putIfAbsent(name, () => _open(name));
     } catch (_) {
       _sessions.remove(name); // nạp hỏng (vd. thiếu bộ nhớ) thì lần sau thử lại
       rethrow;

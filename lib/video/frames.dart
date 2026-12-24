@@ -1,15 +1,37 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'ffmpeg.dart';
+import 'chip.dart';
 
 const videoFps = 30;
+
+/// Trần chung cho các khúc hình xem trước nằm trên bộ nhớ máy: khúc lâu không dùng nhất bị bỏ trước,
+/// nên dự án dài mấy cũng chỉ chiếm chừng này.
+class FrameBudget {
+  FrameBudget(this.most);
+  final int most;
+  final _used = <(FrameStore, int)>[]; // lâu nhất đứng trước
+
+  void touch(FrameStore s, int chunk) {
+    _used
+      ..remove((s, chunk))
+      ..add((s, chunk));
+    while (_used.length > most) {
+      final (old, c) = _used.removeAt(0);
+      old._drop(c);
+    }
+  }
+
+  void forget(FrameStore s) => _used.removeWhere((e) => identical(e.$1, s));
+}
 
 /// Các khung hình của một clip, tách ra JPEG theo từng khúc 2 giây khi cần tới.
 /// Nhờ vậy clip dài mấy phút vẫn chọn được đoạn bất kỳ mà không phải tách cả clip.
 class FrameStore {
-  FrameStore(this.path, this.dir, {required this.short, required this.quality, this.cube, this.maxChunks});
-  final String path;
+  FrameStore(this.path, this.dir, {required this.short, required this.quality, this.cube, this.maxChunks, this.budget});
+
+  /// Đổi được khi clip gốc được thay bằng bản gọn hơn.
+  String path;
   final Directory dir;
 
   /// Cạnh ngắn (px) và chất lượng JPEG (2 nét nhất).
@@ -20,6 +42,7 @@ class FrameStore {
 
   /// Chỉ giữ chừng này khúc trên đĩa (khi xuất). Null = giữ hết.
   final int? maxChunks;
+  final FrameBudget? budget;
 
   static const chunkSeconds = 2;
   static const _per = chunkSeconds * videoFps;
@@ -27,8 +50,8 @@ class FrameStore {
   Future<void> _tail = Future.value();
   bool _closed = false;
 
-  int _chunk(double t) => math.max(0, (t + 1e-6) ~/ chunkSeconds);
-  bool has(double t) => _done.contains(_chunk(t));
+  static int chunkOf(double t) => math.max(0, (t + 1e-6) ~/ chunkSeconds);
+  bool has(double t) => _done.contains(chunkOf(t));
 
   /// Tách đủ các khúc phủ đoạn [from]..[to]. [stop] trả về true thì dừng giữa chừng.
   Future<void> ensure(double from, double to, {bool Function()? stop}) {
@@ -38,11 +61,12 @@ class FrameStore {
   }
 
   Future<void> _ensure(double from, double to, bool Function()? stop) async {
-    final last = _chunk(math.max(from, to - .001));
-    for (var c = _chunk(from); c <= last;) {
+    final last = chunkOf(math.max(from, to - .001));
+    for (var c = chunkOf(from); c <= last;) {
       if (_closed || (stop?.call() ?? false)) return;
       if (_done.remove(c)) {
         _done.add(c);
+        budget?.touch(this, c);
         c++;
         continue;
       }
@@ -50,24 +74,32 @@ class FrameStore {
       while (n < 3 && maxChunks == null && c + n <= last && !_done.contains(c + n)) {
         n++;
       }
-      final (ok, _) = await runFFmpeg([
-        '-y', '-ss', '${c * chunkSeconds}', '-t', '${n * chunkSeconds}', '-i', path, '-an', //
+      List<String> cut(List<String> how) => [
+        '-y', ...how, '-ss', '${c * chunkSeconds}', '-t', '${n * chunkSeconds}', '-i', path, '-an', //
         '-vf', lookFilter(short, cube), '-frames:v', '${n * _per}', '-q:v', '$quality', '-start_number', '${c * _per}', '${dir.path}/f_%06d.jpg',
-      ]);
+      ];
+      final (ok, _) = await Chip.read(path, cut);
       if (_closed) return;
       if (!ok && _done.isEmpty && !File(_name(c * _per)).existsSync()) throw const FormatException('Không đọc được clip này.');
       for (var k = 0; k < n; k++) {
         _done.add(c + k);
+        budget?.touch(this, c + k);
       }
       c += n;
       final most = maxChunks;
       while (most != null && _done.length > most) {
-        final old = _done.removeAt(0);
-        for (var i = old * _per; i < (old + 1) * _per; i++) {
-          final f = File(_name(i));
-          if (f.existsSync()) f.deleteSync();
-        }
+        _drop(_done.first);
       }
+    }
+  }
+
+  void _drop(int chunk) {
+    if (!_done.remove(chunk) || _closed) return;
+    for (var i = chunk * _per; i < (chunk + 1) * _per; i++) {
+      // Xóa ngay, không hẹn sau: khúc này có thể được tách lại liền đó.
+      try {
+        File(_name(i)).deleteSync();
+      } catch (_) {}
     }
   }
 
@@ -87,6 +119,7 @@ class FrameStore {
   void close() {
     if (_closed) return;
     _closed = true;
+    budget?.forget(this);
     _tail.catchError((_) {}).then((_) => _wipe()).ignore();
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -116,6 +117,33 @@ class _SmallButton extends StatelessWidget {
   }
 }
 
+/// Hàng tên nhóm trên dải thẻ.
+class GroupTabs<T> extends StatelessWidget {
+  const GroupTabs({super.key, required this.values, required this.selected, required this.label, required this.onPick});
+  final List<T> values;
+  final T selected;
+  final String Function(T v) label;
+  final ValueChanged<T> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return SizedBox(
+      height: 34,
+      child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+        for (final g in values)
+          Padding(
+            padding: const EdgeInsets.only(right: 18),
+            child: InkWell(
+              onTap: () => onPick(g),
+              child: Center(child: Text(label(g), style: TextStyle(fontSize: 13, fontWeight: selected == g ? FontWeight.w700 : FontWeight.w500, color: selected == g ? tk.accent : tk.muted))),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
 /// Dải thẻ cuộn ngang, mỗi thẻ tự chạy cho xem trước. [paint] nhận giây trôi của vòng xem trước.
 class LiveStrip<T> extends StatefulWidget {
   const LiveStrip({super.key, required this.values, required this.selected, required this.label, required this.paint, required this.onTap, this.size = const Size(68, 90), this.repaint});
@@ -131,9 +159,11 @@ class LiveStrip<T> extends StatefulWidget {
   State<LiveStrip<T>> createState() => _LiveStripState<T>();
 }
 
-class _LiveStripState<T> extends State<LiveStrip<T>> with SingleTickerProviderStateMixin {
+class _LiveStripState<T> extends State<LiveStrip<T>> {
   final _t = ValueNotifier<double>(0);
-  late final _ticker = createTicker((d) => _t.value = d.inMicroseconds / 1e6);
+
+  /// Thẻ mẫu nhỏ chạy 15 hình mỗi giây là đủ thấy chuyển động; chạy theo tần số màn hình chỉ làm nóng máy.
+  Timer? _timer;
   late final ScrollController _scroll;
 
   @override
@@ -148,14 +178,15 @@ class _LiveStripState<T> extends State<LiveStrip<T>> with SingleTickerProviderSt
   void didChangeDependencies() {
     super.didChangeDependencies();
     final still = MediaQuery.disableAnimationsOf(context);
-    if (still && _ticker.isActive) _ticker.stop();
+    final on = !still && TickerMode.valuesOf(context).enabled;
+    if (!on) _timer?.cancel();
     if (still) _t.value = .8;
-    if (!still && !_ticker.isActive) _ticker.start();
+    if (on && _timer?.isActive != true) _timer = Timer.periodic(const Duration(microseconds: 1000000 ~/ 15), (_) => _t.value += 1 / 15);
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _timer?.cancel();
     _t.dispose();
     _scroll.dispose();
     super.dispose();
@@ -289,7 +320,7 @@ class _TransitionPanelState extends State<TransitionPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final tk = context.tk, m = s.cut;
+    final m = s.cut;
     final i = m == null ? -1 : s.items.indexOf(m);
     final shot = i < 0 ? null : s.shotOf(i);
     if (shot == null || shot.index == 0) return const SizedBox();
@@ -317,19 +348,7 @@ class _TransitionPanelState extends State<TransitionPanel> {
         }),
       ],
       child: ListView(padding: EdgeInsets.only(bottom: 8 + bottomGap(context)), children: [
-        SizedBox(
-          height: 34,
-          child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-            for (final g in <TransitionGroup?>[null, ...TransitionGroup.values])
-              Padding(
-                padding: const EdgeInsets.only(right: 18),
-                child: InkWell(
-                  onTap: () => setState(() => _group = g),
-                  child: Center(child: Text(g?.label ?? 'Tất cả', style: TextStyle(fontSize: 13, fontWeight: _group == g ? FontWeight.w700 : FontWeight.w500, color: _group == g ? tk.accent : tk.muted))),
-                ),
-              ),
-          ]),
-        ),
+        GroupTabs<TransitionGroup?>(values: const [null, ...TransitionGroup.values], selected: _group, label: (g) => g?.label ?? 'Tất cả', onPick: (g) => setState(() => _group = g)),
         const SizedBox(height: 4),
         LiveStrip<VideoTransition>(
           key: ValueKey(_group),
@@ -499,6 +518,7 @@ class LayoutPanel extends StatefulWidget {
 
 class _LayoutPanelState extends State<LayoutPanel> {
   late bool _all = widget.state.picked == null;
+  LayoutGroup? _group;
 
   @override
   Widget build(BuildContext context) {
@@ -514,7 +534,8 @@ class _LayoutPanelState extends State<LayoutPanel> {
 
     // Thẻ mẫu dựng từ chính ảnh của người dùng, bắt đầu ở cảnh đang đứng.
     final from = _all ? 0 : shot.items.first;
-    final shows = {for (final l in SceneLayout.values) l: _sample(s, l, from)};
+    final group = _group ?? now.group, values = [for (final l in SceneLayout.values) if (l.group == group) l];
+    final shows = {for (final l in values) l: _sample(s, l, from)};
     return ToolPanel(
       title: 'Kiểu ghép',
       heading: Align(alignment: Alignment.centerLeft, child: _ScopePick(_all, (v) => setState(() => _all = v))),
@@ -531,8 +552,11 @@ class _LayoutPanelState extends State<LayoutPanel> {
         ),
       ],
       child: ListView(padding: EdgeInsets.only(top: 6, bottom: 8 + bottomGap(context)), children: [
+        GroupTabs<LayoutGroup>(values: LayoutGroup.values, selected: group, label: (g) => g.label, onPick: (g) => setState(() => _group = g)),
+        const SizedBox(height: 4),
         LiveStrip<SceneLayout>(
-          values: SceneLayout.values,
+          key: ValueKey(group),
+          values: values,
           selected: now,
           label: (l) => l.label,
           repaint: s.repaint,
@@ -580,7 +604,7 @@ class _LayoutPanelState extends State<LayoutPanel> {
   }
 
   static VideoComposer _sample(VideoState s, SceneLayout l, int from) {
-    final n = math.min(l.most, 5);
+    final n = math.min(l.most, l.designed ? 9 : 5);
     final items = [for (var k = 0; k < n; k++) MediaItem('', source: s.items[(from + k) % s.items.length].source)];
     arrange(items, l);
     return VideoComposer(
@@ -696,10 +720,10 @@ class _ColorPanelState extends State<ColorPanel> {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.fromLTRB(16, 6, 16, 10 + bottomGap(context)),
-        itemCount: filters.length,
+        itemCount: filterOrder.length,
         separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, i) {
-          final on = s.filter == i;
+        itemBuilder: (context, n) {
+          final i = filterOrder[n], on = s.filter == i;
           return Semantics(
             button: true,
             selected: on,

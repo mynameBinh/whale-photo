@@ -891,6 +891,21 @@ class ColorPipeline {
   }
 
   /// Xuất look hiện tại thành LUT .cube (chỉ phần màu toàn ảnh).
+  /// Gộp mọi chỉnh màu thành một LUT (không gồm tối góc, hạt, vùng).
+  CubeLut toLut({int size = 33, String title = ''}) {
+    final data = Float32List(size * size * size * 3);
+    var o = 0;
+    for (var bi = 0; bi < size; bi++) {
+      for (var gi = 0; gi < size; gi++) {
+        for (var ri = 0; ri < size; ri++) {
+          final c = apply(ri / (size - 1), gi / (size - 1), bi / (size - 1), spatial: false);
+          data.setRange(o, o += 3, c);
+        }
+      }
+    }
+    return CubeLut(size, data, title: title);
+  }
+
   String toCube({int size = 33, String title = 'SERENE look'}) {
     final b = StringBuffer()
       ..writeln('TITLE "$title"')

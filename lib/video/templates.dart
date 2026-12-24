@@ -1,13 +1,26 @@
 import 'package:flutter/painting.dart';
 
+import 'media.dart';
 import 'scenes.dart';
 import 'transitions.dart';
 
-export 'scenes.dart' show SceneLayout;
+export 'scenes.dart' show SceneLayout, LayoutGroup;
 export 'transitions.dart' show VideoTransition;
 
 /// Lớp trang trí trên cùng của mẫu.
-enum VideoOverlay { none, vlog, film, polaroid, soft, grid, beat }
+enum VideoOverlay { none, vlog, film, polaroid, soft, grid, beat, recap, cover, script, stomp, typed, stamp }
+
+/// Nhóm mẫu trong bảng chọn.
+enum TemplateGroup {
+  hot('Thịnh hành'),
+  magazine('Tạp chí'),
+  film('Film'),
+  beat('Theo nhịp'),
+  daily('Hằng ngày');
+
+  const TemplateGroup(this.label);
+  final String label;
+}
 
 /// Tỉ lệ khung video.
 enum VideoAspect {
@@ -32,6 +45,10 @@ class VideoTemplate {
     required this.transition,
     required this.beatsPerShot,
     required this.overlay,
+    this.group = TemplateGroup.daily,
+    this.mix = const [],
+    this.gap = .3,
+    this.corner = .25,
     this.filter = 0,
     this.kenBurns = .5,
     this.punch = false,
@@ -48,6 +65,17 @@ class VideoTemplate {
   final VideoTransition transition;
   final int beatsPerShot, filter;
   final VideoOverlay overlay;
+  final TemplateGroup group;
+
+  /// Các bố cục thay nhau từ cảnh này sang cảnh khác. Trống = mọi cảnh theo [layout].
+  final List<SceneLayout> mix;
+  final double gap, corner;
+
+  /// Tiêu đề có sẵn, điền năm và tháng của video.
+  String titleFor(DateTime d) => title.replaceAll('{năm}', '${d.year}').replaceAll('{tháng}', '${d.month}');
+
+  /// Xếp ảnh thành các cảnh theo bố cục của mẫu.
+  void place(List<MediaItem> items) => arrangeMix(items, mix.isEmpty ? [layout] : mix);
   final double kenBurns, grain;
   final bool punch, flash;
   final Color background, ink;
@@ -59,6 +87,7 @@ const videoTemplates = [
   // Mặc định: không chuyển cảnh, không hiệu ứng, cắt gắt từng ảnh / clip đúng phách nhạc.
   VideoTemplate(
     id: 'cut',
+    group: TemplateGroup.hot,
     name: 'Cắt nhịp',
     tagline: 'Không chuyển cảnh, cắt gắt theo nhạc',
     layout: SceneLayout.full,
@@ -83,6 +112,7 @@ const videoTemplates = [
   ),
   VideoTemplate(
     id: 'film',
+    group: TemplateGroup.film,
     name: 'Film 35mm',
     tagline: 'Viền phim, dấu ngày cam, hạt film',
     layout: SceneLayout.full,
@@ -96,6 +126,7 @@ const videoTemplates = [
   ),
   VideoTemplate(
     id: 'polaroid',
+    group: TemplateGroup.film,
     name: 'Polaroid',
     tagline: 'Ảnh rơi thành chồng trên giấy',
     layout: SceneLayout.polaroid,
@@ -111,6 +142,7 @@ const videoTemplates = [
   ),
   VideoTemplate(
     id: 'beat',
+    group: TemplateGroup.beat,
     name: 'Nhịp nhanh',
     tagline: 'Cắt theo từng phách, chớp sáng',
     layout: SceneLayout.full,
@@ -169,6 +201,7 @@ const videoTemplates = [
   ),
   VideoTemplate(
     id: 'reel',
+    group: TemplateGroup.film,
     name: 'Cuộn phim',
     tagline: 'Dải phim trôi theo nhạc',
     layout: SceneLayout.strip,
@@ -180,6 +213,259 @@ const videoTemplates = [
     grain: .35,
     background: Color(0xFF141210),
     thumbColors: [Color(0xFF3A332C), Color(0xFF0E0C0A)],
+  ),
+  VideoTemplate(
+    id: 'year',
+    name: 'Năm của tôi',
+    tagline: 'Ảnh nằm trong ảnh, máy lùi ra mãi',
+    group: TemplateGroup.hot,
+    layout: SceneLayout.zoomout,
+    transition: VideoTransition.cut,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.stamp,
+    filter: 28,
+    kenBurns: 0,
+    grain: .35,
+    title: '{năm} của tôi',
+  ),
+  VideoTemplate(
+    id: 'recent',
+    name: 'Dạo gần đây',
+    tagline: 'Ảnh nhỏ rải quanh nhãn gõ chữ',
+    group: TemplateGroup.hot,
+    layout: SceneLayout.scatter,
+    transition: VideoTransition.cut,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.typed,
+    filter: 1,
+    kenBurns: .2,
+    background: Color(0xFFF1ECE4),
+    ink: Color(0xFF26221E),
+    title: 'dạo gần đây',
+  ),
+  VideoTemplate(
+    id: 'moments',
+    name: 'Khoảnh khắc',
+    tagline: 'Tường ảnh trôi, chữ hai kiểu',
+    group: TemplateGroup.hot,
+    layout: SceneLayout.wall,
+    transition: VideoTransition.zoom,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.recap,
+    mix: [SceneLayout.wall, SceneLayout.full, SceneLayout.full, SceneLayout.trio],
+    filter: 12,
+    kenBurns: .5,
+    gap: .2,
+    corner: .2,
+    title: 'những ngày vui',
+  ),
+  VideoTemplate(
+    id: 'orbit',
+    name: 'Băng chuyền',
+    tagline: 'Thẻ ảnh xoay ba chiều',
+    group: TemplateGroup.hot,
+    layout: SceneLayout.carousel,
+    transition: VideoTransition.blur,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    filter: 20,
+    kenBurns: 0,
+    corner: .35,
+  ),
+  VideoTemplate(
+    id: 'month',
+    name: 'Tháng này',
+    tagline: 'Ảnh bật vào từng ngày trên lịch',
+    group: TemplateGroup.hot,
+    layout: SceneLayout.calendar,
+    transition: VideoTransition.cut,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    filter: 9,
+    kenBurns: 0,
+    background: Color(0xFFF7F4EE),
+    ink: Color(0xFF23201D),
+  ),
+  VideoTemplate(
+    id: 'cover',
+    name: 'Bìa tạp chí',
+    tagline: 'Tên báo lớn, dòng phụ, mã vạch',
+    group: TemplateGroup.magazine,
+    layout: SceneLayout.full,
+    transition: VideoTransition.flash,
+    beatsPerShot: 4,
+    overlay: VideoOverlay.cover,
+    filter: 27,
+    kenBurns: .5,
+    title: 'phong cách',
+  ),
+  VideoTemplate(
+    id: 'editorial',
+    name: 'Bài báo ảnh',
+    tagline: 'Chữ có chân, đường kẻ, số trang',
+    group: TemplateGroup.magazine,
+    layout: SceneLayout.page,
+    transition: VideoTransition.page,
+    beatsPerShot: 4,
+    overlay: VideoOverlay.none,
+    filter: 25,
+    kenBurns: .4,
+    background: Color(0xFFF6F3EE),
+    ink: Color(0xFF1C1A18),
+    title: 'một ngày đẹp trời',
+  ),
+  VideoTemplate(
+    id: 'mosaic',
+    name: 'Khảm chữ',
+    tagline: 'Ô to nhỏ đan nhau, một ô là chữ',
+    group: TemplateGroup.magazine,
+    layout: SceneLayout.mosaic,
+    transition: VideoTransition.whipUp,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    mix: [SceneLayout.mosaic, SceneLayout.full, SceneLayout.slant, SceneLayout.full],
+    filter: 22,
+    kenBurns: .5,
+    gap: .22,
+    corner: 0,
+    background: Color(0xFF0E0E0F),
+    title: 'chuyện của mình',
+  ),
+  VideoTemplate(
+    id: 'triptych',
+    name: 'Ba dải',
+    tagline: 'Ba ảnh ngang liền mạch',
+    group: TemplateGroup.magazine,
+    layout: SceneLayout.trio,
+    transition: VideoTransition.whip,
+    beatsPerShot: 4,
+    overlay: VideoOverlay.recap,
+    mix: [SceneLayout.trio, SceneLayout.full, SceneLayout.trio, SceneLayout.split],
+    filter: 14,
+    kenBurns: .7,
+    gap: 0,
+    corner: 0,
+    title: 'đi đâu đó',
+  ),
+  VideoTemplate(
+    id: 'precious',
+    name: 'Ngày quý giá',
+    tagline: 'Ảnh in viền trắng, vệt nắng, chữ viết tay',
+    group: TemplateGroup.film,
+    layout: SceneLayout.prints,
+    transition: VideoTransition.burn,
+    beatsPerShot: 4,
+    overlay: VideoOverlay.script,
+    mix: [SceneLayout.prints, SceneLayout.echo, SceneLayout.prints, SceneLayout.full],
+    filter: 23,
+    kenBurns: .5,
+    grain: .4,
+    title: 'ngày bình yên',
+  ),
+  VideoTemplate(
+    id: 'echo',
+    name: 'Khung lặp',
+    tagline: 'Một ảnh trong ba khung phim xếp lệch',
+    group: TemplateGroup.film,
+    layout: SceneLayout.echo,
+    transition: VideoTransition.flicker,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.script,
+    filter: 29,
+    kenBurns: .4,
+    grain: .35,
+    title: 'mùa cũ',
+  ),
+  VideoTemplate(
+    id: 'booth',
+    name: 'Photobooth',
+    tagline: 'Dải ảnh lấy liền nhả từng tấm',
+    group: TemplateGroup.film,
+    layout: SceneLayout.booth,
+    transition: VideoTransition.cut,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    filter: 12,
+    kenBurns: 0,
+    background: Color(0xFFE9DDD3),
+    ink: Color(0xFF3A3632),
+    title: 'tụi mình',
+  ),
+  VideoTemplate(
+    id: 'street',
+    name: 'Nhịp phố',
+    tagline: 'Mỗi cảnh một bố cục, chữ đập theo phách',
+    group: TemplateGroup.beat,
+    layout: SceneLayout.full,
+    transition: VideoTransition.glitch,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.stomp,
+    mix: [SceneLayout.full, SceneLayout.slant, SceneLayout.tiles, SceneLayout.nine, SceneLayout.slices, SceneLayout.echo],
+    filter: 24,
+    kenBurns: .5,
+    punch: true,
+    gap: .1,
+    corner: 0,
+    title: 'sống hết mình đi',
+  ),
+  VideoTemplate(
+    id: 'shutter',
+    name: 'Chụp liên tiếp',
+    tagline: 'Chín ô chớp sáng theo nhịp',
+    group: TemplateGroup.beat,
+    layout: SceneLayout.nine,
+    transition: VideoTransition.flash,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    mix: [SceneLayout.nine, SceneLayout.full, SceneLayout.full, SceneLayout.nine],
+    filter: 20,
+    kenBurns: .3,
+    flash: true,
+    gap: .12,
+    corner: 0,
+  ),
+  VideoTemplate(
+    id: 'slant',
+    name: 'Khung chéo',
+    tagline: 'Mảnh cắt chéo khe trắng lao vào',
+    group: TemplateGroup.beat,
+    layout: SceneLayout.slant,
+    transition: VideoTransition.whip,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    mix: [SceneLayout.slant, SceneLayout.full, SceneLayout.slant, SceneLayout.slices],
+    filter: 20,
+    kenBurns: .6,
+    gap: .25,
+    corner: 0,
+    background: Color(0xFFFFFFFF),
+    ink: Color(0xFF151515),
+  ),
+  VideoTemplate(
+    id: 'scrap',
+    name: 'Sổ dán',
+    tagline: 'Giấy xé, băng dính, nét vẽ tay',
+    group: TemplateGroup.daily,
+    layout: SceneLayout.scrap,
+    transition: VideoTransition.tear,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    filter: 10,
+    kenBurns: 0,
+    background: Color(0xFFF4EFE6),
+    ink: Color(0xFF3A3632),
+    title: 'nhật ký nhỏ',
+  ),
+  VideoTemplate(
+    id: 'before',
+    name: 'Trước và sau',
+    tagline: 'Vạch chia quét qua hai ảnh',
+    group: TemplateGroup.daily,
+    layout: SceneLayout.before,
+    transition: VideoTransition.cut,
+    beatsPerShot: 2,
+    overlay: VideoOverlay.none,
+    kenBurns: 0,
   ),
 ];
 
@@ -242,7 +528,9 @@ class VideoStyle {
         flash = t.flash,
         punch = t.punch,
         background = t.background,
-        ink = t.ink;
+        ink = t.ink,
+        gap = t.gap,
+        corner = t.corner;
 
   bool showTitle = true;
   int? font; // chỉ số trong videoFonts; null = phông của mẫu
@@ -258,7 +546,7 @@ class VideoStyle {
   Color background, ink;
 
   /// Khoảng cách và góc bo giữa các ô (cảnh ghép nhiều ảnh), 0..1.
-  double gap = .3, corner = .25;
+  double gap, corner;
 
   /// Các ô hiện lần lượt theo phách thay vì cùng lúc.
   bool stagger = true;

@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-
+import 'chip.dart';
 import 'composer.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
@@ -13,8 +14,8 @@ import 'sound.dart';
 
 class ExportCancelled implements Exception {}
 
-/// Xuất video: vẽ từng khung bằng đúng bộ vẽ của bản xem trước, ghi RGBA thô theo từng đoạn 1 giây,
-/// mã hóa mỗi đoạn H.264 (x264) song song với lúc vẽ đoạn sau, rồi ghép đoạn + nhạc thành MP4.
+/// Xuất video: vẽ từng khung bằng đúng bộ vẽ của bản xem trước, đưa thẳng vào bộ mã hóa H.264
+/// (chip video trên iPhone, x264 trên máy khác), rồi ghép tiếng thành MP4.
 Future<String> exportVideo({
   required VideoComposer Function(Map<int, ui.Image> frames) composerFor,
   required double duration,
@@ -31,7 +32,6 @@ Future<String> exportVideo({
   final work = Directory('${tmp.path}/whale_export_${DateTime.now().microsecondsSinceEpoch}');
   await work.create(recursive: true);
   final total = math.max(1, (duration * videoFps).ceil());
-  const seg = videoFps;
   final segments = <String>[];
   // Khung đủ nét của từng clip, tách dần theo chỗ đang vẽ và xóa khi qua rồi.
   final stores = <MediaSource, FrameStore>{};
@@ -47,56 +47,102 @@ Future<String> exportVideo({
     return decodeFrame(p);
   }
 
-  Future<void>? encoding;
-  String? failure;
-
-  Future<void> encode(String raw, String out) async {
-    final (ok, log) = await runFFmpeg([
-      '-y', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '${width}x$height', '-framerate', '$videoFps', '-i', raw, //
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '9M', '-bufsize', '18M', '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-g', '$videoFps', //
-      '-f', 'mpegts', out,
-    ]);
-    File(raw).delete().ignore();
-    if (!ok) failure = 'Mã hóa video lỗi: $log';
+  /// Vẽ khung thứ [i], trả về điểm ảnh RGBA.
+  Future<Uint8List> draw(int i) async {
+    if (isCancelled?.call() == true) throw ExportCancelled();
+    final t = i / videoFps;
+    final base = composerFor(const {});
+    final frames = <int, ui.Image>{};
+    for (final e in base.needed(t).entries) {
+      frames[e.key] = await exact(base.items[e.key].source, e.value);
+    }
+    final comp = frames.isEmpty ? base : composerFor(frames);
+    final rec = ui.PictureRecorder();
+    comp.paint(ui.Canvas(rec), ui.Size(width.toDouble(), height.toDouble()), t);
+    final pic = rec.endRecording();
+    final im = await pic.toImage(width, height);
+    pic.dispose();
+    final bd = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
+    im.dispose();
+    for (final f in frames.values) {
+      f.dispose();
+    }
+    return bd!.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
   }
 
-  try {
-    for (var start = 0; start < total; start += seg) {
-      final n = math.min(seg, total - start);
-      final raw = '${work.path}/s${segments.length}.raw';
-      final sink = File(raw).openSync(mode: FileMode.write);
-      for (var i = start; i < start + n; i++) {
-        if (isCancelled?.call() == true) throw ExportCancelled();
-        final t = i / videoFps;
-        final base = composerFor(const {});
-        final frames = <int, ui.Image>{};
-        for (final e in base.needed(t).entries) {
-          frames[e.key] = await exact(base.items[e.key].source, e.value);
-        }
-        final comp = frames.isEmpty ? base : composerFor(frames);
-        final rec = ui.PictureRecorder();
-        final canvas = ui.Canvas(rec);
-        comp.paint(canvas, ui.Size(width.toDouble(), height.toDouble()), t);
-        final pic = rec.endRecording();
-        final im = await pic.toImage(width, height);
-        pic.dispose();
-        final bd = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
-        im.dispose();
-        for (final f in frames.values) {
-          f.dispose();
-        }
-        sink.writeFromSync(bd!.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes));
+  final chip = await Chip.encoder(width, height);
+  List<String> encode(String raw, String out, String? chip) => [
+        '-y', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '${width}x$height', '-framerate', '$videoFps', '-i', raw, //
+        if (chip != null)
+          ...Chip.encode(chip, width * height > 1500000 ? 9000000 : 5000000)
+        else ...['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '9M', '-bufsize', '18M', '-pix_fmt', 'yuv420p', '-g', '$videoFps'], //
+        '-profile:v', 'high', '-f', 'mpegts', out,
+      ];
+
+  /// Đường nhanh: đưa thẳng từng khung vào bộ mã hóa, không ghi dữ liệu thô ra bộ nhớ
+  /// (một giây Full HD thô nặng gần 250 MB). Trả về false khi máy không chạy được kiểu này.
+  Future<bool> stream(String out, String? chip) async {
+    final feed = await Feed.open();
+    if (feed == null) return false;
+    var ended = false;
+    final job = runFFmpeg(encode(feed.url, out, chip)).whenComplete(() => ended = true);
+    try {
+      if (!await feed.ready(job)) return false;
+      for (var i = 0; i < total; i++) {
+        final px = await draw(i);
+        if (ended) return false;
+        await feed.add(px);
         onProgress(.9 * (i + 1) / total);
       }
-      sink.closeSync();
+      await feed.close();
+      return (await job).$1;
+    } on IOException {
+      return false; // bộ mã hóa tắt giữa chừng
+    } finally {
+      await feed.close();
+      if (!ended) await job.timeout(const Duration(seconds: 20), onTimeout: () => (false, '')).catchError((_) => (false, ''));
+    }
+  }
+
+  /// Đường chậm mà chắc: từng giây một, qua tệp tạm.
+  Future<void>? encoding;
+  Future<void> pieces() async {
+    String? failure;
+    Future<void> close(String raw, String out) async {
+      final (ok, log) = await runFFmpeg(encode(raw, out, null));
+      File(raw).delete().ignore();
+      if (!ok) failure = 'Mã hóa video lỗi: $log';
+    }
+
+    const seg = videoFps;
+    for (var start = 0; start < total; start += seg) {
+      final raw = '${work.path}/s${segments.length}.raw';
+      final sink = File(raw).openSync(mode: FileMode.write);
+      try {
+        for (var i = start; i < math.min(start + seg, total); i++) {
+          sink.writeFromSync(await draw(i));
+          onProgress(.9 * (i + 1) / total);
+        }
+      } finally {
+        sink.closeSync();
+      }
       await encoding;
       if (failure != null) throw Exception(failure);
       final out = '${work.path}/s${segments.length}.ts';
       segments.add(out);
-      encoding = encode(raw, out);
+      encoding = close(raw, out);
     }
     await encoding;
     if (failure != null) throw Exception(failure);
+  }
+
+  try {
+    final whole = '${work.path}/hinh.ts';
+    if (chip != null && await stream(whole, chip) || await stream(whole, null)) {
+      segments.add(whole);
+    } else {
+      await pieces();
+    }
     if (isCancelled?.call() == true) throw ExportCancelled();
 
     final list = File('${work.path}/list.txt');

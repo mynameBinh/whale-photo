@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../engine/live_look.dart';
 import '../engine/pipeline.dart';
 import '../state/editor_state.dart';
 import '../theme/tokens.dart';
@@ -129,7 +130,7 @@ class _PhotoStageState extends State<PhotoStage> {
             width: im.width * k + m * 2,
             height: im.height * k + m * 2,
             child: Stack(fit: StackFit.expand, children: [
-              Padding(padding: const EdgeInsets.all(m), child: RgbaImageView(key: _photoKey, image: im, fit: BoxFit.fill)),
+              Padding(padding: const EdgeInsets.all(m), child: RgbaImageView(key: _photoKey, image: im, fit: BoxFit.fill, onShown: context.read<EditorState>().lookShown)),
               const CropOverlay(),
             ]),
           ),
@@ -142,11 +143,15 @@ class _PhotoStageState extends State<PhotoStage> {
       child: AspectRatio(
         aspectRatio: after.width / after.height,
         child: LayoutBuilder(builder: (context, c) {
-          Widget img = RgbaImageView(key: _photoKey, image: after, fit: BoxFit.fill);
+          Widget img = Stack(fit: StackFit.expand, children: [
+            RgbaImageView(key: _photoKey, image: after, fit: BoxFit.fill, onShown: s.lookShown),
+            if (!s.showOriginal)
+              IgnorePointer(child: RepaintBoundary(child: ValueListenableBuilder(valueListenable: s.look, builder: (_, look, __) => look == null ? const SizedBox.shrink() : CustomPaint(painter: LiveLookPainter(look))))),
+          ]);
           final sameSize = (ph.rendered ?? pv).width * pv.height == (ph.rendered ?? pv).height * pv.width;
           if (widget.compare && sameSize) {
             img = Stack(fit: StackFit.expand, children: [
-              RgbaImageView(key: _photoKey, image: ph.rendered ?? pv, fit: BoxFit.fill),
+              RgbaImageView(key: _photoKey, image: ph.rendered ?? pv, fit: BoxFit.fill, onShown: s.lookShown),
               ClipRect(clipper: _LeftClip(_split), child: RgbaImageView(image: pv, fit: BoxFit.fill)),
               Positioned(
                 left: c.maxWidth * _split - 1,

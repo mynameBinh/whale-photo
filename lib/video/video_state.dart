@@ -10,12 +10,14 @@ import '../engine/filters.dart';
 import 'composer.dart';
 import 'effects.dart';
 import 'ffmpeg.dart';
+import 'frames.dart';
 import 'media.dart';
 import 'music.dart';
 import 'notes.dart';
 import 'project_store.dart';
 import 'scenes.dart';
 import 'sound.dart';
+import 'slim.dart';
 import 'speed.dart';
 import 'templates.dart';
 
@@ -169,9 +171,9 @@ class VideoState extends ChangeNotifier {
     _beatsChosen = false;
     filter = t.filter;
     style = VideoStyle.of(t);
-    if (!_titleEdited) title = t.title;
+    if (!_titleEdited) title = t.titleFor(date);
     if (notify) {
-      arrange(items, layout);
+      t.place(items);
       for (final m in items) {
         m.enter = null;
       }
@@ -190,58 +192,6 @@ class VideoState extends ChangeNotifier {
   }
 
   static const maxItems = 60;
-
-  /// Đưa các đoạn vừa quay vào cuối daily, nguyên độ dài. Đoạn quay không có bản nào khác trong máy:
-  /// chép vào dự án và ghi lại ngay, rời màn hay tắt app lúc này cũng không mất.
-  Future<void> _takeIn(List<Recorded> takes) async {
-    final pid = id ??= VideoProjects.newId();
-    VideoProjects.opened(pid);
-    final fresh = items.isEmpty && _missing.isEmpty, added = <MediaItem>[];
-    var failed = 0;
-    for (final t in takes) {
-      try {
-        final kept = await VideoProjects.keep(pid, t.path, own: true);
-        final m = MediaItem(kept, source: _source(kept))
-          ..shotAt = t.at
-          ..length = t.seconds;
-        items.add(m);
-        added.add(m);
-      } catch (_) {
-        failed++;
-      }
-    }
-    if (failed > 0) message = 'Không chép được $failed đoạn vừa quay. Kiểm tra bộ nhớ trống.';
-    timeline = _build();
-    await save();
-    if (_closed) return;
-    for (final m in added) {
-      try {
-        await m.source.prepare(filter);
-        m.length = math.max(minShotSeconds, m.source.total);
-      } catch (_) {}
-      if (_closed) return;
-    }
-    final lying = [for (final m in added) if (m.ready) m.width > m.height];
-    if (fresh && lying.isNotEmpty && lying.every((x) => x)) aspect = VideoAspect.wide;
-    for (final m in added) {
-      // Đoạn quay ngang trong daily dọc (hoặc ngược lại): giữ trọn hình, nền mờ hai bên.
-      if (m.ready && (m.width > m.height) != (aspect.ratio > 1)) m.layout = SceneLayout.blur;
-    }
-    arrived = added.firstOrNull;
-  }
-
-  /// Daily của ngày quay: mở daily đã có ([projectId]) rồi thêm vào, chưa có thì tạo mới.
-  Future<void> record(List<Recorded> takes, {String? projectId}) async {
-    preparing = true;
-    if (projectId != null) {
-      await open(projectId, takes: takes);
-      return;
-    }
-    final day = takes.first.at;
-    date = daily = DateTime(day.year, day.month, day.day);
-    await _takeIn(takes);
-    if (!_closed) await _prepare();
-  }
 
   void rename(String v) {
     name = v;
@@ -275,7 +225,12 @@ class VideoState extends ChangeNotifier {
       }
     }
     if (failed > 0) message = 'Không chép được $failed tệp vào dự án. Kiểm tra bộ nhớ trống.';
-    if (layout != SceneLayout.full) arrange(added, layout);
+    // Còn đúng bố cục của mẫu thì ảnh thêm vào cũng xếp theo mẫu.
+    if (layout == template.layout) {
+      template.place(added);
+    } else if (layout != SceneLayout.full) {
+      arrange(added, layout);
+    }
     normalise(items);
     if (_closed) return;
     await _prepare();
@@ -456,7 +411,7 @@ class VideoState extends ChangeNotifier {
           ..layout = i == from ? l : SceneLayout.full;
       }
     } else {
-      final n = math.min(items.length - from, l.most > 6 ? math.max(4, s.items.length) : l.most);
+      final n = math.min(items.length - from, l.most > 9 ? math.max(6, s.items.length) : l.most);
       // Ảnh còn lại của cảnh kế, nếu bị lấy mất ảnh đầu, tự thành một cảnh.
       if (from + n < items.length && items[from + n].joined) items[from + n].joined = false;
       for (var k = 0; k < n; k++) {
@@ -883,21 +838,93 @@ class VideoState extends ChangeNotifier {
     });
   }
 
+  /// Chỗ đang xem trên dòng thời gian. Hình chỉ tách quanh đây chứ không tách cả dự án: đỡ nóng máy, đỡ tốn chỗ.
+  double _eye = 0;
+  static const _ahead = 12.0, _most = 20;
+  void lookAt(double t) {
+    if ((t - _eye).abs() < 1.5) return;
+    _eye = t;
+    if (!preparing && !_closed && !exporting) _fetch(++_gen);
+  }
+
+  /// Các khúc hình cần có, gần chỗ đang xem đứng trước. Tới cuối video thì lấy tiếp ở đầu cho lúc phát lặp lại.
+  List<(FrameStore, int)> _wanted() {
+    final out = <(FrameStore, int)>{};
+    void from(double a, double b) {
+      for (final s in timeline.shots) {
+        if (s.end <= a || s.start >= b) continue;
+        for (var k = 0; k < s.items.length; k++) {
+          final m = items[s.items[k]];
+          final fs = m.source.frames;
+          if (!m.isVideo || fs == null) continue;
+          double at(double t) => m.clipTime(t - s.start - s.appear[k], slack: .5);
+          final last = FrameStore.chunkOf(at(math.min(b, s.end) + .5));
+          for (var c = FrameStore.chunkOf(at(math.max(a, s.start) - .5)); c <= last && out.length < _most; c++) {
+            out.add((fs, c));
+          }
+        }
+      }
+    }
+
+    final d = timeline.duration, end = _eye + _ahead;
+    from(_eye - .5, end);
+    if (end > d) from(0, math.min(_eye, end - d));
+    return out.toList();
+  }
+
   Future<void> _fetch(int gen) async {
     bool stop() => gen != _gen || _closed;
-    for (final m in List.of(items)) {
+    final want = _wanted();
+    for (var i = 0; i < want.length;) {
       if (stop()) return;
-      final fs = m.source.frames;
-      if (!m.isVideo || fs == null) continue;
+      final (fs, c) = want[i];
+      var n = 1;
+      while (i + n < want.length && want[i + n] == (fs, c + n)) {
+        n++;
+      }
       try {
-        // Lấy dư nửa giây hai đầu cho chuyển cảnh.
-        await fs.ensure(math.max(0, m.start - .5), math.min(m.source.total, m.start + math.min(secondsOf(m), m.usable) * m.rate + .5), stop: stop);
+        await fs.ensure(c * 2.0, (c + n) * 2.0, stop: stop);
       } catch (_) {}
       _onFrame();
+      i += n;
     }
     for (final s in {for (final m in items) m.source}) {
       if (stop()) return;
       await s.loadThumbs(stop: stop);
+    }
+    if (!stop()) await _slim();
+  }
+
+  // ── Thu gọn clip nặng ──
+  /// Màn chỉnh đang phát hoặc đang xuất: để dành máy cho việc đó.
+  bool playing = false, exporting = false;
+  bool _slimming = false;
+  final _heavy = <String>{};
+
+  /// Clip 4K chép vào dự án nặng gấp nhiều lần thứ video xuất ra cần: lúc rảnh thì đổi sang bản 1080p.
+  Future<void> _slim() async {
+    if (_slimming || slimCodec == null || id == null) return;
+    final home = await VideoProjects.folder(id!);
+    _slimming = true;
+    try {
+      for (final s in {for (final m in items) if (m.isVideo && m.ready) m.source}) {
+        final info = s.info, was = s.path;
+        if (_closed || playing || exporting || info == null || !VideoProjects.relative(home, was).startsWith('media/') || was == music?.path || !_heavy.add(was)) continue;
+        final to = await slimClip(was, info).catchError((_) => null);
+        if (to == null) continue;
+        // Trong lúc nén, người dùng đã đóng dự án, đang xuất, hoặc bỏ clip này: thôi, lần sau làm lại.
+        if (_closed || exporting || !items.any((m) => m.source == s)) {
+          File(to).delete().ignore();
+          _heavy.remove(was);
+          continue;
+        }
+        _sources.remove(was);
+        _sources[to] = s..moveTo(to);
+        await save();
+        File(was).delete().ignore();
+      }
+    } finally {
+      _slimming = false;
     }
   }
 
@@ -994,7 +1021,8 @@ class VideoState extends ChangeNotifier {
   }
 
   /// Mở lại dự án đã lưu.
-  Future<void> open(String projectId, {List<Recorded> takes = const []}) async {
+  /// [at]: cảnh vừa quay, để màn chỉnh đưa vạch phát tới.
+  Future<void> open(String projectId, {int? at}) async {
     id = projectId;
     VideoProjects.opened(projectId);
     _opening = true;
@@ -1002,7 +1030,7 @@ class VideoState extends ChangeNotifier {
     try {
       final m = await VideoProjects.read(projectId);
       final dir = await VideoProjects.folder(projectId);
-      if (_closed && takes.isEmpty) return;
+      if (_closed) return;
       name = m['name'] as String? ?? '';
       _named = m['named'] as bool? ?? false;
       daily = DateTime.tryParse(m['daily'] as String? ?? '');
@@ -1046,17 +1074,9 @@ class VideoState extends ChangeNotifier {
       if (_missing.isNotEmpty) message = 'Không thấy ${_missing.length} tệp gốc (đã chuyển chỗ hoặc xóa). Dự án vẫn giữ chỗ của chúng.';
     } catch (_) {
       message = 'Không mở được dự án này.';
-      if (takes.isNotEmpty) {
-        // Daily cũ hỏng: để yên nó, đoạn vừa quay vào một daily mới.
-        VideoProjects.closed(projectId);
-        id = null;
-        items.clear();
-        _missing.clear();
-        date = daily = DateTime(takes.first.at.year, takes.first.at.month, takes.first.at.day);
-      }
     }
     _opening = false;
-    if (takes.isNotEmpty) await _takeIn(takes);
+    if (at != null && at < items.length) arrived = items[at];
     if (_closed) return;
     await _prepare();
   }
