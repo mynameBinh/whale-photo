@@ -534,6 +534,77 @@ class _CompareButtonState extends State<CompareButton> {
   }
 }
 
+/// Đổi bảng trong cùng một khung: bảng cũ mờ đi nhanh ngay tại chỗ, bảng mới lướt nhẹ vào.
+/// Cỡ của khung theo bảng mới ngay, nên bọc bằng [AnimatedSize] thì chiều cao cũng đổi êm.
+class PanelSwap extends StatelessWidget {
+  const PanelSwap({super.key, required this.child, this.shift = const Offset(0, 18), this.fill = false});
+
+  /// Phải có key riêng cho từng bảng.
+  final Widget child;
+
+  /// Bảng mới lướt vào từ chỗ lệch này.
+  final Offset shift;
+
+  /// Khung có chiều cao cố định, các bảng đều phủ kín.
+  final bool fill;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context), now = child.key;
+    return AnimatedSwitcher(
+      duration: still ? Duration.zero : kMove,
+      reverseDuration: still ? Duration.zero : const Duration(milliseconds: 110),
+      layoutBuilder: (top, old) => Stack(fit: StackFit.passthrough, alignment: Alignment.bottomCenter, children: [
+        for (final w in old) Positioned(key: w.key, left: 0, right: 0, bottom: 0, top: fill ? 0 : null, child: w),
+        if (top != null) Positioned(key: top.key, child: top),
+      ]),
+      transitionBuilder: (child, a) {
+        final came = child.key == now;
+        return AnimatedBuilder(
+          animation: a,
+          builder: (_, child) {
+            final v = a.value;
+            return Opacity(
+              opacity: came ? ((v - .18) / .55).clamp(0.0, 1.0) : v * v,
+              child: Transform.translate(offset: came ? shift * (1 - kEase.transform(v)) : Offset.zero, child: child),
+            );
+          },
+          child: RepaintBoundary(child: child),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// Nút lún nhẹ dưới ngón tay, kéo đi thì nhả ra.
+class PressScale extends StatefulWidget {
+  const PressScale({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<PressScale> createState() => _PressScaleState();
+}
+
+class _PressScaleState extends State<PressScale> {
+  Offset? _down;
+
+  void _set(Offset? p) {
+    if ((p == null) != (_down == null)) setState(() => _down = p);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (e) => _set(e.position),
+        onPointerMove: (e) {
+          if (_down case final p? when (e.position - p).distance > 10) _set(null);
+        },
+        onPointerUp: (_) => _set(null),
+        onPointerCancel: (_) => _set(null),
+        child: AnimatedScale(scale: _down == null ? 1 : .92, duration: Duration(milliseconds: _down == null ? 200 : 90), curve: Curves.easeOut, child: widget.child),
+      );
+}
+
 /// Báo chiều cao của [child] mỗi khi đổi.
 class MeasureHeight extends SingleChildRenderObjectWidget {
   const MeasureHeight({super.key, required this.onChange, super.child});

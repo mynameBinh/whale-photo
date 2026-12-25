@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/src/google_fonts_base.dart' as gf;
 import 'package:image/image.dart' as img;
 import 'package:serene/state/editor_state.dart';
+import 'package:serene/video/camera_roll.dart';
 import 'package:serene/video/ffmpeg.dart';
 import 'package:serene/video/project_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -123,4 +124,47 @@ Future<String> sampleClip(Directory dir, String name, {bool sound = true}) async
   ]);
   expect(ok, isTrue, reason: log);
   return p;
+}
+
+/// Thư viện giả của máy: mỗi video là một bản chép của [clip].
+class FakeRoll extends CameraRoll {
+  FakeRoll(this.dir, this.clip);
+  final Directory dir;
+  final String clip;
+  final clips = <RollClip>[];
+
+  /// '': quay bằng camera. 'app': tải về. 'icloud': chưa có trong máy.
+  final kinds = <String, String>{};
+  final copies = <String>[];
+  RollAccess now = RollAccess.all, answer = RollAccess.all;
+  int asks = 0, opened = 0;
+
+  void add(String id, DateTime at, {String kind = ''}) {
+    clips.add((id: id, at: at, seconds: 6));
+    kinds[id] = kind;
+  }
+
+  List<String> get left => [for (final f in dir.listSync()) if (f.path.contains('roll_')) f.path];
+
+  @override
+  bool get here => true;
+  @override
+  Future<RollAccess> access({bool ask = false}) async {
+    if (!ask) return now;
+    asks++;
+    return now = answer;
+  }
+
+  @override
+  Future<List<RollClip>> since(DateTime since) async => [for (final c in clips) if (!c.at.isBefore(since)) c]..sort((a, b) => a.at.compareTo(b.at));
+  @override
+  Future<RollCopy> copy(String id) async {
+    copies.add(id);
+    if (kinds[id] == 'app') return (path: null, later: false);
+    if (kinds[id] == 'icloud') return (path: null, later: true);
+    return (path: File(clip).copySync('${dir.path}/roll_${copies.length}.mp4').path, later: false);
+  }
+
+  @override
+  Future<void> openSettings() async => opened++;
 }

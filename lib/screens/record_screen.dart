@@ -254,7 +254,7 @@ class _RecordScreenState extends State<RecordScreen> with TickerProviderStateMix
     _saves = _saves.then((_) async {
       SavedTake? t;
       try {
-        t = await saveTake(path, at, seconds: seconds, turns: turns);
+        t = (await saveTake(path, at, seconds: seconds, turns: turns))!;
       } catch (_) {
         if (mounted) _say('Đoạn vừa rồi chưa lưu được. Kiểm tra bộ nhớ trống.');
       }

@@ -3,6 +3,7 @@ import 'dart:async';
 // Đặt WHALE_SHOTS=thư_mục để lưu ảnh chụp các màn hình ra xem.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -24,6 +25,7 @@ import 'package:serene/state/editor_state.dart';
 import 'package:serene/state/theme_controller.dart';
 import 'package:serene/theme/serene_theme.dart';
 import 'package:serene/theme/tokens.dart';
+import 'package:serene/video/camera_roll.dart';
 import 'package:serene/video/capture.dart';
 import 'package:serene/video/daily.dart';
 import 'package:serene/video/tilt.dart';
@@ -115,7 +117,7 @@ void main() {
 
   /// Việc nền (đọc tệp, FFmpeg) chạy ở giờ thật còn màn hình ở giờ giả: xen kẽ hai bên tới khi xong.
   Future<void> waitFor(WidgetTester t, bool Function() ok) async {
-    for (var i = 0; i < 400 && !ok(); i++) {
+    for (var i = 0; i < 1200 && !ok(); i++) {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await t.pump(const Duration(milliseconds: 20));
     }
@@ -137,6 +139,7 @@ void main() {
       await show(t, s, const HomeScreen(), size);
       await shoot(t, 'home$tag');
       expect(find.text('Ghép ảnh'), findsNothing);
+      expect(find.byTooltip('Quay video'), findsNothing);
       await t.tap(find.text('Video'));
       await shoot(t, 'home_video$tag');
       await t.tap(find.text('Chỉnh ảnh'));
@@ -329,6 +332,31 @@ void main() {
     await close(t, s);
   });
 
+  testWidgets('đổi công cụ: bảng cao thấp êm, hàng nút dưới đứng yên, ảnh đi cùng nhịp', (t) async {
+    final s = await state(t, n: 1);
+    await show(t, s, const MobileEditor(), phone);
+    await shoot(t, 'nhip_dau');
+    Rect card() => t.getRect(find.byType(AnimatedSize).first);
+    for (final id in ['curve', 'crop', 'makeup']) {
+      for (final open in [true, false]) {
+        open ? s.openMobileTool(toolById(id)) : s.closeMobileTool();
+        var last = card().top, most = 0.0;
+        for (var i = 0; i < 30; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+          most = math.max(most, (card().top - last).abs());
+          last = card().top;
+          expect(card().bottom, closeTo(844, .5));
+          if (i == 1 && open) expect(t.getRect(find.byTooltip('Xong')).bottom, greaterThan(780), reason: '$id: nút Xong có mặt đúng chỗ ngay từ đầu');
+        }
+        expect(most, lessThan(48), reason: '$id: không nhảy nấc');
+        final still = card().top;
+        await t.pump(const Duration(milliseconds: 100));
+        expect(card().top, still);
+      }
+    }
+    await close(t, s);
+  });
+
   testWidgets('chấm điểm xám: hiện vùng app nhận ra, chạm để cân', (t) async {
     final s = await state(t, n: 1);
     await show(t, s, const MobileEditor(), phone);
@@ -395,7 +423,19 @@ void main() {
       await t.tap(find.text('Whale'));
       await shoot(t, 'whale_nhom$tag');
       expect(s.activeTool, 'whale', reason: 'vào thẳng công cụ');
+      // Một bước: đủ cách chọn, dòng lệnh và vẫn còn hàng nhóm để đi chỗ khác.
+      expect(find.text('Vuốt'), findsOneWidget);
+      expect(find.text('Sửa vùng'), findsNothing);
+      expect(find.byTooltip('Xong'), findsNothing);
+      await t.tap(find.text('LUT'));
       await t.pump(const Duration(milliseconds: 400));
+      expect((s.activeTool, s.maskTool(desktop: false)), (null, null));
+      await t.tap(find.text('Whale'));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(s.maskTool(desktop: false), 'whale');
+      for (var i = 0; i < 40; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
       final at = t.getRect(find.byType(MaskLayer)), o = at.topLeft + Offset(at.width * .2, at.height * .2);
       // Hai khung, dời khung sau, bỏ khung đầu bằng nút x ở góc.
       await t.dragFrom(o, const Offset(80, 70));
@@ -440,7 +480,7 @@ void main() {
       await t.pump();
       expect(s.maskParts.length, 2);
       expect(s.maskParts.first, second);
-      await t.tap(find.text('Tẩy').last);
+      await t.tap(find.text('Tẩy').first);
       await t.pump();
       expect(s.modeFor('whale'), 2);
       s.setMode('whale', 0);
@@ -452,7 +492,9 @@ void main() {
       expect(t.state<EditableTextState>(find.byType(EditableText)).widget.focusNode.hasFocus, isTrue, reason: 'bàn phím không bị đóng');
       await shoot(t, 'whale_mota$tag');
       t.view.viewInsets = FakeViewPadding.zero;
-      await t.pump(const Duration(milliseconds: 400));
+      for (var i = 0; i < 30; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
       if (tag.isEmpty) {
         await t.tap(find.bySemanticsLabel('Gửi câu lệnh'));
         await waitFor(t, () => find.text('Đồng ý').evaluate().isNotEmpty);
@@ -543,6 +585,70 @@ void main() {
     addTearDown(() => FlutterError.onError = report);
   }
 
+  testWidgets('Daily tự thêm video quay bằng camera của máy', skip: !hasFFmpeg, (t) async {
+    final report = FlutterError.onError!;
+    quietPlayer(t);
+    final s = await state(t, n: 1);
+    late FakeRoll lib;
+    await t.runAsync(() async {
+      useLocalFFmpeg(dir);
+      lib = FakeRoll(dir, await sampleClip(dir, 'goc.mp4'));
+    });
+    final now = DateTime.now(), day = DateTime(now.year, now.month, now.day);
+    for (var i = 0; i < 3; i++) {
+      lib.add('v$i', day.add(Duration(minutes: 1 + i)));
+    }
+    lib
+      ..now = RollAccess.unknown
+      ..answer = RollAccess.blocked;
+    final was = RollSync.instance;
+    addTearDown(() => RollSync.instance = was);
+    RollSync.instance = RollSync(roll: lib);
+    await show(t, s, HomeScreen(key: UniqueKey()), small);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(lib.asks, 0);
+    // Tới Daily mới hỏi quyền. Từ chối thì còn một nút, bấm là tới Cài đặt.
+    await t.tap(find.text('Video'));
+    await waitFor(t, () => t.any(find.text('Cho phép')));
+    expect(lib.asks, 1);
+    await shoot(t, 'daily_quyen_nho');
+    await t.tap(find.text('Cho phép'));
+    await waitFor(t, () => lib.opened == 1);
+    // Cho phép xong quay lại app: tự thêm, không bấm gì.
+    lib.now = RollAccess.all;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await waitFor(t, () => t.any(find.textContaining('Đang thêm video')));
+    expect(find.text('Cho phép'), findsNothing);
+    await waitFor(t, () => !RollSync.instance.busy && t.any(find.text(dmy(now))));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Đã thêm 3 video vào Daily.'), findsOneWidget);
+    await shoot(t, 'daily_xong_nho');
+    // Mở ngày hôm nay: đủ ba cảnh, theo giờ quay.
+    await t.tap(find.text(dmy(now)));
+    await waitFor(t, () => t.any(find.byType(VideoTimeline)));
+    final v = Provider.of<VideoState>(t.element(find.byType(VideoTimeline)), listen: false);
+    await waitFor(t, () => v.items.length == 3 && !v.preparing);
+    expect([for (final m in v.items) m.shotAt!.minute], [1, 2, 3]);
+    // Đang ở màn chỉnh mà quay thêm: chưa đụng tới dự án đang mở, về trang chủ mới thêm.
+    lib.add('v9', day.add(const Duration(minutes: 9)));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(v.items.length, 3);
+    await t.tap(find.byTooltip('Quay lại'));
+    await waitFor(t, () => t.any(find.text('Đã thêm 1 video vào Daily.')));
+    await t.pumpWidget(const SizedBox());
+    await show(t, s, SettingsScreen(key: UniqueKey()), phone);
+    await t.scrollUntilVisible(find.text('Tự thêm video quay trong ngày'), 120, scrollable: find.byType(Scrollable).first);
+    await shoot(t, 'daily_caidat');
+    await t.tap(find.byType(Switch));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(RollSync.instance.on, isFalse);
+    await close(t, s);
+    FlutterError.onError = report;
+  });
+
   testWidgets('quay video: nhiều đoạn, xóa đoạn cuối, vào thẳng timeline', skip: !hasFFmpeg, (t) async {
     final report = FlutterError.onError!;
     quietPlayer(t);
@@ -559,7 +665,7 @@ void main() {
       await sampleClip(dir, 'goc.mp4');
     });
     for (final (size, tag) in [(small, '_nho'), (phone, '')]) {
-      await show(t, s, HomeScreen(key: UniqueKey()), size);
+      await show(t, s, Builder(key: UniqueKey(), builder: (c) => Center(child: IconButton(tooltip: 'Quay video', onPressed: () => recordVideo(c), icon: const SizedBox(width: 60, height: 60)))), size);
       await t.tap(find.byTooltip('Quay video'));
       await t.pump();
       await waitFor(t, () => t.any(find.byTooltip('Lưới')));
@@ -675,16 +781,16 @@ void main() {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
       await t.pump(const Duration(milliseconds: 50));
     }
-    VideoProjects.reset();
 
     // Quay thêm trong ngày: nối vào đúng daily đó, tên giữ nguyên.
     await t.runAsync(() async {
+      VideoProjects.reset(); // hàng đợi mới phải thuộc giờ thật
       final clip = File('${dir.path}/goc.mp4').copySync('${dir.path}/them.mp4');
       final id = await VideoProjects.dailyOf(now);
       expect(id, first);
       expect(await VideoProjects.dailyOf(now.add(const Duration(days: 1))), isNull);
       expect(await VideoProjects.dailyOf(now, more: 60), isNull, reason: 'đầy thì sang daily khác');
-      final more = await saveTake(clip.path, now);
+      final more = (await saveTake(clip.path, now))!;
       expect((more.id, more.index), (first, 1));
       more.last?.dispose();
       final w = VideoState();

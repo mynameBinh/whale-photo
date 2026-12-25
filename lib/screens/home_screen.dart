@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,8 +16,8 @@ import 'desktop_editor.dart';
 import 'mobile_editor.dart';
 import 'pick_photos.dart';
 import 'settings_screen.dart';
-import 'record_screen.dart';
 import 'video_editor.dart';
+import '../video/camera_roll.dart';
 import '../video/project_store.dart';
 import '../widgets/ic.dart';
 
@@ -33,12 +35,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _selecting = false;
   int _mode = 0; // 0 Chỉnh ảnh, 1 Video
   int _shelf = 0; // trong Video: 0 Daily, 1 Đang chỉnh
-  final _video = GlobalKey<_VideoHomeState>();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
   }
 
   @override
@@ -49,6 +51,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Vừa quay xong rồi mở lại app. Đang ở màn khác thì đợi về trang chủ.
+    if (state == AppLifecycleState.resumed && (ModalRoute.of(context)?.isCurrent ?? true)) _fetch();
     // iOS có thể tắt app bất cứ lúc nào khi ở nền: ghi chỉnh sửa ngay.
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused || state == AppLifecycleState.hidden) context.read<EditorState>().flush();
   }
@@ -59,8 +63,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openEditor() async {
     final wide = MediaQuery.sizeOf(context).width >= desktopBreakpoint;
     final s = context.read<EditorState>();
+    unawaited(RollSync.instance.hold());
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => wide ? const DesktopEditor() : const MobileEditor()));
     s.leaveEditor();
+    if (mounted) unawaited(_fetch());
   }
 
   Future<void> _add(List<String> paths) async {
@@ -76,17 +82,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _add([for (final f in r?.files ?? <PlatformFile>[]) if (f.path != null) f.path!]);
   }
 
-  /// Quay xong thì về ngăn Daily, daily hôm nay nằm ngay đầu.
-  Future<void> _record() async {
-    final done = await recordVideo(context);
-    if (!done || !mounted) return;
-    setState(() {
-      _mode = 1;
-      _shelf = 0;
-    });
-    // Trình làm video ghi lần cuối khi màn của nó đóng hẳn.
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    await _video.currentState?.reload();
+  /// Video quay bằng camera của máy tự vào daily của ngày đó.
+  Future<void> _fetch() async {
+    final n = await RollSync.instance.run();
+    if (n > 0 && mounted && _mode == 1) showSereneMessage(context, 'Đã thêm $n video vào Daily.');
   }
 
   @override
@@ -112,8 +111,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final cols = wide ? 6 : 3;
 
     return Scaffold(
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: _selecting ? null : RecordButton(onTap: _record),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -135,7 +132,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       _selecting = false;
                     })),
               ),
-              if (_mode == 1) Expanded(child: _VideoHome(key: _video, shelf: _shelf, onShelf: (i) => setState(() => _shelf = i))),
+              if (_mode == 1) Expanded(child: _VideoHome(shelf: _shelf, onFetch: _fetch, onShelf: (i) => setState(() => _shelf = i))),
               if (_mode == 0)
               Expanded(
                 child: CustomScrollView(slivers: [
@@ -193,7 +190,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 148),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                     sliver: SliverGrid.builder(
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, crossAxisSpacing: 8, mainAxisSpacing: 8, childAspectRatio: .72),
                       itemCount: s.photos.length,
@@ -310,45 +307,6 @@ class _HomeTile extends StatelessWidget {
   }
 }
 
-/// Nút Quay video: giữa cạnh dưới trang chủ, có mặt ở cả Chỉnh ảnh và Video.
-class RecordButton extends StatelessWidget {
-  const RecordButton({super.key, required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tk = context.tk;
-    // Máy màn hình thấp thì nhỏ lại để không che nội dung.
-    final size = MediaQuery.sizeOf(context).height < 640 ? 92.0 : 112.0;
-    return Container(
-      width: size,
-      height: size,
-      padding: EdgeInsets.all(size * .0625),
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        // Viền theo màu thẻ của theme, phía dưới là một vành màu đặc, sắc nét, không nhoè.
-        color: tk.panel,
-        boxShadow: [BoxShadow(color: Color.lerp(tk.bg, tk.accent, .38)!, offset: Offset(0, size * .083))],
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.lerp(tk.accent, Colors.white, .14)!, Color.lerp(tk.accent, tk.second, .22)!]),
-        ),
-        child: IconButton(
-          tooltip: 'Quay video',
-          style: IconButton.styleFrom(foregroundColor: tk.onAccent, shape: const CircleBorder()),
-          onPressed: () {
-            HapticFeedback.lightImpact();
-            onTap();
-          },
-          icon: Icon(Ic.videoCameraFill, size: size * .52),
-        ),
-      ),
-    );
-  }
-}
-
 /// Công tắc lớn ở trang chủ: Chỉnh ảnh · Video (viên trượt kiểu dock của Whale).
 class _ModeSwitch extends StatelessWidget {
   const _ModeSwitch({required this.selected, required this.onSelect});
@@ -406,8 +364,9 @@ class _ModeSwitch extends StatelessWidget {
 
 /// Trang Video: ngăn Daily (mỗi ngày một dự án từ các đoạn quay) và ngăn Đang chỉnh.
 class _VideoHome extends StatefulWidget {
-  const _VideoHome({super.key, required this.shelf, required this.onShelf});
+  const _VideoHome({required this.shelf, required this.onShelf, required this.onFetch});
   final int shelf;
+  final Future<void> Function() onFetch;
   final ValueChanged<int> onShelf;
   @override
   State<_VideoHome> createState() => _VideoHomeState();
@@ -416,15 +375,36 @@ class _VideoHome extends StatefulWidget {
 class _VideoHomeState extends State<_VideoHome> {
   List<VideoProjectInfo>? _projects;
   late final _pages = PageController(initialPage: widget.shelf);
+  final _roll = RollSync.instance;
+  int _had = 0;
 
   @override
   void initState() {
     super.initState();
+    _roll.addListener(_onRoll);
+    _had = _roll.done;
     reload();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _greet());
+  }
+
+  /// Lần đầu tới Daily thì hỏi quyền xem thư viện, ngay ở chỗ thấy nó dùng để làm gì.
+  Future<void> _greet() async {
+    if (widget.shelf == 0 && await _roll.greet() && mounted) await widget.onFetch();
+  }
+
+  /// Thêm xong video nào thì hiện ngay video đó.
+  void _onRoll() {
+    if (!mounted) return;
+    if (_roll.done != _had) {
+      _had = _roll.done;
+      reload();
+    }
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _roll.removeListener(_onRoll);
     _pages.dispose();
     super.dispose();
   }
@@ -447,11 +427,15 @@ class _VideoHomeState extends State<_VideoHome> {
     if (mounted) setState(() => _projects = list);
   }
 
-  Future<void> _after(Future<void> f) async {
-    await f;
+  /// Làm việc với một dự án: đợi video đang chép dở vào xong, xong việc thì lấy tiếp.
+  Future<void> _after(Future<void> Function() f) async {
+    await _roll.hold();
+    if (!mounted) return;
+    await f();
     // Trình làm video ghi lần cuối khi màn của nó đóng hẳn.
     await Future<void>.delayed(const Duration(milliseconds: 400));
     await reload();
+    if (mounted) await widget.onFetch();
   }
 
   Future<void> _rename(VideoProjectInfo p) async {
@@ -500,13 +484,28 @@ class _VideoHomeState extends State<_VideoHome> {
     ]);
   }
 
-  Widget _daily(List<VideoProjectInfo> days) {
+  Widget _daily(List<VideoProjectInfo> days) => Column(children: [
+        AnimatedSize(
+          duration: kMove,
+          curve: kEase,
+          alignment: Alignment.topCenter,
+          child: _roll.busy ? _RollBusy(done: _roll.done, total: _roll.total) : (_roll.blocked ? _RollAsk(onAllow: _allow, onClose: () => _roll.setOn(false)) : const SizedBox(width: double.infinity)),
+        ),
+        Expanded(child: _days(days)),
+      ]);
+
+  Future<void> _allow() async {
+    await _roll.allow(again: true);
+    if (mounted) await widget.onFetch();
+  }
+
+  Widget _days(List<VideoProjectInfo> days) {
     final tk = context.tk;
     if (_projects == null) return const SizedBox();
     if (days.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 148),
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 60),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Icon(Ic.calendarBlank, size: 40, color: tk.muted),
             const SizedBox(height: 12),
@@ -531,23 +530,70 @@ class _VideoHomeState extends State<_VideoHome> {
           sliver: SliverGrid.builder(
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, crossAxisSpacing: 10, mainAxisSpacing: 14, childAspectRatio: .56),
             itemCount: ps.length,
-            itemBuilder: (context, i) => _DayCard(project: ps[i], onOpen: () => _after(openVideoProject(context, ps[i].id)), onRename: () => _rename(ps[i]), onDelete: () => _delete(ps[i])),
+            itemBuilder: (context, i) => _DayCard(project: ps[i], onOpen: () => _after(() => openVideoProject(context, ps[i].id)), onRename: () => _after(() => _rename(ps[i])), onDelete: () => _after(() => _delete(ps[i]))),
           ),
         ),
       ],
-      const SliverToBoxAdapter(child: SizedBox(height: 96)),
+      const SliverToBoxAdapter(child: SizedBox(height: 28)),
     ]);
   }
 
   Widget _works(List<VideoProjectInfo> list) {
     if (_projects == null) return const SizedBox();
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 148),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 210, crossAxisSpacing: 12, mainAxisSpacing: 14, childAspectRatio: .66),
       itemCount: list.length + 1,
       itemBuilder: (context, i) => i == 0
-          ? _NewCard(onTap: () => _after(newVideoProject(context)))
-          : _ProjectCard(project: list[i - 1], onOpen: () => _after(openVideoProject(context, list[i - 1].id)), onRename: () => _rename(list[i - 1]), onDelete: () => _delete(list[i - 1])),
+          ? _NewCard(onTap: () => _after(() => newVideoProject(context)))
+          : _ProjectCard(project: list[i - 1], onOpen: () => _after(() => openVideoProject(context, list[i - 1].id)), onRename: () => _rename(list[i - 1]), onDelete: () => _delete(list[i - 1])),
+    );
+  }
+}
+
+/// Đang thêm video từ thư viện vào daily.
+class _RollBusy extends StatelessWidget {
+  const _RollBusy({required this.done, required this.total});
+  final int done, total;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: Row(children: [
+        SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.2, value: total > 1 ? (done - .5) / total : null, backgroundColor: tk.border, color: tk.accent)),
+        const SizedBox(width: 10),
+        Expanded(child: Text('Đang thêm video $done/$total', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: tk.muted, fontFeatures: const [FontFeature.tabularFigures()]))),
+      ]),
+    );
+  }
+}
+
+/// Chưa được xem thư viện: một nút để cho phép.
+class _RollAsk extends StatelessWidget {
+  const _RollAsk({required this.onAllow, required this.onClose});
+  final VoidCallback onAllow, onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: const EdgeInsets.fromLTRB(14, 8, 2, 8),
+      decoration: BoxDecoration(color: tk.panel, borderRadius: BorderRadius.circular(kRadius), border: Border.all(color: tk.border)),
+      child: Row(children: [
+        Icon(Ic.videoCameraFill, size: 22, color: tk.accent),
+        const SizedBox(width: 12),
+        Expanded(child: Text('Tự thêm video quay trong ngày', style: TextStyle(fontSize: 14, height: 1.3, fontWeight: FontWeight.w700, color: tk.text))),
+        const SizedBox(width: 8),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: tk.accent, foregroundColor: tk.onAccent, minimumSize: const Size(0, 40), padding: const EdgeInsets.symmetric(horizontal: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius)), textStyle: const TextStyle(fontFamily: 'WhaleSans', fontWeight: FontWeight.w700, fontSize: 13.5)),
+          onPressed: onAllow,
+          child: const Text('Cho phép'),
+        ),
+        IconButton(tooltip: 'Không dùng', onPressed: onClose, icon: Icon(Ic.x, size: 18, color: tk.muted)),
+      ]),
     );
   }
 }

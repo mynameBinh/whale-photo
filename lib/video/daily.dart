@@ -37,8 +37,18 @@ Future<String> turnClip(String path, int turns) async {
   return out;
 }
 
-/// Đưa đoạn vừa quay vào cuối daily của ngày hôm đó, chưa có thì tạo. Ghi thẳng vào kho, không cần mở màn chỉnh.
-Future<SavedTake> saveTake(String clip, DateTime at, {double seconds = 0, int turns = 0}) async {
+/// Daily của ngày [at] đã có đoạn quay đúng lúc đó chưa.
+Future<bool> hasTake(DateTime at) async => (await VideoProjects.shotsOf(at)).any((ms) => (ms - at.millisecondsSinceEpoch).abs() < 1000);
+
+/// Đưa một đoạn quay vào daily của ngày hôm đó, đúng thứ tự giờ quay; chưa có daily thì tạo. Ghi thẳng vào kho, không cần mở màn chỉnh.
+/// [unlessOpen]: daily đó đang mở trong màn chỉnh thì thôi, trả về null.
+Future<SavedTake?> saveTake(String clip, DateTime at, {double seconds = 0, int turns = 0, bool unlessOpen = false}) => VideoProjects.alone(() => _saveTake(clip, at, seconds, turns, unlessOpen));
+
+Future<SavedTake?> _saveTake(String clip, DateTime at, double seconds, int turns, bool unlessOpen) async {
+  if (unlessOpen) {
+    final id = await VideoProjects.dailyOf(at);
+    if (id != null && VideoProjects.isOpen(id)) return null;
+  }
   final path = await turnClip(clip, turns);
   final total = (await probeMedia(path))?.seconds ?? seconds;
   final old = await VideoProjects.dailyOf(at), id = old ?? VideoProjects.newId();
@@ -62,7 +72,14 @@ Future<SavedTake> saveTake(String clip, DateTime at, {double seconds = 0, int tu
           };
     final items = m['items'] as List, length = math.max(minShotSeconds, total);
     final wide = (VideoAspect.values.asNameMap()[m['aspect']] ?? VideoAspect.story).ratio > 1;
-    items.add(<String, dynamic>{
+    // Chữ đặt theo giây của video: đã có chữ thì chỉ nối vào cuối để chữ không lệch cảnh.
+    var index = items.length;
+    if ((m['notes'] as List? ?? const []).isEmpty) {
+      while (index > 0 && ((items[index - 1] as Map)['shotAt'] as int? ?? 0) > at.millisecondsSinceEpoch) {
+        index--;
+      }
+    }
+    items.insert(index, <String, dynamic>{
       'path': VideoProjects.relative(await VideoProjects.folder(id), kept),
       'length': length,
       // Đoạn quay ngang trong daily dọc (hoặc ngược lại): giữ trọn hình, nền mờ hai bên.
@@ -72,14 +89,14 @@ Future<SavedTake> saveTake(String clip, DateTime at, {double seconds = 0, int tu
     m['edited'] = DateTime.now().millisecondsSinceEpoch;
     m['seconds'] = ((m['seconds'] as num?)?.toDouble() ?? 0) + length;
     await VideoProjects.write(id, m, cover: old == null && last != null ? _cover(last) : null);
-    return SavedTake(id, kept, items.length - 1, length, turns)..last = last;
+    return SavedTake(id, kept, index, length, turns)..last = last;
   } finally {
     VideoProjects.closed(id);
   }
 }
 
 /// Bỏ một đoạn vừa quay khỏi daily. Daily không còn gì thì xóa luôn.
-Future<void> dropTake(SavedTake t) async {
+Future<void> dropTake(SavedTake t) => VideoProjects.alone(() async {
   final m = await VideoProjects.read(t.id), items = m['items'] as List;
   final name = VideoProjects.relative(await VideoProjects.folder(t.id), t.path);
   items.removeWhere((x) => (x as Map)['path'] == name);
@@ -90,7 +107,7 @@ Future<void> dropTake(SavedTake t) async {
   m['seconds'] = math.max(0.0, ((m['seconds'] as num?)?.toDouble() ?? 0) - t.seconds);
   await VideoProjects.write(t.id, m);
   File(t.path).delete().ignore();
-}
+});
 
 Future<Uint8List?> _cover(ui.Image im) async {
   final k = 320 / math.min(im.width, im.height), w = (im.width * k).round(), h = (im.height * k).round();

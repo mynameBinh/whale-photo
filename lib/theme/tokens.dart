@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 /// Góc bo chung của mọi khối, nút, thẻ trong app.
 const kRadius = 9.0;
 
+/// Một nhịp chuyển động chung: bảng công cụ, ảnh và thanh nhóm luôn đi cùng nhau.
+const kMove = Duration(milliseconds: 280);
+const kEase = Curves.easeOutCubic;
+
 /// Màu nền, chữ, viền của SERENE ("Tiệm ảnh tô màu"). Xem DESIGN.md.
 @immutable
 class SereneTokens extends ThemeExtension<SereneTokens> {

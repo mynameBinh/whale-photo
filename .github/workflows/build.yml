@@ -120,8 +120,9 @@ jobs:
           P=ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Whale Photo dùng camera để chụp ảnh và quay video.'" $P || true
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Whale Photo thu tiếng khi bạn quay video.'" $P || true
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Whale Photo mở ảnh trong thư viện để chỉnh.'" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Whale Photo mở ảnh trong thư viện để chỉnh và tự thêm video quay trong ngày vào Daily.'" $P || true
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 'Whale Photo lưu ảnh đã chỉnh vào thư viện.'" $P || true
+          /usr/libexec/PlistBuddy -c "Add :PHPhotoLibraryPreventAutomaticLimitedAccessAlert bool true" $P || true
           /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Whale Photo'" $P || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Whale Photo'" $P
       - run: flutter build ios --release --no-codesign
       - name: Đóng gói IPA chưa ký

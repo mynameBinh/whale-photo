@@ -92,8 +92,8 @@ class _PhotoStageState extends State<PhotoStage> {
   @override
   Widget build(BuildContext context) => AnimatedPadding(
         padding: widget.inset,
-        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 340),
-        curve: Curves.easeOutCubic,
+        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : kMove,
+        curve: kEase,
         child: _content(context),
       );
 

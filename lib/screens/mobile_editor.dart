@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -121,8 +122,28 @@ bool hasAuto(ToolDef t) => const {'norm', 'match', 'crop', 'skin', 'blemish', 'm
 /// bảng nào cao hơn thì phủ lên phần dưới của ảnh.
 const _panelRoom = 232.0;
 
+/// Sang nhóm [g]. Whale chỉ có một việc nên cả công cụ nằm ngay trong nhóm, không phải mở thêm bước nào.
+void goToGroup(EditorState s, ToolGroup g) {
+  if (g == s.group && (g != ToolGroup.whale || s.activeTool == 'whale')) return;
+  HapticFeedback.selectionClick();
+  if (s.activeTool == 'whale') s.closeMobileTool();
+  s.setGroup(g);
+  if (g == ToolGroup.whale && s.photo != null) s.openMobileTool(toolById('whale'));
+}
+
 class _MobileEditorState extends State<MobileEditor> {
   double _panelH = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Lần trước đang ở Whale: vào lại là dùng được ngay.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final s = context.read<EditorState>();
+      if (s.group == ToolGroup.whale && s.activeTool == null) goToGroup(s, ToolGroup.whale);
+    });
+  }
 
   Future<void> _export(EditorState s) async {
     if (s.photo == null) return;
@@ -165,7 +186,9 @@ class _MobileEditorState extends State<MobileEditor> {
     final m = s.takeMessage();
     if (m != null) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? showSereneMessage(context, m) : null);
     final ph = s.photo;
-    final active = s.activeTool == null ? null : toolById(s.activeTool!);
+    final active = s.activeTool == null || s.activeTool == 'whale' ? null : toolById(s.activeTool!);
+    // Đang gõ câu lệnh của Whale: bảng ngồi ngay trên bàn phím.
+    final keys = s.activeTool == 'whale' ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
 
     return PopScope(
       canPop: active == null,
@@ -244,7 +267,7 @@ class _MobileEditorState extends State<MobileEditor> {
                         holdToCompare: true,
                         zoomable: true,
                         // Bảng thường: ảnh đứng yên. Bảng cao hơn: ảnh thu êm vừa phần còn trống.
-                        inset: EdgeInsets.only(bottom: math.min(math.max(room, _panelH), c.maxHeight * .72)),
+                        inset: EdgeInsets.only(bottom: math.min(math.max(room, _panelH + keys), c.maxHeight * .72)),
                         grayPicking: s.grayPicking,
                         maskTool: s.maskTool(desktop: false), textMode: s.textActive(desktop: false), localMode: s.localActive(desktop: false),
                       ),
@@ -256,17 +279,28 @@ class _MobileEditorState extends State<MobileEditor> {
                       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
                         if (ph != null && s.maskTool(desktop: false) == null && !s.cropping && !s.grayPicking)
                           const Padding(padding: EdgeInsets.fromLTRB(0, 0, 16, 10), child: CompareButton()),
-                        MeasureHeight(
-                          onChange: (h) {
-                            if (mounted && (h - _panelH).abs() > .5) setState(() => _panelH = h);
-                          },
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 160),
-                            // Bảng cũ đứng yên phía sau cho tới khi bảng mới hiện hẳn, ảnh không lóe qua giữa hai bảng.
-                            switchOutCurve: const Interval(0, .01),
-                            layoutBuilder: (now, old) => Stack(alignment: Alignment.bottomCenter, children: [...old, if (now != null) now]),
-                            child: active == null ? const _ToolPicker(key: ValueKey('picker')) : _ToolPanel(key: ValueKey(active.id), tool: active),
+                        // Một tấm nền duy nhất: đổi công cụ thì tấm nền cao thấp êm theo, ảnh đi cùng nhịp.
+                        Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: tk.panel,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(kRadius)),
+                            boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
                           ),
+                          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            AnimatedSize(
+                              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : kMove,
+                              curve: kEase,
+                              alignment: Alignment.bottomCenter,
+                              child: MeasureHeight(
+                                onChange: (h) {
+                                  if (mounted && (h - _panelH).abs() > .5) setState(() => _panelH = h);
+                                },
+                                child: PanelSwap(child: active == null ? _ToolPicker(key: const ValueKey('picker'), keys: keys) : _ToolPanel(key: ValueKey(active.id), tool: active)),
+                              ),
+                            ),
+                            SizedBox(height: keys),
+                          ]),
                         ),
                       ]),
                     ),
@@ -284,27 +318,43 @@ class _MobileEditorState extends State<MobileEditor> {
 }
 
 /// Dải công cụ (biểu tượng tròn cuộn ngang) + hàng nhóm.
-class _ToolPicker extends StatelessWidget {
-  const _ToolPicker({super.key});
+class _ToolPicker extends StatefulWidget {
+  const _ToolPicker({super.key, this.keys = 0});
+
+  /// Chiều cao bàn phím đang mở (câu lệnh của Whale).
+  final double keys;
+
+  @override
+  State<_ToolPicker> createState() => _ToolPickerState();
+}
+
+class _ToolPickerState extends State<_ToolPicker> {
+  int? _at;
+  double _way = 1;
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<EditorState>();
-    final tk = context.tk;
+    final tk = context.tk, keys = widget.keys, whale = s.group == ToolGroup.whale;
+    // Sang nhóm bên phải thì các công cụ lướt vào từ bên phải, và ngược lại.
+    final at = mobileTabs.indexOf(s.group);
+    if (_at != null && _at != at) _way = at > _at! ? 1 : -1;
+    _at = at;
     final list = toolsIn(s.group);
     final touched = s.photo?.touchedTools ?? const <String>{};
-    return Container(
-      decoration: BoxDecoration(
-        color: tk.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(kRadius)),
-        boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (s.photos.length > 1) const _PhotoStrip(),
-        if (s.group == ToolGroup.preset)
-          const LutStrip()
-        else
-          SizedBox(
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+        if (s.photos.length > 1 && !whale) const _PhotoStrip(),
+        PanelSwap(
+          shift: Offset(28 * _way, 0),
+          child: s.group == ToolGroup.preset
+          ? const LutStrip(key: ValueKey(ToolGroup.preset))
+          : whale
+          ? Column(key: const ValueKey(ToolGroup.whale), mainAxisSize: MainAxisSize.min, children: [
+              if (keys == 0) const Padding(padding: EdgeInsets.only(top: 8), child: WhaleModes(wide: true)),
+              Padding(key: const ValueKey('lệnh'), padding: EdgeInsets.fromLTRB(16, 10, 16, keys == 0 ? 10 : 12), child: const WhalePrompt()),
+            ])
+          : SizedBox(
+            key: ValueKey(s.group),
             height: 98,
             child: ListView(
               scrollDirection: Axis.horizontal,
@@ -320,15 +370,17 @@ class _ToolPicker extends StatelessWidget {
                     icon: toolIcons[t.id] ?? Ic.slidersHorizontal,
                     label: t.short,
                     dot: touched.contains(t.id),
-                    onTap: () => s.openMobileTool(t),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      s.openMobileTool(t);
+                    },
                   ),
               ],
             ),
           ),
-        const _GroupDock(),
-        SizedBox(height: bottomGap(context)),
-      ]),
-    );
+        ),
+        if (keys == 0) ...[_GroupDock(onGo: (g) => goToGroup(s, g)), SizedBox(height: bottomGap(context))],
+      ]);
   }
 }
 
@@ -347,7 +399,7 @@ class _RoundTool extends StatelessWidget {
       button: true,
       selected: selected,
       label: label,
-      child: InkWell(
+      child: PressScale(child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(kRadius),
         child: SizedBox(
@@ -378,7 +430,7 @@ class _RoundTool extends StatelessWidget {
                 style: TextStyle(fontSize: 11.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500, color: selected ? tk.accent : tk.muted)),
           ]),
         ),
-      ),
+      )),
     );
   }
 }
@@ -402,19 +454,8 @@ class _ToolPanel extends StatelessWidget {
     // Vùng chọn có nút x ngay trên ảnh nên Tẩy không cần nút bỏ chọn.
     final secondary = t.hasActions && t.id != 'erase' && t.secondary != 'Đặt lại' ? t.secondary : null;
 
-    // Đang gõ câu lệnh của Whale: chỉ giữ dòng nhập ngay trên bàn phím, nhường chỗ cho ảnh.
-    final whale = t.id == 'whale', keys = whale ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
-    return Container(
-      decoration: BoxDecoration(
-        color: tk.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(kRadius)),
-        boxShadow: [BoxShadow(color: (tk.isDark ? Colors.black : tk.text).withValues(alpha: .06), blurRadius: 18, offset: const Offset(0, -4))],
-      ),
-      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (whale) ...[
-          if (keys == 0) const Padding(padding: EdgeInsets.only(top: 8), child: WhaleModes(wide: true)),
-          const Padding(key: ValueKey('lệnh'), padding: EdgeInsets.fromLTRB(16, 10, 16, 12), child: WhalePrompt()),
-        ] else if (beautyTools.contains(t.id)) BeautyPanel(key: ValueKey(t.id), tool: t) else ...[
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (beautyTools.contains(t.id)) BeautyPanel(key: ValueKey(t.id), tool: t) else ...[
         // Điều khiển riêng của công cụ (tỉ lệ cắt, đường cong, vòng màu…).
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxH),
@@ -472,14 +513,14 @@ class _ToolPanel extends StatelessWidget {
           ),
         ),
         ],
-        if (keys == 0) Container(
+        Container(
           height: 50,
           decoration: BoxDecoration(border: Border(top: BorderSide(color: tk.border))),
           child: Row(children: [
             IconButton(tooltip: 'Hủy', onPressed: () => s.closeMobileTool(cancel: true), icon: const Icon(Ic.x)),
             Expanded(
               child: Center(
-                child: t.modes.isEmpty || whale
+                child: t.modes.isEmpty
                     ? Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))
                     : FittedBox(fit: BoxFit.scaleDown, child: ModeToggle(labels: [for (final m in t.modes) m.label], selected: mode, onSelect: (m) => s.setMode(t.id, m))),
               ),
@@ -487,9 +528,8 @@ class _ToolPanel extends StatelessWidget {
             IconButton(tooltip: 'Xong', onPressed: s.closeMobileTool, icon: Icon(Ic.check, color: tk.accent)),
           ]),
         ),
-        SizedBox(height: keys > 0 ? keys : bottomGap(context)),
-      ]),
-    );
+        SizedBox(height: bottomGap(context)),
+      ]);
   }
 
   IconData _secondaryIcon(String id) => switch (id) {
@@ -628,7 +668,8 @@ const _groupIcons = {
 
 /// Thanh nhóm nổi bo tròn, viên chọn trượt theo nhóm đang mở (giống dock của Whale check-in).
 class _GroupDock extends StatelessWidget {
-  const _GroupDock();
+  const _GroupDock({required this.onGo});
+  final ValueChanged<ToolGroup> onGo;
 
   @override
   Widget build(BuildContext context) {
@@ -650,8 +691,8 @@ class _GroupDock extends StatelessWidget {
           final w = c.maxWidth / mobileTabs.length;
           return Stack(children: [
             AnimatedPositioned(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
+              duration: kMove,
+              curve: kEase,
               left: w * sel,
               top: 0,
               bottom: 0,
@@ -667,12 +708,8 @@ class _GroupDock extends StatelessWidget {
                     label: g.label,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        s.setGroup(g);
-                        // Whale chỉ có một việc: vào thẳng.
-                        if (g == ToolGroup.whale && s.photo != null) s.openMobileTool(toolById('whale'));
-                      },
-                      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      onTap: () => onGo(g),
+                      child: PressScale(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                         Icon(_groupIcons[g], size: 21, color: s.group == g ? tk.accent : tk.muted),
                         const SizedBox(height: 2),
                         Padding(
@@ -682,7 +719,7 @@ class _GroupDock extends StatelessWidget {
                             child: Text(g.label, maxLines: 1, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: s.group == g ? tk.accent : tk.muted)),
                           ),
                         ),
-                      ]),
+                      ])),
                     ),
                   ),
                 ),

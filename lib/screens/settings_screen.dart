@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../state/editor_state.dart';
 import '../state/storage.dart';
 import '../state/theme_controller.dart';
+import '../video/camera_roll.dart';
 import '../theme/serene_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
@@ -108,6 +109,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ]),
             ),
+            if (RollSync.instance.here) ...[
+              const SizedBox(height: 22),
+              label('Daily'),
+              const _RollCard(),
+            ],
             const SizedBox(height: 22),
             label('Dung lượng'),
             const _StorageCard(),
@@ -276,6 +282,33 @@ class _Trio extends StatelessWidget {
           const SizedBox(height: 5),
           Text(preset.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? tk.text : tk.muted)),
         ]),
+      ),
+    );
+  }
+}
+
+/// Bật, tắt việc tự đưa video quay bằng camera của máy vào Daily.
+class _RollCard extends StatelessWidget {
+  const _RollCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final tk = context.tk, roll = RollSync.instance;
+    return ListenableBuilder(
+      listenable: roll,
+      builder: (context, _) => Material(
+        color: tk.panel,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(kRadius), side: BorderSide(color: tk.border)),
+        child: SwitchListTile(
+          contentPadding: const EdgeInsets.fromLTRB(16, 4, 10, 4),
+          secondary: Icon(Ic.videoCameraFill, color: tk.accent),
+          title: const Text('Tự thêm video quay trong ngày', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          activeThumbColor: tk.onAccent,
+          activeTrackColor: tk.accent,
+          value: roll.on,
+          onChanged: roll.setOn,
+        ),
       ),
     );
   }

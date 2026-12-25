@@ -570,10 +570,8 @@ class _VideoEditorState extends State<_VideoEditor> with SingleTickerProviderSta
                 clipBehavior: Clip.antiAlias,
                 child: Material(
                   type: MaterialType.transparency,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    switchInCurve: Curves.easeOutCubic,
-                    transitionBuilder: (child, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .06), end: Offset.zero).animate(a), child: child)),
+                  child: PanelSwap(
+                    fill: true,
                     child: tool != null
                         ? KeyedSubtree(key: ValueKey('tool${s.cut != null ? 'cut' : _tool.name}'), child: tool)
                         : Column(key: const ValueKey('timeline'), children: [const SizedBox(height: 8), timeline, const Spacer(), bar]),
@@ -684,9 +682,9 @@ class _Bar extends StatelessWidget {
         height: 58,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(color: tk.sunk, borderRadius: BorderRadius.circular(kRadius)),
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 170),
-          transitionBuilder: (child, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .25), end: Offset.zero).animate(a), child: child)),
+        child: PanelSwap(
+          fill: true,
+          shift: const Offset(0, 12),
           child: Row(key: ValueKey(n != null ? 2 : (m != null ? 1 : 0)), children: [
             if (chosen)
               Tooltip(
@@ -1163,7 +1161,7 @@ class _Act extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: onTap != null,
-      child: InkWell(
+      child: PressScale(child: InkWell(
         borderRadius: BorderRadius.circular(kRadius),
         onTap: onTap,
         child: Container(
@@ -1176,7 +1174,7 @@ class _Act extends StatelessWidget {
             Text(label, maxLines: 1, style: TextStyle(fontSize: 10.5, height: 1.1, fontWeight: FontWeight.w500, color: color)),
           ]),
         ),
-      ),
+      )),
     );
   }
 }

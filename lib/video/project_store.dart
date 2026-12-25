@@ -39,12 +39,20 @@ abstract final class VideoProjects {
 
   /// Bài thử dùng đồng hồ giả có thể bỏ dở một lần ghi: bắt đầu lại hàng đợi.
   @visibleForTesting
-  static void reset() => _tail = Future.value();
+  static void reset() => _tail = _queue = Future.value();
 
   /// Việc ghi chạy lần lượt, để đọc danh sách ngay sau khi đóng dự án vẫn thấy bản mới nhất.
   static Future<T> _run<T>(Future<T> Function() f) {
     final next = _tail.then((_) => f());
     _tail = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  /// Việc gồm nhiều lần đọc ghi (thêm, bỏ cảnh của daily) chạy lần lượt: hai đoạn tới cùng lúc không đè lên nhau.
+  static Future<void> _queue = Future.value();
+  static Future<T> alone<T>(Future<T> Function() f) {
+    final next = _queue.then((_) => f());
+    _queue = next.then((_) {}, onError: (_) {});
     return next;
   }
 
@@ -100,6 +108,19 @@ abstract final class VideoProjects {
           } catch (_) {}
         }
         return best;
+      });
+
+  /// Lúc quay của mọi cảnh trong các daily của ngày [day].
+  static Future<List<int>> shotsOf(DateTime day) => _run(() async {
+        final out = <int>[];
+        for (final d in (await _root()).listSync().whereType<Directory>()) {
+          try {
+            final m = jsonDecode(await File('${d.path}/project.json').readAsString()) as Map<String, dynamic>;
+            if (m['daily'] != dayKey(day)) continue;
+            out.addAll([for (final x in m['items'] as List) if ((x as Map)['shotAt'] case final int ms) ms]);
+          } catch (_) {}
+        }
+        return out;
       });
 
   static Future<Map<String, dynamic>> read(String id) =>
@@ -195,6 +216,7 @@ abstract final class VideoProjects {
 
   /// Các dự án đang mở: không được dọn.
   static final _open = <String>{};
+  static bool isOpen(String id) => _open.contains(id);
   static void opened(String id) => _open.add(id);
   static void closed(String id) => _open.remove(id);
 }
