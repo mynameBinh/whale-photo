@@ -228,7 +228,7 @@ private final class CameraRoll {
   /// Camera ghi hãng máy vào video; video tải về, quay màn hình hay app khác xuất ra thì không có.
   private static func shot(_ a: PHAsset, _ asset: AVAsset) -> Bool {
     if a.mediaSubtypes.contains(.videoHighFrameRate) || a.mediaSubtypes.contains(.videoTimelapse) { return true }
-    return !AVMetadataItem.metadataItems(from: asset.metadata, filteredByIdentifier: .quicktimeMetadataMake).isEmpty
+    return !AVMetadataItem.metadataItems(from: asset.metadata, filteredByIdentifier: .quickTimeMetadataMake).isEmpty
   }
 
   private func write(_ a: PHAsset, _ asset: AVAsset, _ reply: @escaping (Any?) -> Void) {

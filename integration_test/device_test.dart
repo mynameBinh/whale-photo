@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gal/gal.dart';
 import 'package:image/image.dart' as img;
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,6 +19,7 @@ import 'package:serene/engine/image_io.dart';
 import 'package:serene/engine/photo_file.dart';
 import 'package:serene/engine/pipeline.dart';
 import 'package:serene/engine/white_balance.dart';
+import 'package:serene/video/camera_roll.dart';
 import 'package:serene/video/chip.dart';
 import 'package:serene/video/effects.dart';
 import 'package:serene/video/exporter.dart';
@@ -184,6 +186,41 @@ void main() {
     z.dispose();
     await Future<void>.delayed(const Duration(seconds: 1));
     await VideoProjects.delete(id);
+  });
+
+  // Máy ảo không có camera: lưu vào Ảnh một video mang tên máy quay như camera ghi, và một video "tải về".
+  testWidgets('Daily tự lấy video quay bằng camera trong thư viện của máy', skip: !Platform.isIOS, (t) async {
+    const roll = CameraRoll();
+    final access = await roll.access();
+    debugPrint('quyền thư viện: ${access.name}');
+    if (access != RollAccess.all) {
+      markTestSkipped('máy ảo chưa cấp quyền thư viện');
+      return;
+    }
+    final tmp = await getTemporaryDirectory(), start = DateTime.now().subtract(const Duration(minutes: 1));
+    for (final (name, tags) in [
+      ('taive', const <String>[]),
+      ('quay', const ['-movflags', 'use_metadata_tags', '-metadata', 'com.apple.quicktime.make=Apple']),
+    ]) {
+      final p = '${tmp.path}/$name.mov';
+      final (ok, log) = await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc=s=360x640:r=30:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', ...tags, p]);
+      expect(ok, isTrue, reason: log);
+      await Gal.putVideo(p);
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    final clips = await roll.since(start);
+    debugPrint('thư viện có ${clips.length} video: ${clips.map((c) => '${c.at} ${c.seconds}').join(', ')}');
+    expect(clips.length, 2);
+    final before = (await VideoProjects.list()).length;
+    expect(await RollSync().run(), 1, reason: 'chỉ lấy video có tên máy quay');
+    final all = await VideoProjects.list();
+    expect(all.length, before + 1);
+    final day = all.firstWhere((p) => p.daily != null);
+    expect((day.count, day.cover != null), (1, true));
+    expect(day.seconds, closeTo(2, .2));
+    expect(await RollSync().run(), 0, reason: 'lần sau không thêm trùng');
+    expect(tmp.listSync().where((f) => f.path.contains('whale_roll_')), isEmpty);
+    await VideoProjects.delete(day.id);
   });
 }
 
