@@ -144,3 +144,37 @@ Future<String> clipFilter(String path, int short, {String? cube, int? fps}) asyn
 
 /// Đổi khung RGB vừa vẽ sang màu video HD chuẩn, có ghi rõ chuẩn màu để máy nào phát cũng ra đúng màu.
 String videoColours(String format) => 'scale=out_color_matrix=bt709:out_range=tv,format=$format,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709';
+
+/// Hai bản của cùng một clip có ra màu như nhau không: so độ sáng, sắc và độ đậm ở vài khung.
+/// Bộ đổi màu của máy có khi cho ra hình tối hoặc nhạt hơn hẳn; bản như thế thì không dùng.
+Future<bool> sameColours(String a, String b, double seconds) async {
+  Future<List<double>?> look(String path, double t) async {
+    final f = File('${(await videoTempDir()).path}/whale_same_${DateTime.now().microsecondsSinceEpoch}.rgb');
+    try {
+      final (ok, _) = await runFFmpeg(['-y', '-ss', t.toStringAsFixed(3), '-i', path, '-an', '-frames:v', '1', '-vf', await clipFilter(path, 64), '-pix_fmt', 'rgb24', '-f', 'rawvideo', f.path]);
+      final px = ok && f.existsSync() ? await f.readAsBytes() : Uint8List(0);
+      if (px.length < 3) return null;
+      final sum = [0.0, 0.0, 0.0, 0.0];
+      for (var i = 0; i + 2 < px.length; i += 3) {
+        final r = px[i], g = px[i + 1], b = px[i + 2];
+        sum[0] += r;
+        sum[1] += g;
+        sum[2] += b;
+        sum[3] += math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
+      }
+      return [for (final v in sum) v * 3 / px.length];
+    } finally {
+      if (f.existsSync()) f.delete().ignore();
+    }
+  }
+
+  for (final k in const [.2, .5, .8]) {
+    final x = await look(a, seconds * k), y = await look(b, seconds * k);
+    if (x == null || y == null) return false;
+    for (var c = 0; c < 3; c++) {
+      if ((x[c] - y[c]).abs() > 14) return false;
+    }
+    if (y[3] < x[3] * .85 - 2) return false;
+  }
+  return true;
+}

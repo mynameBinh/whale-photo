@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'daily.dart';
 import 'ffmpeg.dart';
+import 'tone.dart';
 
 /// Một video quay bằng camera của máy, còn nằm trong thư viện.
 typedef RollClip = ({String id, DateTime at, double seconds});
@@ -56,7 +57,7 @@ class RollSync extends ChangeNotifier {
   final CameraRoll roll;
   final DateTime Function() _now;
 
-  static const _kOff = 'roll.off', _kAsked = 'roll.asked', _kUpTo = 'roll.upto', _kSeen = 'roll.seen';
+  static const _kOff = 'roll.off', _kAsked = 'roll.asked', _kUpTo = 'roll.upto', _kSeen = 'roll.seen', _kWrong = 'roll.wrong';
 
   /// Lâu không mở app thì lấy lại tối đa chừng này ngày.
   static const lookBack = 7;
@@ -233,16 +234,24 @@ class RollSync extends ChangeNotifier {
     }
   }
 
-  /// Clip HDR thì đổi sang màu thường một lần lúc nhập, sau này xem và xuất đều nhẹ máy. Không đổi được thì giữ nguyên clip.
+  /// Clip HDR thì đổi sang màu thường một lần lúc nhập, sau này xem và xuất đều nhẹ máy.
+  /// Không đổi được, hoặc máy đổi ra sai màu, thì giữ nguyên clip: app tự đổi màu lúc xem và lúc xuất.
   Future<String> _plain(String path) async {
     final was = await probeMedia(path);
     if (was?.hdr == null || _held) return path;
+    // Máy này đã đổi sai màu hai lần liền: thôi, khỏi nóng máy vô ích.
+    final p = await SharedPreferences.getInstance(), bad = p.getInt(_kWrong) ?? 0;
+    if (bad >= 2) return path;
     _turning = true;
     try {
       final to = await roll.plain(path);
       if (to == null) return path;
       final now = await probeMedia(to);
-      if (now != null && now.hasVideo && now.hdr == null && now.hasAudio == was!.hasAudio && (now.seconds - was.seconds).abs() < .3) return to;
+      if (now != null && now.hasVideo && now.hdr == null && now.hasAudio == was!.hasAudio && (now.seconds - was.seconds).abs() < .3) {
+        final same = await sameColours(path, to, was.seconds);
+        await p.setInt(_kWrong, same ? 0 : bad + 1);
+        if (same) return to;
+      }
       File(to).delete().ignore();
       return path;
     } finally {

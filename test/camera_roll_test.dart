@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serene/video/camera_roll.dart';
 import 'package:serene/video/ffmpeg.dart';
 import 'package:serene/video/project_store.dart';
+import 'package:serene/video/tone.dart';
 import 'package:serene/video/video_state.dart';
 
 import 'support.dart';
@@ -106,7 +107,8 @@ void main() {
       return p;
     }
 
-    const sdr = ['-vf', 'format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709', '-c:v', 'libx264', '-preset', 'ultrafast'];
+    final right = ['-vf', '${await clipFilter(hdr, 360)},${videoColours('yuv420p')}', '-c:v', 'libx264', '-preset', 'ultrafast'];
+    const dark = ['-vf', 'format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709', '-c:v', 'libx264', '-preset', 'ultrafast'];
     final lib = FakeRoll(dir, hdr)..add('a', DateTime(2026, 12, 25, 8));
     final sync = RollSync(roll: lib, clock: () => today);
     Future<List<bool>> kept() async {
@@ -114,7 +116,7 @@ void main() {
       return [for (final x in (await VideoProjects.read(id))['items'] as List) (await probeMedia('${home.path}/${(x as Map)['path']}'))!.hdr != null];
     }
 
-    lib.turn = (_) => made('doi', sdr);
+    lib.turn = (_) => made('doi', right);
     expect(await sync.run(), 1);
     expect(await kept(), [false], reason: 'lấy bản đã đổi màu');
     // Máy không đổi được, hoặc đổi ra bản cụt: giữ clip gốc.
@@ -124,7 +126,7 @@ void main() {
     expect(await sync.run(), 1);
     lib
       ..add('c', DateTime(2026, 12, 25, 10))
-      ..turn = (_) => made('cut', [...sdr, '-t', '1']);
+      ..turn = (_) => made('cut', [...right, '-t', '1']);
     expect(await sync.run(), 1);
     expect(await kept(), [false, true, true]);
     // Mở dự án lúc đang đổi: dừng ngay, video để lần sau.
@@ -143,9 +145,18 @@ void main() {
     gate.completeError(StateError('dừng'));
     await held;
     expect(await going, 0);
-    lib.turn = (_) => made('lai', sdr);
+    lib.turn = (_) => made('lai', right);
     expect(await sync.run(), 1);
     expect(await kept(), [false, true, true, false]);
+    // Máy đổi ra hình tối, nhạt: không dùng. Hai lần liền thì thôi hẳn.
+    var turns = 0;
+    lib.turn = (_) => made('toi${turns++}', dark);
+    for (final h in [12, 13, 14]) {
+      lib.add('e$h', DateTime(2026, 12, 25, h));
+      expect(await sync.run(), 1);
+    }
+    expect(turns, 2);
+    expect(await kept(), [false, true, true, false, true, true, true]);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(lib.left, isEmpty, reason: 'không để lại tệp chép tạm');
   });

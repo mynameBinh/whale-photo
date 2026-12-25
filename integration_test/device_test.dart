@@ -220,8 +220,11 @@ void main() {
     await fs2.ensure(0, 1);
     final d = img.decodeJpg(File(fs2.file(3)!).readAsBytesSync())!.getPixel(200, 200);
     debugPrint('iPhone ra (${d.r}, ${d.g}, ${d.b})');
-    expect([(d.r - c.r).abs(), (d.g - c.g).abs(), (d.b - c.b).abs()].every((v) => v < 40), isTrue);
-    expect(d.r - d.b, greaterThan(.6 * (c.r - c.b)), reason: 'không được nhạt màu');
+    // Máy ảo đổi ra hình tối: app phải nhận ra và không dùng bản đó.
+    final same = await sameColours(p, own, 2), off = [(d.r - c.r).abs(), (d.g - c.g).abs(), (d.b - c.b).abs()].reduce((a, b) => a > b ? a : b);
+    debugPrint('lệch nhiều nhất $off, dùng bản của máy: $same');
+    if (off > 20) expect(same, isFalse);
+    if (off < 8) expect(same, isTrue);
     fs2.close();
     File(own).deleteSync();
   });
