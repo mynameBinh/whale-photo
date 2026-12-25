@@ -7,7 +7,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import '../engine/ai/face_mesh.dart';
+import '../engine/ai/head.dart';
 import '../engine/ai/makeup.dart';
+import '../engine/ai/matte.dart';
 import '../engine/ai/models.dart';
 import '../engine/ai/people.dart';
 import '../engine/ai/raster.dart';
@@ -18,6 +20,7 @@ import '../engine/ai/suggest.dart';
 import '../engine/ai/vision.dart';
 import '../engine/image_io.dart';
 import '../engine/pipeline.dart';
+import 'backdrop.dart';
 import 'ffmpeg.dart';
 import 'frames.dart';
 import 'media.dart';
@@ -35,12 +38,15 @@ bool needsFaces(ParamMap p) => makeupOn(p) || faceShapeOn(p);
 
 /// Cần biết gì về người trong clip. Mặt thì luôn cần: nhờ nó mới biết dáng nào là của ai.
 class BeautyNeed {
-  const BeautyNeed({this.cover = false, this.body = false});
-  BeautyNeed.of(ParamMap p) : this(cover: makeupOn(p), body: bodyShapeOn(p));
+  const BeautyNeed({this.cover = false, this.body = false, this.edge = false});
+  BeautyNeed.of(ParamMap p) : this(cover: makeupOn(p), body: bodyShapeOn(p), edge: edgeShapeOn(p));
 
   /// Tóc, tay che mặt (cho son phấn).
   final bool cover;
   final bool body;
+
+  /// Viền đầu, để nắn đầu mà nền đứng yên.
+  final bool edge;
 }
 
 /// Mỗi khung hình đã giải mã nhớ mình ở giây thứ mấy của clip. Ảnh tĩnh là 0. Không có = hình nhỏ tạm, không vẽ gì lên.
@@ -85,6 +91,18 @@ class BeautyTrack {
   final covers = <Map<int, Uint8List>>[];
   final covered = <int>{};
 
+  /// Viền đầu của từng người theo khung, và những khung đã dò viền.
+  final edges = <Map<int, HeadEdge>>[];
+  final edged = <int>{};
+
+  /// Nền phía sau đầu, để bù chỗ đầu vừa nhường ra.
+  final backdrop = Backdrop();
+
+  /// Mọi người trong từng khung đã tách khỏi nền, những khung đã tách, và nền chung phía sau họ: nắn dáng mà cảnh vật đứng yên.
+  final cutouts = <int, Cutout>{};
+  final matted = <int>{};
+  final ground = Backdrop()..add();
+
   /// Độ sáng của da ở mỗi khung (0..255), để lớp phấn sáng tối theo cảnh.
   final tones = <Map<int, int>>[];
 
@@ -100,6 +118,8 @@ class BeautyTrack {
     people.add({});
     bodies.add({});
     covers.add({});
+    edges.add({});
+    backdrop.add();
     tones.add({});
     return people.length - 1;
   }
@@ -216,7 +236,8 @@ class BeautyTrack {
       final f = at(a, body ? p.$1 : 0, body ? p.$2 : 0), g = at(b, body ? q.$1 : 0, body ? q.$2 : 0);
       // Khuất lâu thì phấn tạm lui (không biết chắc mắt môi ở đâu), dáng mặt vẫn giữ.
       final far = math.min(x - a, b - x);
-      return out(FaceInfo(_blend([f.pts, g.pts], [1 - s, s]), 1), 1, b - a <= 4 ? 1 : 1 - smoothstep(.6, 4.5, far));
+      final pts = _blend([f.pts, g.pts], [1 - s, s]), alone = _alone(who, pts, x);
+      return alone <= .01 ? null : out(FaceInfo(pts, 1), alone, alone * (b - a <= 4 ? 1 : 1 - smoothstep(.6, 4.5, far)));
     }
     final i = a ?? b!, dir = a == null ? -1 : 1, d = (x - i).abs();
     // Chưa xem tới thì chưa biết là mất dấu.
@@ -228,8 +249,8 @@ class BeautyTrack {
       du = (p[2] - q[2]) * ease;
       dv = (p[3] - q[3]) * ease;
     }
-    final shape = gone ? 1 - smoothstep(1, now == null ? 7 : 11, d) : 1.0;
-    return shape <= .01 ? null : out(at(i, du, dv), shape, gone ? 1 - smoothstep(.6, 4.5, d) : 1);
+    final f = at(i, du, dv), alone = _alone(who, f.pts, x), shape = alone * (gone ? 1 - smoothstep(1, now == null ? 7 : 11, d) : 1.0);
+    return shape <= .01 ? null : out(f, shape, alone * (gone ? 1 - smoothstep(.6, 4.5, d) : 1));
   }
 
   /// Da của [who] sáng cỡ nào ở giây [t], lấy êm quanh đó.
@@ -321,6 +342,275 @@ class BeautyTrack {
     if (lo == null || m[lo]!.isEmpty && m[hi]!.isEmpty) return null;
     final p = m[lo]!, q = m[hi]!, k = hi == lo ? 0.0 : (x - lo) / (hi! - lo);
     return Float32List.fromList([for (var i = 0; i < meshPoints; i++) ((p.isEmpty ? 255 : p[i]) * (1 - k) + (q.isEmpty ? 255 : q[i]) * k) / 255]);
+  }
+
+  /// Viền đầu của [who] ở giây [t], lấy êm qua vài khung quanh đó.
+  /// Null = chưa dò, hoặc chỗ đứng của đầu chỉ là đoán: khi đó nắn không tách lớp, còn hơn cắt lệch đầu.
+  HeadEdge? edge(int who, double t, double aspect) {
+    final m = edges[who], x = t * rate, n = (x * every).round(), at = x.round();
+    List<int> about(int mid, int from, int far) => [
+          for (var i = mid - far; i <= mid + far; i++)
+            if (m.containsKey(i) && !_cut(math.min(i * every, from), math.max(i * every, from))) i,
+        ];
+    final near = about(at, n, 4)..sort((a, b) => (a - x).abs().compareTo((b - x).abs()));
+    if (near.isEmpty || (near.first - x).abs() > 2.5) return null;
+    HeadEdge calm(int i) => (_calm[who] ??= {})[i] ??= HeadEdge.middle([
+          for (final k in about(i, i * every, 2))
+            if (m[k]!.fit(m[i]!) case (final a, final b, final c)) m[k]!.moved(a, b, c),
+        ]);
+    final from = near.where((i) => i <= x).firstOrNull, to = near.where((i) => i >= x).firstOrNull;
+    if (from == null || to == null || from == to) return calm(near.first);
+    // Giữa hai khung đã xem: viền đi theo cái đầu thật (khớp hai viền với nhau), không đi theo tâm khuôn mặt vốn hay rung.
+    HeadFrame? frame(double at) => switch (face(who, at / rate, aspect)) { final f? => HeadFrame(f.face, aspect * 1000, 1000), _ => null };
+    final p = calm(from), q = calm(to), k = (x - from) / (to - from), fa = frame(from.toDouble()), fb = frame(to.toDouble()), fx = frame(x);
+    if (fa == null || fb == null || fx == null) return k < .5 ? p : q;
+    final fs = fx.fs;
+    final (_, b, c) = p.fit(q);
+    (double, double) turn(HeadFrame f, double b, double c) {
+      final (x0, y0) = f.at(0, 1);
+      final (x1, y1) = f.at(math.pi / 2, 1);
+      return ((x0 - f.cx) * b + (x1 - f.cx) * c, (y0 - f.cy) * b + (y1 - f.cy) * c);
+    }
+
+    // Đầu ở khung sau nằm đâu, và lúc này phải nằm đâu so với tâm khuôn mặt lúc này.
+    final (gx, gy) = turn(fb, b * fb.fs, c * fb.fs);
+    final ox = fa.cx + (fb.cx + gx - fa.cx) * k - fx.cx, oy = fa.cy + (fb.cy + gy - fa.cy) * k - fx.cy;
+    final (ex, ey) = fx.at(0, 1);
+    final (sx, sy) = fx.at(math.pi / 2, 1);
+    final u = (ox * (ex - fx.cx) + oy * (ey - fx.cy)) / fs, v = (ox * (sx - fx.cx) + oy * (sy - fx.cy)) / fs;
+    return HeadEdge.mix([(p.moved(0, 0, 0, fa.fs / fs).moved(0, u, v), 1 - k), (q.moved(0, -b, -c, fb.fs / fs).moved(0, u, v), k)]);
+  }
+
+  /// Ở mẫu [x] nên dùng nền thật tới đâu (0..1). Chỗ bắt đầu có nền và chỗ hết nền giữa cảnh thì chuyển dần, không bật cái một.
+  double backed(int who, double x) {
+    return _lasting(x, (i) => backdrop.has(who, i), (i) => edged.contains(i) && people[who].containsKey(i));
+  }
+
+  /// Như [backed] cho nền sau cả người.
+  double grounded(double x) => _lasting(x, (i) => cutouts.containsKey(i) && ground.has(0, i), (i) => matted.contains(i) && bodies.any((m) => m.containsKey(i)));
+
+  double _lasting(double x, bool Function(int i) on, bool Function(int i) known) {
+    int? a, b;
+    for (var i = x.floor(); i > x - 3 && a == null; i--) {
+      if (on(i)) a = i;
+    }
+    for (var i = x.ceil(); i < x + 3 && b == null; i++) {
+      if (on(i)) b = i;
+    }
+    if (a == null && b == null) return 0;
+    const soft = 6;
+    var k = 1.0;
+    for (final dir in const [-1, 1]) {
+      final from = (dir < 0 ? a : b) ?? (dir < 0 ? b! : a!);
+      if (_cut(math.min(from * every, (x * every).round()), math.max(from * every, (x * every).round()))) continue;
+      var end = from, miss = 0;
+      for (var i = from + dir; (i - x).abs() < soft + 3 && miss < 3; i += dir) {
+        if (_cut(math.min(end, i) * every, math.max(end, i) * every)) {
+          miss = -1;
+          break;
+        }
+        if (on(i)) {
+          end = i;
+          miss = 0;
+        } else {
+          miss++;
+        }
+      }
+      // Hết nền mà mặt vẫn còn đó. Mẫu liền kề có thể chỉ là được bỏ qua vì đầu đứng yên, và hết đoạn đã dò thì không phải hết nền.
+      if (miss >= 3 && known(end + dir * 2) | known(end + dir * 3)) k = math.min(k, smoothstep(0, soft - 1, (end - x) * dir));
+    }
+    return k;
+  }
+
+  /// Hoàn thiện nền sau đầu cho đoạn vừa dò.
+  Future<void> develop() async {
+    // Trọn cảnh = trước đó và sau đó là chỗ chuyển cảnh, hoặc hết phần đã dò.
+    bool whole(int a, int b) {
+      bool ends(int from, int dir) => [for (var i = from + dir; (i - from).abs() < 4; i += dir) i].any((i) => _cut(math.min(from, i) * every, math.max(from, i) * every) || !seen.contains(i));
+      return ends(a, -1) && ends(b, 1);
+    }
+
+    await backdrop.develop(whole);
+    await ground.develop(whole);
+    _calm.clear();
+  }
+
+  final _opened = <int, Person>{};
+  Person _open(int i) {
+    final p = _opened.remove(i) ?? cutouts[i]!.open();
+    if (_opened.length > 5) _opened.remove(_opened.keys.first);
+    return _opened[i] = p;
+  }
+
+  /// Người ở đâu trong hình lúc [t]: hỏi một điểm (0..1), trả về độ chắc và bản nới rộng, kèm tâm. Giữa hai khung đã xem thì đi theo thân mỗi người.
+  ((double, double) Function(double u, double v), (double, double))? crowd(double t) {
+    final x = t * rate, n = (x * every).round();
+    int? near(int from, int dir) {
+      for (var i = from; (i - x).abs() < 3; i += dir) {
+        if (_cut(math.min(i * every, n), math.max(i * every, n))) return null;
+        if (cutouts.containsKey(i)) return i;
+      }
+      return null;
+    }
+
+    final a = near(x.floor(), -1), b = near(x.ceil(), 1);
+    if (a == null && b == null) return null;
+    final from = a ?? b!, to = b ?? a!, k = from == to ? 0.0 : (x - from) / (to - from), p = _open(from);
+    if (k < .01) return ((u, v) => (p.at(u, v), p.near(u, v)), p.mid);
+    final q = _open(to), went = <(double, double, double, double)>[];
+    for (final m in bodies) {
+      if ((m[from], m[to]) case (final f?, final g?)) {
+        double mean(_Pose s, int c) => [for (final i in const [11, 12, 23, 24]) s.pts[i * 3 + c]].fold(0.0, (s, v) => s + v) / 4;
+        final (fx, fy, gx, gy) = (mean(f, 0), mean(f, 1), mean(g, 0), mean(g, 1));
+        went.add((fx + (gx - fx) * k, fy + (gy - fy) * k, gx - fx, gy - fy));
+      }
+    }
+    return (
+      (u, v) {
+        var dx = 0.0, dy = 0.0, low = double.infinity;
+        for (final (mx, my, wx, wy) in went) {
+          final d = (mx - u) * (mx - u) + (my - v) * (my - v);
+          if (d < low) (low, dx, dy) = (d, wx, wy);
+        }
+        final (u0, v0, u1, v1) = (u - dx * k, v - dy * k, u + dx * (1 - k), v + dy * (1 - k));
+        return (p.at(u0, v0) * (1 - k) + q.at(u1, v1) * k, math.max(p.near(u0, v0), q.near(u1, v1)));
+      },
+      (p.mid.$1 + (q.mid.$1 - p.mid.$1) * k, p.mid.$2 + (q.mid.$2 - p.mid.$2) * k)
+    );
+  }
+
+  /// Người [who] có được thấy mặt cả trước lẫn sau mẫu [x], trong cùng một cảnh.
+  bool _between(int who, double x) {
+    final m = people[who], n = (x * every).round();
+    bool any(int from, int dir) {
+      for (var i = from; (i - x).abs() <= bridge; i += dir) {
+        if (_cut(math.min(i * every, n), math.max(i * every, n))) return false;
+        if (m.containsKey(i)) return true;
+      }
+      return false;
+    }
+
+    return any(x.floor(), -1) && any(x.ceil(), 1);
+  }
+
+  final _calm = <int, Map<int, HeadEdge>>{};
+
+  /// Độ sáng từng vùng của mẫu vừa xem.
+  (int, Float32List)? _lit;
+
+  /// Đèn chớp giữa hai mẫu thì xem thêm khung ở giữa: nó giống mẫu trước hay mẫu sau. Nhờ vậy nền lót sáng tối đúng nhịp đèn.
+  Future<void> _watch(int i, RgbaImage im, Future<RgbaImage?> Function(int n)? frame) async {
+    final light = lightMap(im), before = _lit?.$1 == i - 1 ? _lit!.$2 : null;
+    _lit = (i, light);
+    if (before == null || !lightJump(before, light)) return;
+    var side = .5;
+    if (await frame?.call(i * every - 1) case final half?) {
+      final mid = lightMap(half);
+      var top = 0.0, low = 1e-6;
+      for (var k = 0; k < mid.length; k++) {
+        final d = light[k] - before[k];
+        top += d * (mid[k] - before[k]);
+        low += d * d;
+      }
+      side = (top / low).clamp(0.0, 1.0);
+    }
+    backdrop.flash[i] = ground.flash[i] = (side * 100).round();
+  }
+
+  /// Độ sáng trung bình của khung hình chia 6 x 6 ô.
+  static Float32List lightMap(RgbaImage im) {
+    const n = 6;
+    final sum = Float32List(n * n), many = Float32List(n * n), step = math.max(1, im.width ~/ 120);
+    for (var y = 0; y < im.height; y += step) {
+      for (var x = 0; x < im.width; x += step) {
+        final o = (y * im.width + x) * 4, k = y * n ~/ im.height * n + x * n ~/ im.width;
+        sum[k] += .3 * im.pixels[o] + .59 * im.pixels[o + 1] + .11 * im.pixels[o + 2];
+        many[k]++;
+      }
+    }
+    for (var k = 0; k < sum.length; k++) {
+      sum[k] /= math.max(1, many[k]);
+    }
+    return sum;
+  }
+
+  /// Ánh sáng nhảy hẳn sang mức khác: nhiều ô cùng sáng lên, hoặc cùng tối đi. Vật chạy ngang thì chỗ sáng chỗ tối nên không tính.
+  static bool lightJump(Float32List a, Float32List b) {
+    var up = 0, down = 0;
+    for (var k = 0; k < a.length; k++) {
+      final d = (b[k] + 8) / (a[k] + 8);
+      if (d > 1.08) up++;
+      if (d < 1 / 1.08) down++;
+    }
+    return math.max(up, down) > a.length * .2 && math.max(up, down) > 3 * math.min(up, down);
+  }
+
+  /// Dò viền đầu ở khung [i] theo đúng chỗ mặt đang ở lúc đó, kể cả khi mặt chỉ được nối từ hai khung hai bên.
+  Future<void> _trace(int i, RgbaImage im) async {
+    final aspect = im.width / im.height;
+    for (var who = 0; who < people.length; who++) {
+      final f = face(who, i / rate, aspect), m = edges[who];
+      // Vừa mất dấu mặt: đầu còn được nắn thêm một lúc rồi mới tan, nên viền và nền cũng phải đi tiếp.
+      if (f == null || !_between(who, i.toDouble()) && f.shape < .05) continue;
+      // Đầu đứng yên thì cách một khung dò một lần, trừ lúc đèn chớp: bỏ qua là nền lót vẫn mang độ sáng cũ.
+      if (!backdrop.flash.containsKey(i) && i.isOdd && m.containsKey(i - 1) && face(who, (i - 1) / rate, aspect) != null) {
+        final was = face(who, (i - 1) / rate, aspect)!.face;
+        if ((was.turn(aspect) - f.face.turn(aspect)).abs() < .05 && _moved(was.pts, f.face.pts, 1, 454, 234, 2) < .06) continue;
+      }
+      final parts = await AiModels.instance.faceParts(im, f.face), v = parts.edge(f.face, im);
+      if (v == null) {
+        Backdrop.trace?.call('$who:$i không thấy viền');
+        continue;
+      }
+      // Mặt không thấy rõ, chỗ đứng chỉ là đoán: viền phải giống lúc thấy rõ gần đó thì mới tin.
+      if (!people[who].containsKey(i)) {
+        final near = [for (final k in m.keys) if ((k - i).abs() <= bridge && people[who].containsKey(k)) k]..sort((a, b) => (a - i).abs().compareTo((b - i).abs()));
+        if (near.isEmpty) continue;
+        final (a, b, c) = v.fit(m[near.first]!);
+        if (v.moved(a, b, c).unlike(m[near.first]!) > .16) continue;
+      }
+      m[i] = v;
+      final w = im.width.toDouble(), h = im.height.toDouble();
+      HeadLayer layer(FaceInfo f, HeadEdge e) => HeadLayer(e, HeadFrame(f, w, h), f, w, h);
+      final others = [
+        for (var o = 0; o < people.length; o++)
+          if (o != who)
+            if (face(o, i / rate, aspect) case final g?)
+              if (edges[o][i] ?? edges[o][i - 1] case final e?) layer(g.face, e),
+      ];
+      final head = layer(f.face, v);
+      double? far(double x, double y) => parts.look(x, y)?.$1;
+      // Quầng sáng thật thì ở lại cả đoạn, đo nhầm chỉ thoáng qua: lấy giá trị giữa của mấy khung vừa rồi.
+      final seen = _glows[who] ??= [];
+      if (_since(i) == i) seen.clear();
+      seen.add(HeadFocus.halo(im, head, far));
+      if (seen.length > 9) seen.removeAt(0);
+      final glow = (List.of(seen)..sort())[(seen.length - 1) ~/ 2];
+      // Bộ dò đầu không biết vai áo, đồ đeo trên người: hỏi thêm bản tách cả người, kẻo chúng bị gom vào nền.
+      final all = cutouts[i]?.open();
+      double? bare(double x, double y) {
+        final b = far(x, y);
+        if (all == null) return b;
+        final (angle, r) = head.m.polar(x, y);
+        if (r < head.edge(angle).$1 + head.m.fs * .35) return b;
+        return math.min(b ?? 1, 1 - smoothstep(.02, .2, all.near(x / w, y / h)));
+      }
+
+      Backdrop.trace?.call('quầng $who:$i ${glow.toStringAsFixed(2)}');
+      await backdrop.follow(who, i, im, HeadFocus(im.width, im.height, head, others, bare, glow), _since(i), edge: v, hint: (from) => ground.between(0, from, i));
+    }
+    edged.add(i);
+    _calm.clear();
+  }
+
+  /// Mẫu xa nhất trước [i] còn nối được: cùng cảnh, không quá lâu.
+  final _glows = <int, List<double>>{};
+  int _since(int i) {
+    var far = i;
+    while (far > 0 && i - far < bridge && !_cut((far - 1) * every, i * every)) {
+      far--;
+    }
+    return far;
   }
 
   /// Dáng của người [who] ở giây [t] và độ chắc 0..1: tan dần khi sắp mất dấu để hình không giật.
@@ -456,13 +746,19 @@ class BeautyTrack {
     final ai = AiModels.instance;
     var on = <int, FaceInfo>{};
     var last = <int, PoseInfo>{};
-    final lost = <int, (FaceInfo, int)>{}, shelf = <int, RgbaImage>{};
+    final lost = <int, (FaceInfo, int)>{}, shelf = <int, RgbaImage>{}, waiting = <int, RgbaImage>{};
+    Future<void> flush() async {
+      for (final k in waiting.keys.toList()) {
+        await _trace(k, waiting.remove(k)!);
+      }
+    }
+
     Uint8List? shot;
     var prev = -9, since = 99, sinceBody = 99, sinceCover = 99, moving = false;
     for (final (n, i) in want.indexed) {
       if (stop?.call() ?? false) return;
-      final doFace = !seen.contains(i), doBody = need.body && !posed.contains(i), doCover = need.cover && !covered.contains(i);
-      if (!doFace && !doBody && !doCover) {
+      final doFace = !seen.contains(i), doBody = need.body && !(posed.contains(i) && matted.contains(i)), doCover = need.cover && !covered.contains(i), doEdge = need.edge && !edged.contains(i);
+      if (!doFace && !doBody && !doCover && !doEdge) {
         onStep?.call(n + 1);
         continue;
       }
@@ -471,11 +767,16 @@ class BeautyTrack {
       if (im == null) {
         // Khung cuối clip có thể thiếu.
         if (doFace) seen.add(i);
-        if (doBody) posed.add(i);
+        if (doBody) {
+          posed.add(i);
+          matted.add(i);
+        }
         if (doCover) covered.add(i);
+        if (doEdge) edged.add(i);
         continue;
       }
       if (i != prev + 1) {
+        await flush();
         on = {
           for (final (who, m) in people.indexed)
             if (m[i - 1] case final p?) who: FaceInfo(p, 1),
@@ -489,7 +790,11 @@ class BeautyTrack {
       prev = i;
       final view = _shot(im), before = shot;
       shot = view;
-      if (before != null && _otherScene(before, view)) {
+      final scene = before != null && _otherScene(before, view);
+      if (!scene) {
+        await _watch(i, im, frame);
+      } else {
+        _lit = null;
         var at = i * every;
         if (frame != null && every > 1) {
           final mid = await frame(at - 1);
@@ -549,6 +854,7 @@ class BeautyTrack {
           }
           lost.remove(e.key);
         }
+        _dropStray(i - 1, lost);
         shelf[i] = im;
         shelf.remove(i - bridge);
         seen.add(i);
@@ -581,19 +887,54 @@ class BeautyTrack {
         }
         covered.add(i);
       }
+      if (doEdge) {
+        // Chờ đủ khung phía sau để biết chỗ mặt khuất nối về đâu, rồi mới dò viền.
+        waiting[i] = im;
+        for (final k in waiting.keys.where((k) => k <= i - bridge).toList()) {
+          await _trace(k, waiting.remove(k)!);
+        }
+      }
       if (doBody) {
         sinceBody++;
         final lost = last.isEmpty || on.keys.any((k) => !last.containsKey(k) && !bodies[k].containsKey(i - 1));
         final search = sinceBody >= 12 || lost && sinceBody >= 4;
         if (search) sinceBody = 0;
-        final found = await ai.followBodies(im, last, on, maskSide: im.width < im.height ? 72 : 112, search: search);
+        final found = await ai.followBodies(im, last, on, maskSide: im.width < im.height ? 160 : 256, search: search);
+        await ai.addAttached(im, found.values, on: matted.contains(i - 1) && _since(i) < i);
+        _reunite(found, on, im.width / im.height);
         last = {for (final e in found.entries) (e.key < 0 ? _whoseBody(e.value, i, found.keys.toSet()) : e.key): e.value};
-        last.forEach((who, p) => bodies[who][i] = _Pose(p.pts, Uint8List.fromList([for (final v in p.mask) (v * 255).round().clamp(0, 255)]), p.mw, p.mh));
+        // Để nắn thì mặt nạ thô là đủ, để tách khỏi nền thì cần bản bám đúng mép.
+        final mw = im.width < im.height ? 72 : 112, mh = math.max(1, (mw * im.height / im.width).round());
+        last.forEach((who, p) => bodies[who][i] = _Pose(p.pts, _coarse(p, mw, mh), mw, mh));
+        if (everybody(last.values) case final all?) {
+          final cut = cutouts[i] = Cutout.of(await _fit(im, all));
+          final heads = [for (final f in on.values) (f.u(1) * im.width, f.v(1) * im.height, math.max(1.0, f.span(im.width / im.height) * im.height))];
+          await ground.follow(0, i, im, BodyFocus(im.width, im.height, cut.open(), heads), _since(i));
+        }
         posed.add(i);
+        matted.add(i);
         _room = null;
       }
       onStep?.call(n + 1);
     }
+    await flush();
+  }
+
+  // Đứng riêng để không kéo theo cả bản dò (có ảnh đang mở) sang luồng khác.
+  static Future<Matte> _fit(RgbaImage im, PoseInfo p) => Isolate.run(() => Matte.fit(im, p.mask, p.mw, p.mh, side: 288));
+
+  static Uint8List _coarse(PoseInfo p, int w, int h) {
+    final out = Uint8List(w * h), kx = p.mw / w, ky = p.mh / h;
+    for (var y = 0, o = 0; y < h; y++) {
+      for (var x = 0; x < w; x++, o++) {
+        var s = 0.0;
+        for (final (dx, dy) in const [(.25, .25), (.75, .25), (.25, .75), (.75, .75)]) {
+          s += sampleBilinear(p.mask, p.mw, p.mh, (x + dx) * kx - .5, (y + dy) * ky - .5);
+        }
+        out[o] = (s / 4 * 255).round().clamp(0, 255);
+      }
+    }
+    return out;
   }
 
   /// Tìm lại mặt [was]. Mặt nghiêng, cúi thì bộ dò kém chắc hơn: vẫn nhận nếu cỡ và chỗ khớp với lúc trước.
@@ -670,6 +1011,32 @@ class BeautyTrack {
 
   static bool _same(FaceInfo a, FaceInfo b) => _moved(a.pts, b.pts, 1, 454, 234, 2) < .5;
 
+  /// Mặt chỉ thoáng ra ở đúng khung [i], ngay cạnh một mặt khác đang thấy rõ, là nhìn nhầm: bỏ, kẻo về sau bị nối thành người.
+  void _dropStray(int i, Map<int, (FaceInfo, int)> lost) {
+    for (final (who, m) in people.indexed) {
+      final p = m[i];
+      if (p == null || m.containsKey(i - 1) || m.containsKey(i + 1) || !seen.contains(i - 1)) continue;
+      if (!people.indexed.any((o) => o.$1 != who && o.$2[i] != null && (o.$2.containsKey(i - 1) || o.$2.containsKey(i + 1)) && _moved(o.$2[i]!, p, 1, 454, 234, 2) < 3)) continue;
+      m.remove(i);
+      tones[who].remove(i);
+      covers[who].remove(i);
+      lost.remove(who);
+    }
+  }
+
+  /// Chỗ đoán cho [who] (đang mất dấu) có trùng với một người đang thấy thật không: 0 = trùng hẳn, 1 = không.
+  double _alone(int who, Float32List at, double x) {
+    var k = 1.0;
+    for (final (o, m) in people.indexed) {
+      final a = m[x.floor()], b = m[x.floor() + 1];
+      if (o == who || a == null && b == null) continue;
+      for (final p in [if (a != null) a, if (b != null) b]) {
+        k = math.min(k, smoothstep(.8, 1.4, _moved(p, at, 1, 454, 234, 2)));
+      }
+    }
+    return k;
+  }
+
   /// Mặt vừa thấy là ai: người đã mất dấu giống nhất (chỗ đứng, nét mặt), không còn ai thì là người mới.
   int _whoIs(FaceInfo f, int i, Set<int> busy, double aspect, Map<int, PoseInfo> now) {
     // Người vừa quay mặt lại: vẫn là người có dáng ở đúng chỗ đó.
@@ -679,10 +1046,22 @@ class BeautyTrack {
     }
     int? best;
     var low = double.infinity;
+    // Mới khung trước còn ở ngay đây thì chính là người đó, dù vừa cúi hay quay làm khác nét.
+    for (final (who, m) in people.indexed) {
+      if (busy.contains(who)) continue;
+      for (var k = 1; k <= 3 && !_cut((i - k) * every, i * every); k++) {
+        if (m[i - k] == null) continue;
+        final d = _moved(m[i - k]!, f.pts, 1, 454, 234, 2);
+        if (d < math.min(low, .8 + .2 * k)) (best, low) = (who, d);
+        break;
+      }
+    }
+    if (best != null) return best;
     for (final (who, m) in people.indexed) {
       if (busy.contains(who) || m.isEmpty) continue;
       final near = m.keys.reduce((a, b) => (a - i).abs() <= (b - i).abs() ? a : b), gap = (near - i).abs();
-      final far = math.min(2.0, _moved(m[near]!, f.pts, 1, 454, 234, 2)) * math.exp(-gap / 12);
+      // Lâu rồi thì chỗ đứng không còn nói lên gì, nhưng giống như nhau thì vẫn là người vừa thấy.
+      final fresh = math.exp(-gap / 12), far = math.min(2.0, _moved(m[near]!, f.pts, 1, 454, 234, 2)) * fresh + .8 * (1 - fresh);
       final cost = _unlike(m[near]!, f.pts, aspect) * 12 + far;
       if (cost < low) {
         low = cost;
@@ -700,7 +1079,8 @@ class BeautyTrack {
     var low = .8;
     for (final (who, m) in bodies.indexed) {
       if (busy.contains(who)) continue;
-      for (var k = i - 1; k >= i - 20; k--) {
+      // Khung này từng dò rồi (đang dò lại) thì so ngay với chính nó, kẻo một người bị ghi thành hai và bị nắn hai lần.
+      for (var k = i; k >= i - 20; k--) {
         final o = m[k];
         if (o == null) continue;
         final d = _moved(o.pts, p.pts, 12, 11, 24, 3);
@@ -714,6 +1094,24 @@ class BeautyTrack {
     final who = best ?? _newcomer();
     busy.add(who);
     return who;
+  }
+
+  /// Dáng đang mang số riêng vì lúc đầu chưa thấy mặt: giờ mặt đã nằm đúng chỗ đó thì nhập về một người.
+  void _reunite(Map<int, PoseInfo> found, Map<int, FaceInfo> on, double aspect) {
+    for (final who in found.keys.toList()) {
+      if (who >= 0 && people[who].isNotEmpty) continue;
+      final p = found[who]!;
+      for (final e in on.entries) {
+        final f = e.value, wide = f.span(aspect);
+        if (found.containsKey(e.key) || math.pow((p.u(0) - f.u(1)) * aspect, 2) + math.pow(p.v(0) - f.v(1), 2) > math.pow(wide * .7, 2)) continue;
+        found[e.key] = found.remove(who)!;
+        if (who >= 0) {
+          bodies[who].forEach((i, b) => bodies[e.key].putIfAbsent(i, () => b));
+          bodies[who].clear();
+        }
+        break;
+      }
+    }
   }
 
   /// Hai khuôn mặt khác nhau bao nhiêu, đã bỏ vị trí, cỡ và độ nghiêng.
@@ -739,6 +1137,7 @@ class BeautyTrack {
   }
 
   // ── Lưu ──
+
   Uint8List pack() {
     final head = jsonEncode({
       'v': 3,
@@ -753,6 +1152,12 @@ class BeautyTrack {
         for (final m in bodies) [for (final i in m.keys.toList()..sort()) [i, m[i]!.mw, m[i]!.mh]],
       ],
       'covered': covered.toList(),
+      'edged': edged.toList(),
+      'edges': [for (final m in edges) (m.keys.toList()..sort())],
+      ...backdrop.outline(''),
+      'matted': matted.toList(),
+      'cutouts': [for (final e in cutouts.entries) [e.key, e.value.w, e.value.h, e.value.file.length]],
+      ...ground.outline('ground'),
       'covers': [
         for (final m in covers) [for (final i in m.keys.toList()..sort()) [i, m[i]!.length]],
       ],
@@ -788,6 +1193,16 @@ class BeautyTrack {
         b.add(m[i]!);
       }
     }
+    for (final m in edges) {
+      for (final i in m.keys.toList()..sort()) {
+        b.add(m[i]!.raw);
+      }
+    }
+    backdrop.write(b.add);
+    for (final c in cutouts.values) {
+      b.add(c.file);
+    }
+    ground.write(b.add);
     return Uint8List.fromList(zlib.encode(b.takeBytes()));
   }
 
@@ -827,6 +1242,23 @@ class BeautyTrack {
     for (final cs in (h['covers'] as List).cast<List>()) {
       hid.add({for (final c in cs.cast<List>()) c[0] as int: d.sublist(o, o += c[1] as int)});
     }
+    // Bản dò cũ chưa có viền đầu: để trống, mở lên sẽ dò thêm phần này.
+    final rims = [
+      for (var k = 0; k < who.length; k++)
+        {for (final i in ((h['edges'] as List?)?.elementAtOrNull(k) as List? ?? const []).cast<int>()) i: HeadEdge(d.sublist(o, o += HeadEdge.bytes))},
+    ];
+    Uint8List next(int n) => d.sublist(o, o += n);
+    backdrop.read(h, '', who.length, next);
+    for (final c in (h['cutouts'] as List? ?? const []).cast<List>()) {
+      final [i, w, hh, n] = c.cast<int>();
+      cutouts[i] = Cutout(w, hh, next(n));
+    }
+    ground.read(h, 'ground', 1, next);
+    matted.addAll((h['matted'] as List? ?? const []).cast<int>());
+    edges
+      ..clear()
+      ..addAll(rims);
+    edged.addAll((h['edged'] as List? ?? const []).cast<int>());
     people
       ..clear()
       ..addAll(who);
@@ -953,7 +1385,7 @@ class BeautyStudio {
     return [for (var i = math.max(0, (from * BeautyTrack.rate).floor() - 1); i <= math.min(last, (to * BeautyTrack.rate).ceil() + 1); i++) i];
   }
 
-  bool _has(int i, BeautyNeed n) => track.seen.contains(i) && (!n.body || track.posed.contains(i)) && (!n.cover || track.covered.contains(i));
+  bool _has(int i, BeautyNeed n) => track.seen.contains(i) && (!n.body || track.posed.contains(i) && track.matted.contains(i)) && (!n.cover || track.covered.contains(i)) && (!n.edge || track.edged.contains(i));
   bool covers(double from, double to, BeautyNeed need) => _samples(from, to).every((i) => _has(i, need));
 
   /// Đọc lại kết quả dò của lần mở trước, và nhớ chỗ ghi.
@@ -963,7 +1395,10 @@ class BeautyStudio {
     _saved = f;
     if (!first || track.seen.isNotEmpty || track.posed.isNotEmpty) return _write();
     try {
-      if (f.existsSync()) track.unpack(await f.readAsBytes());
+      if (f.existsSync()) {
+        track.unpack(await f.readAsBytes());
+        await track.develop();
+      }
     } catch (_) {}
   }
 
@@ -1015,6 +1450,7 @@ class BeautyStudio {
         progress = n / want.length;
         onStep?.call();
       });
+      await track.develop();
       if (source.isVideo && !_closed) await _write();
       await AiModels.instance.releaseVideo();
     } catch (e) {
@@ -1276,6 +1712,8 @@ class BeautyStudio {
   void dispose() {
     _closed = true;
     _dropLayers();
+    track.backdrop.dispose();
+    track.ground.dispose();
     for (final r in _refs.values) {
       r.avatar?.dispose();
     }
@@ -1294,11 +1732,70 @@ class BeautyStudio {
     if (t == null || !beautyOn(p)) return false;
     final w = im.width.toDouble(), h = im.height.toDouble(), ratio = w / h;
     final faces = [for (var i = 0; i < track.people.length; i++) needsFaces(p) ? track.face(i, t, ratio) : null];
-    final warp = _warp(p, faces, t, im.width, im.height);
-    if (warp == null) {
-      c.drawImage(im, ui.Offset.zero, ui.Paint()..filterQuality = quality);
-    } else {
-      _drawWarped(c, im, warp, [for (final f in faces) if (f != null) f.face], quality);
+    final floor = bodyShapeOn(p) ? track.grounded(t * BeautyTrack.rate) : 0.0;
+    // Đầu nào không có tấm riêng thì lót bằng tấm chung sau cả người.
+    final own = [for (final (i, f) in faces.indexed) f == null || !edgeShapeOn(p) ? 0.0 : track.backed(i, t * BeautyTrack.rate)];
+    final backed = [for (final (i, f) in faces.indexed) f == null || !edgeShapeOn(p) ? 0.0 : math.max(own[i], floor)];
+    final edges = [for (final (i, k) in backed.indexed) k > 0 ? track.edge(i, t, ratio) : null];
+    // Hướng nào tấm nền kê không khớp (vật gần máy trôi lệch với nền xa) thì hướng đó nắn mềm, đừng tách ra.
+    final x = t * BeautyTrack.rate, shared = floor > 0 ? track.ground.at(0, x) : const <Behind>[], mid = floor > 0 ? track.crowd(t)?.$2 : null;
+    for (final (i, f) in faces.indexed) {
+      if (f == null || edges[i] == null) continue;
+      final mine = track.backdrop.at(i, x), m = HeadFrame(f.face, w, h), k = shared.isEmpty || mid == null ? 1.0 : own[i];
+      f.face.free = Float32List.fromList([
+        for (var r = 0; r < HeadEdge.rays; r++)
+          () {
+            final angle = r * 2 * math.pi / HeadEdge.rays, a = k > 0 ? Behind.trustOf(mine, angle) : 0.0;
+            if (k >= 1) return a;
+            final (px, py) = m.at(angle, m.fs * .8);
+            return a * k + Behind.trustOf(shared, math.atan2(py - mid!.$2 * h, px - mid.$1 * w)) * (1 - k);
+          }(),
+      ]);
+    }
+    // Chỉ tách đầu ra khi đã có tấm nền để lót phía sau.
+    Warp? draw(double from) {
+      for (final (i, f) in faces.indexed) {
+        f?.face.edge = backed[i] >= from ? edges[i] : null;
+      }
+      final warp = _warp(p, faces, t, im.width, im.height);
+      if (warp == null) {
+        c.drawImage(im, ui.Offset.zero, ui.Paint()..filterQuality = quality);
+        return null;
+      }
+      final all = [for (final f in faces) if (f != null) f.face], crowd = floor > 0 ? track.crowd(t) : null;
+      if (warp.heads.isEmpty) {
+        _drawWarped(c, im, warp, all, quality);
+        if (crowd != null) _drawStill(c, im, warp, crowd, t, floor, quality);
+        return warp;
+      }
+      // Nền đứng yên (hoặc chỉ theo dáng), đầu là lớp riêng đặt lên trên.
+      final base = warp.base;
+      base == null ? c.drawImage(im, ui.Offset.zero, ui.Paint()..filterQuality = quality) : _drawWarped(c, im, base, all, quality);
+      if (crowd != null && base != null) _drawStill(c, im, base, crowd, t, floor, quality, warp.heads);
+      for (final l in warp.heads) {
+        final who = faces.indexWhere((f) => identical(f?.face, l.face)), mine = own[who], under = crowd != null && mine < 1;
+        if (under) {
+          for (final back in track.ground.at(0, t * BeautyTrack.rate)) {
+            _drawBehind(c, floor < 1 ? warp.base : null, im, l, back, quality, mid: (crowd.$2.$1 * w, crowd.$2.$2 * h));
+          }
+        }
+        if (mine <= 0) continue;
+        for (final back in track.backdrop.at(who, t * BeautyTrack.rate)) {
+          _drawBehind(c, floor < 1 ? warp.base : null, im, l, back, quality, k: under ? mine : 1);
+        }
+      }
+      for (final l in bareForTest ? const <HeadLayer>[] : warp.heads) {
+        _drawHead(c, im, warp, l, quality);
+      }
+      return warp;
+    }
+
+    var warp = draw(1);
+    final soft = [for (final (i, k) in backed.indexed) if (k > 0 && k < 1 && edges[i] != null) k];
+    if (soft.isNotEmpty) {
+      c.saveLayer(null, ui.Paint()..color = ui.Color.fromRGBO(0, 0, 0, soft.reduce(math.max)));
+      warp = draw(1e-9);
+      c.restore();
     }
     if (makeupOn(p)) {
       for (final (i, f) in faces.indexed) {
@@ -1337,7 +1834,8 @@ class BeautyStudio {
         if (f != null) step = math.min(step, math.max(w * .04, _wide(f.face, w, h)) / 44);
       }
     }
-    return Warp.of(q, Analysis(faces: doFace ? [for (final f in faces) f?.face ?? _absent] : const [], pose: everybody([for (final b in bodies.values) b.$1]), bodies: {for (final e in bodies.entries) e.key: e.value.$1}), w, h, step: math.max(1, step), room: track.room);
+    final ai = Analysis(faces: doFace ? [for (final f in faces) f?.face ?? _absent] : const [], pose: everybody([for (final b in bodies.values) b.$1]), bodies: {for (final e in bodies.entries) e.key: e.value.$1})..backdrop = const [];
+    return Warp.of(q, ai, w, h, step: math.max(1, step), room: track.room);
   }
 
   static double _wide(FaceInfo f, int w, int h) => f.span(w / h) * h;
@@ -1392,6 +1890,189 @@ class BeautyStudio {
     _mesh(c, pos, tex, idx, im, ui.Paint()..filterQuality = quality);
   }
 
+  /// Lưới tròn quanh đầu: [rows] vòng, mỗi vòng [HeadEdge.rays] đỉnh. [at] cho chỗ vẽ, chỗ lấy màu và độ đục của từng đỉnh.
+  static void _ring(ui.Canvas c, ui.Image? im, int rows, ui.FilterQuality quality, (double, double, double, double, double) Function(int row, int ray) at, {double Function(int ray, int channel)? shade}) {
+    const n = HeadEdge.rays;
+    final pos = Float32List(rows * n * 2), tex = Float32List(rows * n * 2), tint = Int32List(rows * n), idx = Uint16List((rows - 1) * n * 6);
+    for (var j = 0, o = 0; j < rows; j++) {
+      for (var k = 0; k < n; k++, o++) {
+        final (x, y, u, v, a) = at(j, k);
+        pos[o * 2] = x;
+        pos[o * 2 + 1] = y;
+        tex[o * 2] = u;
+        tex[o * 2 + 1] = v;
+        var rgb = 0xFFFFFF;
+        if (shade != null) {
+          int v(int ch) => (shade(k, ch) * 255).round().clamp(0, 255);
+          rgb = v(0) << 16 | v(1) << 8 | v(2);
+        }
+        tint[o] = (a * 255).round().clamp(0, 255) << 24 | rgb;
+      }
+    }
+    for (var j = 0, o = 0; j < rows - 1; j++) {
+      for (var k = 0; k < n; k++, o += 6) {
+        final a = j * n + k, b = j * n + (k + 1) % n;
+        idx[o] = a;
+        idx[o + 1] = b;
+        idx[o + 2] = a + n;
+        idx[o + 3] = b;
+        idx[o + 4] = b + n;
+        idx[o + 5] = a + n;
+      }
+    }
+    if (im == null) {
+      final v = ui.Vertices.raw(ui.VertexMode.triangles, pos, indices: idx, colors: tint);
+      c.drawVertices(v, ui.BlendMode.dst, ui.Paint());
+      v.dispose();
+      return;
+    }
+    _mesh(c, pos, tex, idx, im, ui.Paint()..filterQuality = quality, tint: tint, mix: ui.BlendMode.modulate);
+  }
+
+  /// Trả nền quanh người về đúng chỗ: chỗ vốn là nền thì lấy lại hình gốc, chỗ thân vừa nhường ra thì lấy từ tấm nền.
+  /// Chỉ vẽ những ô nhỏ sát người mà phép nắn có đụng tới.
+  void _drawStill(ui.Canvas c, ui.Image im, Warp warp, ((double, double) Function(double u, double v), (double, double)) crowd, double t, double k, ui.FilterQuality quality, [List<HeadLayer> heads = const []]) {
+    const cells = 4, side = cells + 1;
+    final (who, mid) = crowd;
+    final w = im.width.toDouble(), h = im.height.toDouble(), cell = math.max(2.0, math.max(w, h) / 288), nx = (w / cell / cells).ceil(), ny = (h / cell / cells).ceil();
+    final plates = track.ground.at(0, t * BeautyTrack.rate), sure = [for (var a = 0; a < 72; a++) Behind.trustOf(plates, a * math.pi / 36)];
+    double off(double x, double y) {
+      final (a, b) = warp.inside(x, y);
+      final (u, v) = warp.still(x, y);
+      return math.max((a - u).abs(), (b - v).abs());
+    }
+
+    final block = cell * cells, moved = Float32List((nx + 1) * (ny + 1));
+    for (var j = 0, o = 0; j <= ny; j++) {
+      for (var i = 0; i <= nx; i++, o++) {
+        moved[o] = off(math.min(w, i * block) - .5, math.min(h, j * block) - .5);
+      }
+    }
+    final pos = <double>[], own = <double>[], clear = <double>[], hide = <double>[];
+    var x0 = w, y0 = h, x1 = 0.0, y1 = 0.0;
+    for (var j = 0; j < ny; j++) {
+      for (var i = 0; i < nx; i++) {
+        final o = j * (nx + 1) + i;
+        if (math.max(math.max(moved[o], moved[o + 1]), math.max(moved[o + nx + 1], moved[o + nx + 2])) < .3) continue;
+        final from = clear.length;
+        var top = 0.0;
+        for (var y = 0; y < side; y++) {
+          for (var x = 0; x < side; x++) {
+            final px = math.min(w, i * block + x * cell), py = math.min(h, j * block + y * cell);
+            final (sx, sy) = warp.inside(px - .5, py - .5);
+            final (gx, gy) = warp.still(px - .5, py - .5);
+            // Viền đầu dò riêng nên bám râu tóc kỹ hơn: chỗ đó nghe theo viền đầu.
+            final body = heads.fold(who((sx + .5) / w, (sy + .5) / h).$1, (v, l) => math.max(v, l.cover(sx, sy)));
+            final a = (1 - smoothstep(.15, .7, body)) * smoothstep(.3, 1.6, math.max((sx - gx).abs(), (sy - gy).abs())) * k * sure[(math.atan2(gy - mid.$2 * h, gx - mid.$1 * w) / math.pi * 36).round() % 72];
+            top = math.max(top, a);
+            pos.addAll([px, py]);
+            own.addAll([gx + .5, gy + .5]);
+            clear.add(a);
+            hide.add(a <= 0 ? 0 : a * smoothstep(.01, .1, who((gx + .5) / w, (gy + .5) / h).$2));
+          }
+        }
+        if (top < .01) {
+          pos.length = own.length = from * 2;
+          clear.length = hide.length = from;
+          continue;
+        }
+        x0 = math.min(x0, i * block);
+        y0 = math.min(y0, j * block);
+        x1 = math.max(x1, (i + 1) * block);
+        y1 = math.max(y1, (j + 1) * block);
+      }
+    }
+    final many = clear.length ~/ (side * side);
+    if (many == 0) return;
+    void lay(ui.Image art, Float32List tex, int Function(int o) tint) {
+      const most = 2500;
+      for (var a = 0; a < many; a += most) {
+        final b = math.min(many, a + most), at = a * side * side, end = b * side * side, idx = Uint16List((b - a) * cells * cells * 6);
+        for (var n = 0, o = 0; n < b - a; n++) {
+          for (var q = 0; q < cells * cells; q++, o += 6) {
+            final v = n * side * side + q ~/ cells * side + q % cells;
+            idx.setAll(o, [v, v + 1, v + side, v + 1, v + side + 1, v + side]);
+          }
+        }
+        _mesh(c, Float32List.fromList(pos.sublist(at * 2, end * 2)), Float32List.sublistView(tex, at * 2, end * 2), idx, art, ui.Paint()..filterQuality = quality, tint: Int32List.fromList([for (var o = at; o < end; o++) tint(o)]), mix: ui.BlendMode.modulate);
+      }
+    }
+
+    int byte(double v) => (v * 255).round().clamp(0, 255);
+    lay(im, Float32List.fromList(own), (o) => byte(clear[o]) << 24 | 0xFFFFFF);
+    for (final back in track.ground.at(0, t * BeautyTrack.rate)) {
+      final plate = back.plate, art = plate.image;
+      if (art == null) continue;
+      final kx = plate.fw / w, ky = plate.fh / h, tex = Float32List(own.length);
+      for (var o = 0; o < own.length; o += 2) {
+        final (u, v) = back.at(own[o] * kx, own[o + 1] * ky);
+        tex[o] = u;
+        tex[o + 1] = v;
+      }
+      final light = [for (var a = 0; a < 72; a++) [for (var ch = 0; ch < 3; ch++) byte(back.gain(a * math.pi / 36, ch) / 4)]];
+      // Màu đỉnh chỉ làm tối được: vẽ ở một phần tư độ sáng rồi nhân bốn cả lớp.
+      c.saveLayer(ui.Rect.fromLTRB(x0, y0, x1, y1), ui.Paint()..colorFilter = _lift);
+      lay(art, tex, (o) {
+        final l = light[(math.atan2(own[o * 2 + 1] - mid.$2 * h, own[o * 2] - mid.$1 * w) / math.pi * 36).round() % 72];
+        return byte(hide[o] * back.alpha) << 24 | l[0] << 16 | l[1] << 8 | l[2];
+      });
+      c.restore();
+    }
+  }
+
+  static const _lift = ui.ColorFilter.matrix([4, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 1, 0]);
+
+  /// Bù phần nền mà đầu vừa nhường ra, lấy từ tấm nền [back] đã dời theo máy quay và chỉnh sáng cho khớp khung này.
+  static void _drawBehind(ui.Canvas c, Warp? base, ui.Image im, HeadLayer l, Behind back, ui.FilterQuality quality, {double k = 1, (double, double)? mid}) {
+    final part = k;
+    const rows = 9, out = 4;
+    final plate = back.plate, art = plate.image;
+    if (art == null) return;
+    final fs = l.m.fs, sx = plate.fw / im.width, sy = plate.fh / im.height;
+    double angle(int k) => k * 2 * math.pi / HeadEdge.rays;
+    // Tấm chung đo độ sáng theo hướng nhìn từ giữa người.
+    final way = [
+      for (var k = 0; k < HeadEdge.rays; k++)
+        if (mid == null) angle(k) else if (l.m.at(angle(k), l.radius(k) + l.soft * 2) case (final x, final y)) math.atan2(y - mid.$2, x - mid.$1),
+    ];
+    (double, double, double, double, double) at(int j, int k) {
+      // Phủ ra ngoài viền một quãng để che hết sợi tóc còn sót, nhưng không lấn sang vai, cổ.
+      final free = math.max(0.0, l.gap(k) - l.soft * 2), i = j - (rows - 1 - out);
+      // Đầu có quầng sáng thì thay luôn cả quầng, kẻo quầng cũ còn treo ở chỗ đầu đã rời đi.
+      final rim = l.radius(k) + l.soft * 2 + math.min(fs * (.1 + .08 * back.glow), free * .35), fade = math.max(l.soft, math.min(fs * (.14 + .22 * back.glow), free * .5));
+      final r = i >= 0 ? rim + fade * i / out : rim + math.min(fs * .62, rim * .9) * i / (rows - 1 - out);
+      final (x, y) = l.m.at(angle(k), r);
+      final (px, py) = _moved(base, x, y);
+      final (tx, ty) = back.at(x * sx, y * sy);
+      return (px, py, tx, ty, part * back.alpha * l.open(k) * smoothstep(0, fs * .15, l.gap(k)) * (1 - smoothstep(0, out.toDouble(), i.toDouble())));
+    }
+
+    // Màu đỉnh chỉ làm tối được: vẽ ở một phần tư độ sáng rồi nhân bốn cả lớp.
+    c.saveLayer(ui.Rect.fromCircle(center: ui.Offset(l.m.cx, l.m.cy), radius: fs * 2.6), ui.Paint()..colorFilter = _lift);
+    _ring(c, art, rows, quality, at, shade: (k, ch) => back.gain(way[k], ch) / 4);
+    c.restore();
+    final plain = [for (final a in way) back.plain(a)];
+    if (plain.every((e) => e.$4 < .02)) return;
+    _ring(c, null, rows, quality, (j, k) {
+      final (x, y, u, v, a) = at(j, k);
+      return (x, y, u, v, a * plain[k].$4);
+    }, shade: (k, ch) => (ch == 0 ? plain[k].$1 : ch == 1 ? plain[k].$2 : plain[k].$3) / 255);
+  }
+
+  static void _drawHead(ui.Canvas c, ui.Image im, Warp warp, HeadLayer l, ui.FilterQuality quality) {
+    // Các vòng trong lòng đầu, hai vòng ở viền cho tóc tan vào nền, rồi phần nối xuống cổ vai.
+    const inner = 21, neck = 9, rows = inner + 2 + neck;
+    final fs = l.m.fs;
+    _ring(c, im, rows, quality, (j, k) {
+      final e = l.radius(k), s = l.soft;
+final edge = e + s * 2, r = j < inner ? e * j / (inner - 1) : j < inner + 2 ? e + s * (j - inner + 1) : edge + math.max(s, fs * 1.72 - edge) * (j - inner - 1) / neck;
+      final (x, y) = l.m.at(k * 2 * math.pi / HeadEdge.rays, r);
+      final (px, py) = warp.placed(x, y);
+      return (px, py, x, y, l.cover(x, y));
+    });
+  }
+
+  static bool bareForTest = false;
   static final _still = Float64List.fromList([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
   static void _mesh(ui.Canvas c, Float32List pos, Float32List tex, Uint16List idx, ui.Image im, ui.Paint paint, {Int32List? tint, ui.BlendMode mix = ui.BlendMode.srcOver}) {
@@ -1403,16 +2084,7 @@ class BeautyStudio {
   }
 
   /// Điểm của hình gốc nằm ở đâu sau khi uốn.
-  static (double, double) _moved(Warp? warp, double x, double y) {
-    if (warp == null) return (x, y);
-    var a = x, b = y;
-    for (var i = 0; i < 5; i++) {
-      final (sx, sy) = warp.source(a - .5, b - .5);
-      a += x - sx - .5;
-      b += y - sy - .5;
-    }
-    return (a, b);
-  }
+  static (double, double) _moved(Warp? warp, double x, double y) => warp?.placed(x, y) ?? (x, y);
 
   static ui.Paint _dark(double k) => ui.Paint()
     ..color = ui.Color.fromRGBO(255, 255, 255, k)

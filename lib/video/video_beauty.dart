@@ -13,7 +13,7 @@ enum BeautyTab {
 
   /// Trang thông số trong công cụ chỉnh ảnh cùng tên.
   int get mode => this == face ? 1 : 0;
-  BeautyNeed get need => BeautyNeed(cover: this == makeup, body: this == body);
+  BeautyNeed get need => BeautyNeed(cover: this == makeup, body: this == body, edge: this == face);
 }
 
 /// Những gì công cụ Làm đẹp đang mở nhớ lại. Chỉnh sửa thì nằm trong từng cảnh ([MediaItem.beauty]).
@@ -30,7 +30,7 @@ class _BeautyDraft {
   bool auto = false;
 
   /// Đã thử dò mà không được (tệp hỏng…): đừng thử mãi.
-  final failed = <(MediaSource, bool, bool)>{};
+  final failed = <(MediaSource, bool, bool, bool)>{};
   bool finding = false, again = false;
   Timer? timer;
 
@@ -230,7 +230,7 @@ extension VideoBeauty on VideoState {
       for (final (m, need) in jobs) {
         if (stop()) break;
         final (from, to) = m.ready ? _span(m) : (0.0, 0.0);
-        final st = m.source.beauty, key = (m.source, need.cover, need.body);
+        final st = m.source.beauty, key = (m.source, need.cover, need.body, need.edge);
         if (!m.ready || b.failed.contains(key) || st.covers(from, to, need)) {
           if (m.ready && identical(m, b.open)) await _beautyFaces(m);
           continue;

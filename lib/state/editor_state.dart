@@ -68,6 +68,10 @@ class Photo {
 
   /// Kết quả AI (mặt, khung người); null = chưa phân tích.
   Analysis? ai;
+
+  /// Bộ nhận diện và các miếng vá mà nền sau đầu đã được vẽ lại theo.
+  (Analysis, int)? backdropFor;
+  Future<void>? backdropJob;
   bool analyzing = false;
 
   /// Người đang chỉnh trong ảnh nhiều người. Null khi chỉnh tất cả ([everyone]) hoặc chưa chọn ai.
@@ -319,6 +323,30 @@ class EditorState extends ChangeNotifier {
       notifyListeners();
     }
     return ph.ai;
+  }
+
+  /// Vẽ lại nền sau đầu, một lần cho mỗi ảnh, để nắn đầu mặt mà nền không méo.
+  Future<void> _drawBackdrop(Photo ph) async {
+    final ai = ph.ai, pv = ph.loaded?.preview;
+    if (ai == null || pv == null) return;
+    if (!edgeShapeOn(ph.params) && (ai.pose == null || !outlineShapeOn(ph.params))) return;
+    final patches = ph.extras.patches, key = Object.hashAll(patches);
+    if (ph.backdropFor == (ai, key)) return ph.backdropJob;
+    ph.backdropFor = (ai, key);
+    return ph.backdropJob = () async {
+      try {
+        final base = patches.isEmpty ? pv : await compute(_withPatches, (pv, patches));
+        final drawn = await AiModels.instance.behind(ai, base);
+        if (drawn == null) return;
+        if (ph.backdropFor != (ai, key)) return;
+        ai
+          ..backdrop = drawn.$1
+          ..matte = drawn.$2;
+      } catch (_) {
+        return; // Không vẽ được thì vẫn nắn, nền bù bằng cách kéo giãn.
+      }
+      if (!_disposed && identical(ph, photo)) _schedule(ph);
+    }();
   }
 
   /// Chỉnh sửa này có cần biết mặt / dáng người không.
@@ -1636,6 +1664,12 @@ class EditorState extends ChangeNotifier {
 
   Future<void> _exportOne(Photo ph, String out, {bool keepPlace = true}) async {
     final ai = _usesAi(ph.params) ? await _analyze(ph) : null;
+    if (ai != null && edgeShapeOn(ph.params)) {
+      final had = ph.loaded != null;
+      await _ensureLoaded(ph);
+      await _drawBackdrop(ph);
+      if (!had && !_recent.contains(ph)) ph.release();
+    }
     final texts = ph.extras.texts;
     await exportJpeg(ph.path, out, ph.params, ph.extras, quality: saveQuality, ai: ai, maxEdge: saveEdge, keepPlace: keepPlace, post: texts.isEmpty ? null : (im) => composeTexts(im, texts));
   }
@@ -1980,7 +2014,7 @@ class EditorState extends ChangeNotifier {
   }
 
   String _detailKey(Photo ph, ParamMap params, Extras extras) =>
-      _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), Object.hashAll(extras.heals), Object.hashAll(extras.paints), if (needsRetouch(params, extras.patches, ph.ai)) identityHashCode(ph.ai)]);
+      _keyOf(params, (k) => isSpatialKey(k) && !isGeometryKey(k), [Object.hashAll(extras.patches), Object.hashAll(extras.heals), Object.hashAll(extras.paints), if (needsRetouch(params, extras.patches, ph.ai)) Object.hash(identityHashCode(ph.ai), identityHashCode(ph.ai?.backdrop))]);
 
   /// Thời gian vẽ đủ nét gần nhất (ms), để biết máy có cần bản nháp khi kéo không.
   int _fullMs = 0;
@@ -2031,6 +2065,7 @@ class EditorState extends ChangeNotifier {
       st.detailKey = dk;
       st.geoKey = null;
     }
+    if (!draft) unawaited(_drawBackdrop(ph));
     final gk = _keyOf(params, isGeometryKey, const []);
     if (st.geoKey != gk || st.geo == null) {
       st.geo = await renderGeometry(st.detail!, params);

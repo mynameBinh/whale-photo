@@ -196,11 +196,12 @@ const tools = <ToolDef>[
       ]),
       ToolMode('Khuôn mặt', [
         SliderDef('face', 'Thon mặt'),
+        SliderDef('headSlim', 'Thon đầu'),
+        SliderDef('head', 'Đầu nhỏ'),
         SliderDef('jaw', 'Hàm'),
         SliderDef('cheek', 'Gò má'),
         SliderDef('chin', 'Cằm'),
         SliderDef('forehead', 'Trán'),
-        SliderDef('head', 'Đầu nhỏ'),
         SliderDef('eyes', 'Mắt to'),
         SliderDef('eyeGap', 'Khoảng mắt'),
         SliderDef('eyeTilt', 'Đuôi mắt'),

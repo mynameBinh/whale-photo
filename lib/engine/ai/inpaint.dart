@@ -43,6 +43,69 @@ class ErasePatch {
   }
 }
 
+/// Phần vẽ thêm đôi khi có đốm sáng không đâu ra. So với màu nền thật loang từ ngoài lỗ [hole] vào:
+/// chỗ nào sáng hơn hẳn thì đưa về màu loang ấy, phần còn lại giữ nguyên nét.
+List<ErasePatch> calmFill(RgbaImage im, Float32List hole, List<ErasePatch> drawn) {
+  final k = math.min(1.0, 160 / math.max(im.width, im.height));
+  final int w = math.max(4, (im.width * k).round()), h = math.max(4, (im.height * k).round());
+  final sum = [for (var c = 0; c < 4; c++) Float32List(w * h)];
+  for (var y = 0; y < im.height; y++) {
+    final int row = math.min(h - 1, y * h ~/ im.height);
+    for (var x = 0; x < im.width; x++) {
+      final i = y * im.width + x;
+      if (hole[i] > .5) continue;
+      final int col = math.min(w - 1, x * w ~/ im.width), o = row * w + col;
+      for (var c = 0; c < 3; c++) {
+        sum[c][o] += im.pixels[i * 4 + c] / 255;
+      }
+      sum[3][o]++;
+    }
+  }
+  final most = im.width * im.height / (w * h), base = [for (var c = 0; c < 3; c++) Float32List(w * h)], got = Float32List(w * h);
+  // Từ gần ra xa: gần có nền thật thì lấy gần, chưa đủ mới nhìn xa hơn.
+  for (var s = .6; got.any((v) => v < .98) && s < math.max(w, h); s *= 1.9) {
+    final b = [for (final p in sum) gaussBlur(p, w, h, s)];
+    for (var i = 0; i < got.length; i++) {
+      final a = b[3][i];
+      if (a <= 1e-5 * most || got[i] >= .98) continue;
+      final t = (1 - got[i]) * math.min(1, a / (most * .12));
+      for (var c = 0; c < 3; c++) {
+        base[c][i] += b[c][i] / a * t;
+      }
+      got[i] += t;
+    }
+  }
+  for (final p in drawn) {
+    final n = p.pw * p.ph, lit = Float32List(n), like = [for (var c = 0; c < 3; c++) Float32List(n)];
+    var any = false;
+    for (var y = 0, i = 0; y < p.ph; y++) {
+      final v = (p.y + (y + .5) / p.ph * p.h) * h - .5;
+      for (var x = 0; x < p.pw; x++, i++) {
+        final u = (p.x + (x + .5) / p.pw * p.w) * w - .5, g = sampleBilinear(got, w, h, u, v), o = i * 4;
+        if (p.rgba[o + 3] == 0 || g < .1) continue;
+        for (var c = 0; c < 3; c++) {
+          like[c][i] = sampleBilinear(base[c], w, h, u, v) / g * 255;
+        }
+        final over = (.3 * (p.rgba[o] - like[0][i]) + .59 * (p.rgba[o + 1] - like[1][i]) + .11 * (p.rgba[o + 2] - like[2][i])) / 255;
+        lit[i] = smoothstep(.09, .22, over);
+        any = any || lit[i] > 0;
+      }
+    }
+    if (!any) continue;
+    // Nới ra một chút rồi cho tan dần, kẻo quanh đốm còn một đường viền.
+    final wide = boxBlur(lit, p.pw, p.ph, math.max(2, p.pw ~/ 90));
+    for (var i = 0; i < n; i++) {
+      final t = math.max(lit[i], smoothstep(.02, .3, wide[i]));
+      if (t <= 0 || p.rgba[i * 4 + 3] == 0 || like[0][i] + like[1][i] + like[2][i] == 0) continue;
+      for (var c = 0; c < 3; c++) {
+        final o = i * 4 + c;
+        p.rgba[o] = (p.rgba[o] + (like[c][i] - p.rgba[o]) * t).round().clamp(0, 255);
+      }
+    }
+  }
+  return drawn;
+}
+
 /// Một lượt vẽ lại: khung vuông (x0, y0, side) của ảnh đưa vào ô 512×512.
 class InpaintJob {
   InpaintJob(this.x0, this.y0, this.side, this.input);

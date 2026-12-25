@@ -1,3 +1,6 @@
+import 'head.dart';
+import 'inpaint.dart';
+import 'matte.dart';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -11,6 +14,12 @@ class Analysis {
 
   /// Video: dáng của từng người, cùng số thứ tự với [faces]. Rỗng = chỉ có [pose], chỉnh theo bộ chung.
   final Map<int, PoseInfo> bodies;
+
+  /// Nền phía sau các khối đầu, AI vẽ lại một lần khi bắt đầu nắn (ảnh tĩnh). Null = chưa vẽ.
+  List<ErasePatch>? backdrop;
+
+  /// Mọi người trong hình tách khỏi nền, để nắn dáng mà nền đứng yên. Chỉ có khi [backdrop] đã vẽ cả phần sau người.
+  Matte? matte;
 
   /// Lỗi khi chạy bộ nhận diện (khác với việc ảnh không có người). Lần dùng sau sẽ thử lại.
   final String? problem;
@@ -40,6 +49,12 @@ class FaceInfo {
 
   /// Tóc, tay, đồ vật che mặt ở đâu. Null = không bị che.
   FaceCover? cover;
+
+  /// Viền đầu kể cả tóc, để nắn đầu mà nền đứng yên. Null = chưa dò.
+  HeadEdge? edge;
+
+  /// Mỗi hướng quanh đầu có nên tách đầu khỏi nền không (0..1). Null = hướng nào cũng nên.
+  Float32List? free;
 
   /// Màu tóc (0xRRGGBB), null khi không thấy.
   int? hair;

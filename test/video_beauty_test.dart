@@ -45,6 +45,7 @@ void _known(MediaSource s, {double seconds = 2.2}) {
   final all = [for (var i = 0; i <= n; i++) i];
   t.seen.addAll(all);
   t.posed.addAll(all);
+  t.matted.addAll(all);
   t.covered.addAll(all);
 }
 

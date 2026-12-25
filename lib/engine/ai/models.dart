@@ -9,8 +9,12 @@ import '../pipeline.dart';
 import 'inpaint.dart';
 import 'select.dart';
 import 'spatial.dart' show faceOval;
+import 'attached.dart';
 import 'face_mesh.dart';
+import 'head.dart';
+import 'matte.dart';
 import 'raster.dart' show smoothstep;
+import 'reshape.dart' show behindPeople;
 import 'vision.dart';
 
 /// Đầu vào của mô hình: tên → (dữ liệu, kích thước).
@@ -110,6 +114,7 @@ class AiModels {
         final parts = await faceParts(img, f);
         f
           ..cover = parts.cover(f, img.width, img.height)
+          ..edge = parts.edge(f, img)
           ..hair = parts.hair(img);
       }
     } catch (_) {}
@@ -160,15 +165,37 @@ class AiModels {
 
   /// Tóc, da, quần áo quanh khuôn mặt [f]: để son phấn không lem lên tóc rủ hay bàn tay đang che mặt.
   Future<FaceParts> faceParts(RgbaImage img, FaceInfo f) async {
-    final w = img.width, h = img.height, cx = (f.u(10) + f.u(152)) / 2 * w, cy = (f.v(10) + f.v(152)) / 2 * h;
-    final tall = math.sqrt(math.pow((f.u(10) - f.u(152)) * w, 2) + math.pow((f.v(10) - f.v(152)) * h, 2)), wide = math.sqrt(math.pow((f.u(454) - f.u(234)) * w, 2) + math.pow((f.v(454) - f.v(234)) * h, 2));
-    final m = Affine.roi(cx, cy, math.max(tall, wide) * 1.9, math.atan2((f.v(263) - f.v(33)) * h, (f.u(263) - f.u(33)) * w), 256);
-    final o = await _run('face_parts', {'input': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
+    // Khung cắt đặt theo cả khối đầu, để quay ngang vẫn thấy gáy và tóc phía sau.
+    final head = HeadFrame(f, img.width.toDouble(), img.height.toDouble());
+    // Chừa rộng phía trên cho tóc cao, búi tóc, mũ: sát mép khung cắt thì không biết đâu là nền.
+    final m = Affine.roi(head.cx, head.cy, math.max(head.half * 3.1, head.fs * 3.1), math.atan2(head.uy, head.ux), 256);
+    final o = await _run('face_parts', {'input': (evenLight(cropTensor(img, m, 256)), const [1, 256, 256, 3])});
     return FaceParts(o['parts']!, m);
   }
 
+  /// Cộng balo, túi, mũ, giáp vai... vào vùng của từng người trong [people]. Không chạy được thì giữ nguyên như bộ dò dáng thấy.
+  /// [on]: cùng cảnh với lần gọi ngay trước, là khung liền sau nó.
+  Future<void> addAttached(RgbaImage img, Iterable<PoseInfo> people, {bool on = false}) async {
+    final before = on ? _matted : null;
+    _matted = null;
+    if (people.isEmpty) return;
+    try {
+      final (w, h) = Attached.sizeFor(img.width, img.height);
+      final im = Attached.input(img, w, h), o = await _run('person_matte', {'input': (im, [1, 3, h, w])});
+      final now = _matted = Attached(o.values.first, w, h, im);
+      now.giveTo(people, before);
+    } catch (_) {}
+  }
+
+  Attached? _matted;
+
   /// Trả lại bộ nhớ sau khi dò xong clip.
-  Future<void> releaseVideo() => _unload('face_parts');
+  Future<void> releaseVideo() async {
+    _matted = null;
+    await _unload('face_parts');
+    await _unload('migan_512');
+    await _unload('person_matte');
+  }
 
   /// Dáng của từng người trong khung. [last]: dáng ở hình trước, [faces]: mặt đang thấy, cùng số thứ tự.
   /// [search]: dò thêm người quay lưng, không thấy mặt; người mới tìm ra mang số âm.
@@ -261,7 +288,7 @@ class AiModels {
     final rad = math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
     final rot = math.pi / 2 - math.atan2(-(y1 - y0), x1 - x0);
     final m = Affine.roi(x0, y0, rad * 2.5, rot, 256);
-    final p = await _run('pose_landmarks', {'input_1': (cropTensor(img, m, 256), const [1, 256, 256, 3])});
+    final p = await _run('pose_landmarks', {'input_1': (evenLight(cropTensor(img, m, 256)), const [1, 256, 256, 3])});
     final presence = p['Identity_1']![0];
     if (presence < .5) return null;
     final lm = p['Identity']!, seg = p['Identity_2']!;
@@ -349,6 +376,15 @@ class AiModels {
     return Isolate.run(() => decodeObjects(low, iou, seen.w, seen.h, hints));
   }
 
+  /// Vẽ nền phía sau người trong ảnh [im], để nắn đầu, nắn dáng mà nền đứng yên. Null khi không có ai.
+  Future<(List<ErasePatch>, Matte?)?> behind(Analysis ai, RgbaImage im) async {
+    final found = await Isolate.run(() => behindPeople(ai, im));
+    if (found == null) return null;
+    final (hole, matte) = found;
+    final drawn = await inpaint(im, hole, other: 1);
+    return (await Isolate.run(() => calmFill(im, hole, drawn)), matte);
+  }
+
   /// Xóa vùng [mask] (0..1, cùng cỡ ảnh). Mỗi vật rời nhau được xử lý riêng ở độ nét cao nhất có thể.
   /// [other] > 0: vẽ lại theo cách khác (đổi giữa mô hình và chất liệu quanh đó, hoặc đổi chỗ lấy mẫu).
   Future<List<ErasePatch>> inpaint(RgbaImage img, Float32List mask, {int other = 0, void Function(double)? onProgress}) async {
@@ -376,6 +412,40 @@ class AiModels {
     }
     return out;
   }
+}
+
+/// Cảnh tối, ngả màu thì mô hình lẫn tóc, áo với nền: kéo về độ sáng và màu bình thường trước khi cho xem. Cảnh vốn đẹp thì gần như giữ nguyên.
+Float32List evenLight(Float32List rgb) {
+  final tone = [
+    for (var c = 0; c < 3; c++)
+      () {
+        final n = Int32List(256);
+        for (var i = c; i < rgb.length; i += 3 * 5) {
+          n[(rgb[i] * 255).round().clamp(0, 255)]++;
+        }
+        final all = n.reduce((a, b) => a + b);
+        double at(double q) {
+          var s = 0;
+          for (var v = 0; v < 256; v++) {
+            if ((s += n[v]) >= all * q) return v / 255;
+          }
+          return 1;
+        }
+
+        return (at(.01), at(.5), at(.985));
+      }(),
+  ];
+  // Màu chỉ kéo về một nửa: áo đỏ, tường xanh vẫn còn là đỏ là xanh.
+  double mix(double Function((double, double, double)) f, int c) => (f(tone[c]) + tone.map(f).reduce((a, b) => a + b) / 3) / 2;
+  final out = Float32List(rgb.length);
+  for (var c = 0; c < 3; c++) {
+    final low = mix((t) => t.$1, c) * .8, high = math.max(low + .15, mix((t) => t.$3, c)), mid = ((mix((t) => t.$2, c) - low) / (high - low)).clamp(.02, .98);
+    final g = (math.log(.42) / math.log(mid)).clamp(.45, 1.0);
+    for (var i = c; i < rgb.length; i += 3) {
+      out[i] = math.pow(((rgb[i] - low) / (high - low)).clamp(0.0, 1.0), g).toDouble();
+    }
+  }
+  return out;
 }
 
 /// Từng điểm quanh khuôn mặt là gì: nền, tóc, da người (tay, cổ), da mặt, quần áo, đồ vật.
@@ -429,6 +499,60 @@ class FaceParts {
       }
     }
     return FaceCover(side, out, Affine(_m.a * w / 2, _m.b * h / 2, _m.c * w / 2, _m.d * h / 2, _m.tx / 2, _m.ty / 2));
+  }
+
+  /// Viền đầu: từ tâm đầu ra tới chỗ hết người. Null khi không nhận ra nổi khuôn mặt.
+  HeadEdge? edge(FaceInfo f, RgbaImage im) {
+    if (_lost(f, im.width, im.height)) return null;
+    _fit(im);
+    return HeadEdge.find(f, im.width, im.height, look, im.pixels);
+  }
+
+  /// Phần là người sau khi dời mép về đúng chỗ màu đổi. Mô hình hay lưỡng lự ở tóc sẫm trên nền tối nên mép thô rộng hơn tóc thật.
+  Float32List? _own;
+  void _fit(RgbaImage im) {
+    final inv = _m.inverse(), px = Uint8List(_n * _n * 4), who = Float32List(_n * _n);
+    for (var y = 0, i = 0; y < _n; y++) {
+      for (var x = 0; x < _n; x++, i++) {
+        final (u, v) = inv.apply(x + .5, y + .5);
+        final o = (v.floor().clamp(0, im.height - 1) * im.width + u.floor().clamp(0, im.width - 1)) * 4;
+        px.setRange(i * 4, i * 4 + 4, im.pixels, o);
+        who[i] = 1 - _at(x, y)[0];
+      }
+    }
+    _own = Matte.fit(RgbaImage(_n, _n, px), who, _n, _n, side: _n, reach: 6).a;
+  }
+
+  /// Độ chắc của nền và của quần áo (0..1) ở một điểm ảnh. Null = ngoài khung cắt.
+  (double, double)? look(double px, double py) {
+    final (a, b) = _m.apply(px, py);
+    final x = a - .5, y = b - .5, x0 = x.floor(), y0 = y.floor(), fx = x - x0, fy = y - y0;
+    if (x0 < 0 || y0 < 0 || x0 >= _n - 1 || y0 >= _n - 1) return null;
+    (double, double) at(int x, int y) {
+      final o = (y * _n + x) * 6;
+      var s = 0.0;
+      for (var k = 0; k < 6; k++) {
+        s += math.exp(math.min(60.0, _raw[o + k] - _raw[o]));
+      }
+      final back = 1 / s, cloth = math.exp(math.min(60.0, _raw[o + 4] - _raw[o])) / s, own = _own?[y * _n + x];
+      // Chỗ mô hình đã chắc thì giữ, chỗ lưỡng lự thì nghe theo màu.
+      if (own == null || back < .02 || back > .98) return (back, cloth);
+      return (1 - own, cloth * own / math.max(1e-3, 1 - back));
+    }
+
+    final (p, q, u, v) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+    return ((p.$1 * (1 - fx) + q.$1 * fx) * (1 - fy) + (u.$1 * (1 - fx) + v.$1 * fx) * fy, (p.$2 * (1 - fx) + q.$2 * fx) * (1 - fy) + (u.$2 * (1 - fx) + v.$2 * fx) * fy);
+  }
+
+  /// Giữa khuôn mặt mà lại bảo là nền thì kết quả không tin được.
+  bool _lost(FaceInfo f, int w, int h) {
+    var s = 0.0;
+    const spots = [1, 9, 50, 280, 152, 10, 205, 425];
+    for (final i in spots) {
+      final (x, y) = _m.apply(f.u(i) * w, f.v(i) * h);
+      s += _at(x.round(), y.round())[0] / spots.length;
+    }
+    return s > .35;
   }
 
   /// Màu tóc trung bình, null khi không thấy tóc.

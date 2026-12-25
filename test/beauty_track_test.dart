@@ -90,6 +90,22 @@ void main() {
     expect(_track({5: _turned(0), 6: _turned(0)}, 60).face(0, 5 / 15, 1), isNull);
   });
 
+  test('mất dấu mà chỗ đoán trùng người đang thấy thật thì không nắn chồng hai lần', () {
+    // Người 0 thấy ở khung 5–8 và 18–21; giữa chừng ngay chỗ đó là người 1 đang thấy thật.
+    Map<int, Float32List> on(int a, int b, double du) => {for (var i = a; i <= b; i++) i: _turned(0, du: du)};
+    BeautyTrack both(double du) => _track({...on(5, 8, 0), ...on(18, 21, 0)}, 30)
+      ..people.add(on(9, 17, du))
+      ..bodies.add({})
+      ..covers.add({})
+      ..tones.add({});
+    for (var i = 10; i <= 16; i++) {
+      final t = i / BeautyTrack.rate;
+      expect(both(0).face(0, t, 1), isNull, reason: 'khung $i');
+      expect(both(0).face(1, t, 1)!.shape, 1, reason: 'khung $i');
+      expect(both(.45).face(0, t, 1)!.shape, 1, reason: 'người kia đứng xa thì vẫn nối liền, khung $i');
+    }
+  });
+
   test('hỏi ai có dáng khi chưa dò dáng: chưa có ai, không lỗi', () {
     expect(_track({for (var i = 0; i <= 20; i++) i: _turned(0)}, 21).peopleIn(0, 1, 1, body: true), isEmpty);
   });

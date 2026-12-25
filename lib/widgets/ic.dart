@@ -202,6 +202,7 @@ abstract final class Ic {
   static const imagePlus = IconData(0xe0c5, fontFamily: 'WhaleIcons');
   static const selection = IconData(0xe0c6, fontFamily: 'WhaleIcons');
   static const tilde = IconData(0xe0c7, fontFamily: 'WhaleIcons');
+  static const partHeadSlim = IconData(0xe0c8, fontFamily: 'WhaleIcons');
 
   /// Icon theo mã bộ phận của Nắn dáng.
   static const parts = <String, IconData>{
@@ -234,5 +235,6 @@ abstract final class Ic {
     'mouth': partMouth,
     'lips': partLips,
     'smile': partSmile,
+    'headSlim': partHeadSlim,
   };
 }
