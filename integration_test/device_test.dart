@@ -24,8 +24,10 @@ import 'package:serene/video/chip.dart';
 import 'package:serene/video/effects.dart';
 import 'package:serene/video/exporter.dart';
 import 'package:serene/video/ffmpeg.dart';
+import 'package:serene/video/frames.dart';
 import 'package:serene/video/notes.dart';
 import 'package:serene/video/project_store.dart';
+import 'package:serene/video/tone.dart';
 import 'package:serene/video/transitions.dart';
 import 'package:serene/video/video_state.dart';
 
@@ -186,6 +188,42 @@ void main() {
     z.dispose();
     await Future<void>.delayed(const Duration(seconds: 1));
     await VideoProjects.delete(id);
+  });
+
+  testWidgets('clip HDR như camera iPhone quay: vào app không bị nhạt màu', (t) async {
+    final tmp = await getTemporaryDirectory(), p = '${tmp.path}/hdr.mp4';
+    // Một màu da viết theo HLG / BT.2020.
+    final (ok, log) = await runFFmpeg([
+      '-y', '-f', 'lavfi', '-i', 'color=c=0xA19283:s=720x1280:r=30:d=2', //
+      '-vf', 'format=gbrp,scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc', //
+      '-c:v', 'libx265', '-preset', 'ultrafast', '-crf', '8', '-tag:v', 'hvc1', p,
+    ]);
+    expect(ok, isTrue, reason: log);
+    expect((await probeMedia(p))!.hdr, Hdr.hlg);
+    final fs = FrameStore(p, await Directory('${tmp.path}/hdr').create(), short: 540, quality: 2);
+    await fs.ensure(0, 1);
+    final c = img.decodeJpg(File(fs.file(3)!).readAsBytesSync())!.getPixel(200, 200);
+    final (r, g, b) = hdrToSrgb(Hdr.hlg, 0xA1 / 255, 0x92 / 255, 0x83 / 255);
+    debugPrint('HDR ra (${c.r}, ${c.g}, ${c.b}), đúng ra (${(r * 255).round()}, ${(g * 255).round()}, ${(b * 255).round()})');
+    expect([(c.r - r * 255).abs(), (c.g - g * 255).abs(), (c.b - b * 255).abs()].every((d) => d < 9), isTrue);
+    fs.close();
+    if (!Platform.isIOS) return;
+
+    // Bộ đổi màu của iPhone: ra clip thường, màu gần với cách tự tính ở trên.
+    final own = await const CameraRoll().plain(p);
+    expect(own, isNotNull, reason: 'máy phải đổi được clip HDR');
+    final now = (await probeMedia(own!))!;
+    debugPrint('iPhone đổi: ${now.codec} ${now.width}x${now.height} "${now.transfer}" "${now.space}" ${now.seconds} giây');
+    expect((now.hdr, now.deep), (null, false));
+    expect(now.seconds, closeTo(2, .2));
+    final fs2 = FrameStore(own, await Directory('${tmp.path}/hdr2').create(), short: 540, quality: 2);
+    await fs2.ensure(0, 1);
+    final d = img.decodeJpg(File(fs2.file(3)!).readAsBytesSync())!.getPixel(200, 200);
+    debugPrint('iPhone ra (${d.r}, ${d.g}, ${d.b})');
+    expect([(d.r - c.r).abs(), (d.g - c.g).abs(), (d.b - c.b).abs()].every((v) => v < 40), isTrue);
+    expect(d.r - d.b, greaterThan(.6 * (c.r - c.b)), reason: 'không được nhạt màu');
+    fs2.close();
+    File(own).deleteSync();
   });
 
   // Máy ảo không có camera: lưu vào Ảnh một video mang tên máy quay như camera ghi, và một video "tải về".

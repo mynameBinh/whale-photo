@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import 'ffmpeg.dart';
 import 'media.dart' show decodeFrame;
+import 'tone.dart';
 
 /// Lý do không mở được camera, đã viết sẵn cho người dùng.
 class CaptureProblem implements Exception {
@@ -239,7 +240,7 @@ List<double> zoomStops(List<double> marks, double min, double max) {
 Future<ui.Image?> lastFrame(String path) async {
   final f = File('${(await videoTempDir()).path}/whale_still_${DateTime.now().microsecondsSinceEpoch}.jpg');
   try {
-    final (ok, _) = await runFFmpeg(['-y', '-sseof', '-0.4', '-i', path, '-an', '-update', '1', '-vf', 'scale=540:-2', '-q:v', '5', f.path]);
+    final (ok, _) = await runFFmpeg(['-y', '-sseof', '-0.4', '-i', path, '-an', '-update', '1', '-vf', await clipFilter(path, 540), '-q:v', '5', f.path]);
     return ok && f.existsSync() ? await decodeFrame(f.path) : null;
   } catch (_) {
     return null;

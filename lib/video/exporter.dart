@@ -13,6 +13,7 @@ import 'look.dart';
 import 'media.dart';
 import 'music.dart';
 import 'sound.dart';
+import 'tone.dart';
 
 class ExportCancelled implements Exception {}
 
@@ -76,7 +77,7 @@ Future<String> exportVideo({
 
   final chip = await Chip.encoder(width, height);
   List<String> encode(String raw, String out, String? chip) => [
-        '-y', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '${width}x$height', '-framerate', '$videoFps', '-i', raw, //
+        '-y', '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '${width}x$height', '-framerate', '$videoFps', '-i', raw, '-vf', videoColours(chip != null ? 'nv12' : 'yuv420p'), //
         if (chip != null)
           ...Chip.encode(chip, width * height > 1500000 ? 9000000 : 5000000)
         else ...['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '9M', '-bufsize', '18M', '-pix_fmt', 'yuv420p', '-g', '$videoFps'], //

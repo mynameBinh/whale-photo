@@ -107,10 +107,12 @@ void useLocalFFmpeg(Directory dir) {
     return (r.exitCode == 0, '${r.stderr}');
   };
   probeMedia = (p) async {
-    final r = await Process.run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'default=nw=1', p]);
+    final r = await Process.run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer,color_space', '-of', 'default=nw=1', p]);
     final s = '${r.stdout}';
     if (r.exitCode != 0) return null;
-    return MediaInfo(double.tryParse(RegExp(r'duration=([\d.]+)').firstMatch(s)?.group(1) ?? '') ?? 0, hasVideo: s.contains('codec_type=video'), hasAudio: s.contains('codec_type=audio'));
+    String at(String k) => colour(RegExp('$k=(\\S+)').firstMatch(s)?.group(1));
+    return MediaInfo(double.tryParse(RegExp(r'duration=([\d.]+)').firstMatch(s)?.group(1) ?? '') ?? 0, hasVideo: s.contains('codec_type=video'), hasAudio: s.contains('codec_type=audio'),
+        width: int.tryParse(at('width')) ?? 0, height: int.tryParse(at('height')) ?? 0, codec: at('codec_name'), deep: at('pix_fmt').contains('10'), transfer: at('color_transfer'), space: at('color_space'));
   };
 }
 
@@ -165,6 +167,14 @@ class FakeRoll extends CameraRoll {
     return (path: File(clip).copySync('${dir.path}/roll_${copies.length}.mp4').path, later: false);
   }
 
+  /// Bộ đổi màu giả của máy.
+  Future<String?> Function(String path)? turn;
+  int stops = 0;
+
+  @override
+  Future<String?> plain(String path) async => turn?.call(path);
+  @override
+  Future<void> stop() async => stops++;
   @override
   Future<void> openSettings() async => opened++;
 }

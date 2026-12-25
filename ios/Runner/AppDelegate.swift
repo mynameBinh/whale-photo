@@ -153,6 +153,9 @@ private final class TiltReader: NSObject, FlutterStreamHandler {
 private final class CameraRoll {
   private let queue = DispatchQueue(label: "whale.roll", qos: .utility)
 
+  /// Lượt đổi màu đang chạy (chỉ đụng tới ở luồng chính).
+  private var export: AVAssetExportSession?
+
   func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     let reply: (Any?) -> Void = { v in DispatchQueue.main.async { result(v) } }
     switch call.method {
@@ -169,11 +172,36 @@ private final class CameraRoll {
     case "copy":
       let id = call.arguments as? String ?? ""
       queue.async { self.copy(id, reply) }
+    case "plain":
+      plain(call.arguments as? String ?? "", result)
+    case "stop":
+      export?.cancelExport()
+      result(nil)
     case "settings":
       if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  /// Đổi clip HDR sang màu thường, vừa khung 1080p, bằng bộ đổi màu của máy: kiểu H.264 của Apple luôn ra màu BT.709.
+  /// Trả về tệp mới, nil nếu máy không đổi được, lỗi "later" nếu bị dừng giữa chừng.
+  private func plain(_ path: String, _ result: @escaping FlutterResult) {
+    guard export == nil, let e = AVAssetExportSession(asset: AVURLAsset(url: URL(fileURLWithPath: path)), presetName: AVAssetExportPreset1920x1080) else { return result(nil) }
+    let to = FileManager.default.temporaryDirectory.appendingPathComponent("whale_roll_\(UUID().uuidString).mp4")
+    e.outputURL = to
+    e.outputFileType = .mp4
+    export = e
+    e.exportAsynchronously {
+      DispatchQueue.main.async {
+        self.export = nil
+        if e.status == .completed { return result(to.path) }
+        try? FileManager.default.removeItem(at: to)
+        // Rời app thì máy ngắt việc này: để lần sau làm lại, không phải là không đổi được.
+        let cut = e.status == .cancelled || UIApplication.shared.applicationState != .active
+        result(cut ? FlutterError(code: "later", message: "Bị dừng giữa chừng", details: nil) : nil)
+      }
     }
   }
 

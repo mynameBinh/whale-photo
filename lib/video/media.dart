@@ -15,6 +15,7 @@ import 'look.dart';
 import 'effects.dart';
 import 'scenes.dart';
 import 'speed.dart';
+import 'tone.dart';
 import 'transitions.dart';
 
 export 'frames.dart' show videoFps;
@@ -65,7 +66,7 @@ class MediaSource {
   /// Thay tệp gốc bằng bản gọn của chính nó: hình và thời lượng như cũ nên khung đã tách vẫn dùng được.
   void moveTo(String to) {
     _path = to;
-    if (info case final i?) Chip.know(to, MediaInfo(i.seconds, hasVideo: true, hasAudio: i.hasAudio, codec: Platform.isAndroid ? 'h264' : i.codec, deep: i.deep));
+    if (info case final i?) Chip.know(to, info = i.recoded(Platform.isAndroid ? 'h264' : i.codec));
     frames?.path = to;
   }
 
@@ -160,9 +161,10 @@ class MediaSource {
 
   Future<ui.Image?> _still(Directory tmp, double t, int short, String? cube, {bool exact = true}) async {
     final f = File('${tmp.path}/whale_still_${DateTime.now().microsecondsSinceEpoch}.jpg');
+    final look = await clipFilter(path, short, cube: cube);
     List<String> pick(List<String> how) => [
       '-y', ...how, if (!exact) '-noaccurate_seek', '-ss', t.toStringAsFixed(3), '-i', path, '-an', //
-      '-frames:v', '1', '-vf', lookFilter(short, cube).replaceFirst('fps=$videoFps,', ''), '-q:v', '4', f.path,
+      '-frames:v', '1', '-vf', look, '-q:v', '4', f.path,
     ];
     final (ok, _) = await Chip.read(path, pick);
     if (!ok || !f.existsSync()) return null;

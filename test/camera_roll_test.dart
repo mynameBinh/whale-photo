@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serene/video/camera_roll.dart';
+import 'package:serene/video/ffmpeg.dart';
 import 'package:serene/video/project_store.dart';
 import 'package:serene/video/video_state.dart';
 
@@ -88,6 +90,64 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 400));
     expect(await sync.run(), 1);
     expect(await days(), {'2026-12-25': [8, 9]});
+  });
+
+  test('clip HDR: đổi màu bằng máy lúc nhập; không được thì giữ clip gốc; bị dừng thì để lần sau', skip: !hasFFmpeg, () async {
+    final hdr = '${dir.path}/hdr.mp4';
+    final (ok, log) = await runFFmpeg([
+      '-y', '-f', 'lavfi', '-i', 'color=c=0xA19283:s=360x640:r=30:d=2', //
+      '-vf', 'format=gbrp,scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc', //
+      '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', hdr,
+    ]);
+    expect(ok, isTrue, reason: log);
+    Future<String> made(String name, List<String> how) async {
+      final p = '${dir.path}/roll_$name.mp4';
+      expect((await runFFmpeg(['-y', '-i', hdr, ...how, p])).$1, isTrue);
+      return p;
+    }
+
+    const sdr = ['-vf', 'format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709', '-c:v', 'libx264', '-preset', 'ultrafast'];
+    final lib = FakeRoll(dir, hdr)..add('a', DateTime(2026, 12, 25, 8));
+    final sync = RollSync(roll: lib, clock: () => today);
+    Future<List<bool>> kept() async {
+      final id = (await VideoProjects.dailyOf(today))!, home = await VideoProjects.folder(id);
+      return [for (final x in (await VideoProjects.read(id))['items'] as List) (await probeMedia('${home.path}/${(x as Map)['path']}'))!.hdr != null];
+    }
+
+    lib.turn = (_) => made('doi', sdr);
+    expect(await sync.run(), 1);
+    expect(await kept(), [false], reason: 'lấy bản đã đổi màu');
+    // Máy không đổi được, hoặc đổi ra bản cụt: giữ clip gốc.
+    lib
+      ..add('b', DateTime(2026, 12, 25, 9))
+      ..turn = (_) async => null;
+    expect(await sync.run(), 1);
+    lib
+      ..add('c', DateTime(2026, 12, 25, 10))
+      ..turn = (_) => made('cut', [...sdr, '-t', '1']);
+    expect(await sync.run(), 1);
+    expect(await kept(), [false, true, true]);
+    // Mở dự án lúc đang đổi: dừng ngay, video để lần sau.
+    final gate = Completer<String?>(), began = Completer<void>();
+    lib
+      ..add('d', DateTime(2026, 12, 25, 11))
+      ..turn = (_) {
+        began.complete();
+        return gate.future;
+      };
+    final going = sync.run();
+    await began.future;
+    final held = sync.hold();
+    await Future<void>.delayed(Duration.zero);
+    expect(lib.stops, 1);
+    gate.completeError(StateError('dừng'));
+    await held;
+    expect(await going, 0);
+    lib.turn = (_) => made('lai', sdr);
+    expect(await sync.run(), 1);
+    expect(await kept(), [false, true, true, false]);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(lib.left, isEmpty, reason: 'không để lại tệp chép tạm');
   });
 
   test('quyền và công tắc', () async {

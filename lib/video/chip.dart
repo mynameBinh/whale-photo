@@ -33,6 +33,7 @@ abstract final class Chip {
 
   /// Ghi lại clip [path] mã hóa kiểu gì, để chọn đúng bộ giải mã.
   static void know(String path, MediaInfo info) => _codecs[path] = info;
+  static MediaInfo? infoOf(String path) => _codecs[path];
 
   static List<String> _decoder(MediaInfo? i) => switch (kind) {
         ChipKind.apple => const ['-hwaccel', 'videotoolbox'],

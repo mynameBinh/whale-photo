@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'daily.dart';
+import 'ffmpeg.dart';
 
 /// Một video quay bằng camera của máy, còn nằm trong thư viện.
 typedef RollClip = ({String id, DateTime at, double seconds});
@@ -34,6 +35,14 @@ class CameraRoll {
   Future<RollCopy> copy(String id) async {
     final m = await _ch.invokeMapMethod<String, Object?>('copy', id);
     return (path: m?['path'] as String?, later: m?['later'] == true);
+  }
+
+  /// Đổi clip HDR sang màu thường bằng bộ đổi màu của iPhone. Null khi máy không làm được; ném lỗi khi bị dừng giữa chừng.
+  Future<String?> plain(String path) async => Platform.isIOS ? await _ch.invokeMethod<String>('plain', path) : null;
+
+  /// Dừng lượt đổi màu đang chạy.
+  Future<void> stop() async {
+    if (Platform.isIOS) await _ch.invokeMethod<void>('stop');
   }
 
   Future<void> openSettings() => _ch.invokeMethod('settings');
@@ -70,7 +79,7 @@ class RollSync extends ChangeNotifier {
 
   /// Video đang chép dở, null khi không chép gì.
   Future<void>? _step;
-  bool _held = false, _again = false;
+  bool _held = false, _again = false, _turning = false;
 
   Future<SharedPreferences> _load() async {
     final p = await SharedPreferences.getInstance();
@@ -107,6 +116,9 @@ class RollSync extends ChangeNotifier {
   /// Dừng sau video đang chép, để mở một dự án mà không bị ghi chồng lên nhau.
   Future<void> hold() async {
     _held = true;
+    if (_step == null) return;
+    // Đang đổi màu một video dài: dừng luôn, lần sau làm lại, không bắt người dùng chờ.
+    if (_turning) await roll.stop().catchError((_) {});
     await _step;
   }
 
@@ -205,15 +217,36 @@ class RollSync extends ChangeNotifier {
     if (await hasTake(c.at)) return false;
     final got = await roll.copy(c.id);
     if (got.later) return null;
-    final path = got.path;
+    var path = got.path;
     if (path == null) return false;
     try {
+      path = await _plain(path);
+      if (_held) return null;
       final t = await saveTake(path, c.at, seconds: c.seconds, unlessOpen: true);
       t?.last?.dispose();
       return t == null ? null : true;
     } finally {
-      final f = File(path);
-      if (f.existsSync()) f.delete().ignore();
+      for (final p in {got.path!, path!}) {
+        final f = File(p);
+        if (f.existsSync()) f.delete().ignore();
+      }
+    }
+  }
+
+  /// Clip HDR thì đổi sang màu thường một lần lúc nhập, sau này xem và xuất đều nhẹ máy. Không đổi được thì giữ nguyên clip.
+  Future<String> _plain(String path) async {
+    final was = await probeMedia(path);
+    if (was?.hdr == null || _held) return path;
+    _turning = true;
+    try {
+      final to = await roll.plain(path);
+      if (to == null) return path;
+      final now = await probeMedia(to);
+      if (now != null && now.hasVideo && now.hdr == null && now.hasAudio == was!.hasAudio && (now.seconds - was.seconds).abs() < .3) return to;
+      File(to).delete().ignore();
+      return path;
+    } finally {
+      _turning = false;
     }
   }
 }

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'chip.dart';
+import 'tone.dart';
 
 const videoFps = 30;
 
@@ -74,9 +75,10 @@ class FrameStore {
       while (n < 3 && maxChunks == null && c + n <= last && !_done.contains(c + n)) {
         n++;
       }
+      final look = await clipFilter(path, short, cube: cube, fps: videoFps);
       List<String> cut(List<String> how) => [
         '-y', ...how, '-ss', '${c * chunkSeconds}', '-t', '${n * chunkSeconds}', '-i', path, '-an', //
-        '-vf', lookFilter(short, cube), '-frames:v', '${n * _per}', '-q:v', '$quality', '-start_number', '${c * _per}', '${dir.path}/f_%06d.jpg',
+        '-vf', look, '-frames:v', '${n * _per}', '-q:v', '$quality', '-start_number', '${c * _per}', '${dir.path}/f_%06d.jpg',
       ];
       final (ok, _) = await Chip.read(path, cut);
       if (_closed) return;
@@ -135,10 +137,3 @@ class FrameStore {
     }
   }
 }
-
-/// Bộ lọc FFmpeg: 30 hình/giây, thu về cạnh ngắn [short], áp màu.
-String lookFilter(int short, String? cube) => [
-      'fps=$videoFps',
-      'scale=$short:$short:force_original_aspect_ratio=increase:force_divisible_by=2',
-      if (cube != null) "lut3d=file='${cube.replaceAll('\\', '/').replaceAll(':', r'\:')}'",
-    ].join(',');
